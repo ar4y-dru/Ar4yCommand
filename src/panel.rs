@@ -26,6 +26,7 @@ pub struct Panel {
     pub loading: Cell<bool>,
     store: gio::ListStore,
     filtered: gtk::FilterListModel,
+    scroller: gtk::ScrolledWindow,
     filter_bar: gtk::Box,
     filter_entry: gtk::SearchEntry,
     filter_query: Rc<RefCell<String>>,
@@ -203,6 +204,7 @@ impl Panel {
             loading: Cell::new(false),
             store,
             filtered,
+            scroller,
             filter_bar,
             filter_entry,
             filter_query,
@@ -222,6 +224,8 @@ impl Panel {
 
     pub fn set_listing(&self, listing: Listing) {
         let same = self.location.borrow().as_ref() == Some(&listing.location);
+        let adjustment = self.scroller.vadjustment();
+        let scroll = if same { adjustment.value() } else { 0.0 };
         if !same {
             self.filter_entry.set_text("");
         }
@@ -289,15 +293,29 @@ impl Panel {
         );
         self.cursor.set(new_cursor);
         self.update_info();
+        let weak = adjustment.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(adjustment) = weak.upgrade() {
+                adjustment.set_value(scroll);
+            }
+        });
     }
 
     pub fn select_path(&self, path: &std::path::Path) {
+        self.filter_entry.set_text("");
         if let Some(row) = (0..self.filtered.n_items()).find(|&row| {
             self.item(row)
                 .is_some_and(|entry| entry.location.local_path() == Some(path))
         }) {
             self.selection.select_item(row, true);
             self.cursor.set(Some(row));
+            let weak = self.scroller.vadjustment().downgrade();
+            let fraction = f64::from(row) / f64::from(self.filtered.n_items());
+            glib::idle_add_local_once(move || {
+                if let Some(adjustment) = weak.upgrade() {
+                    adjustment.set_value(adjustment.upper() * fraction);
+                }
+            });
         }
     }
 
