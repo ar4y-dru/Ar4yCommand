@@ -35,6 +35,32 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  debian12:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm --volume "$PWD:/workspace" --workdir /workspace rust:1.85-bookworm bash -euc '
+            apt-get update
+            apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev dpkg-dev xvfb xauth xdotool dbus
+            export DIST_DIR=dist-bookworm
+            sh packaging/build-deb.sh
+            version=$(cargo pkgid --locked)
+            version=${version##*#}
+            version=${version##*@}
+            mv "$DIST_DIR/ar4ycommander_${version}_amd64.deb" "$DIST_DIR/ar4ycommander_${version}_debian12_amd64.deb"
+            tar -czf "$DIST_DIR/ar4ycommander-debian12-x86_64.tar.gz" -C target/release ar4ycommander
+            xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh target/release/ar4ycommander
+          '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: debian12
+          path: dist-bookworm/
+          if-no-files-found: error
+
   rpm:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -79,7 +105,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [deb, rpm, flatpak]
+    needs: [deb, debian12, rpm, flatpak]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
