@@ -6,7 +6,14 @@ case "$1" in
         pacman -Syu --noconfirm --needed rust gtk4 pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive
         ;;
     opensuse)
-        zypper --non-interactive install --no-recommends cargo rust gcc make pkg-config gtk4-devel libX11-devel dbus-1-daemon xorg-x11-server-Xvfb xauth xdotool dejavu-fonts bsdtar
+        for attempt in 1 2 3; do
+            if zypper --non-interactive install --no-recommends cargo rust gcc make pkg-config gtk4-devel libX11-devel dbus-1-daemon xorg-x11-server-Xvfb xauth xdotool dejavu-fonts bsdtar diffutils; then
+                break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep "$((attempt * 15))"
+            zypper --non-interactive refresh --force || true
+        done
         ;;
     *) printf '%s\n' 'Expected arch or opensuse.' >&2; exit 2 ;;
 esac
