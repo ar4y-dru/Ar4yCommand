@@ -17,6 +17,52 @@ const GTK_LEGACY_DARK: &str = "gtk-application-prefer-dark-theme";
 
 type PortalSettings = HashMap<String, HashMap<String, glib::Variant>>;
 
+pub const APPEARANCES: [&str; 4] = ["Системная", "Мягкая", "Нейтральная", "Киберпанк"];
+
+pub fn appearance_css(appearance: u32) -> String {
+    let (colors, details) = match appearance {
+        1 => (
+            [
+                "#f3f0ed", "#fdfcfb", "#eae6e1", "#22262e", "#cfc8c1", "#225fae", "#e0eafa",
+            ],
+            "headerbar button, .action-strip button, entry { border-radius: 10px; }
+             headerbar { padding: 5px 8px; }
+             .file-list:not(.compact-list) row { min-height: 28px; }",
+        ),
+        2 => (
+            [
+                "#eef2f8", "#ffffff", "#e7edf7", "#202a38", "#bfcbe0", "#245a9c", "#e2edfa",
+            ],
+            "headerbar button, .action-strip button, entry { border-radius: 5px; }
+             .action-key { background-color: #e3ebf7; border-color: #b7c8df; }
+             .file-list header button { font-weight: 600; }",
+        ),
+        3 => (
+            [
+                "#181a21", "#20232d", "#252936", "#e5e8f0", "#424b5c", "#69d8d0", "#294447",
+            ],
+            "headerbar button, .action-strip button, entry { border-radius: 3px; }
+             .action-key { color: @ac_accent; border-color: #426d70; }
+             .pane-indicator { color: @ac_accent; opacity: 1; }
+             progressbar progress { background-color: @ac_accent; border-color: #4aaba4; }
+             .destructive-action { color: #f2c66d; }",
+        ),
+        _ => return String::new(),
+    };
+    let [base, surface, chrome, text, border, accent, selection] = colors;
+    format!(
+        "@define-color ac_base {base};
+         @define-color ac_surface {surface};
+         @define-color ac_chrome {chrome};
+         @define-color ac_text {text};
+         @define-color ac_border {border};
+         @define-color ac_accent {accent};
+         @define-color ac_selection {selection};
+         {}\n{details}",
+        include_str!("appearance.css")
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scheme {
     Default,

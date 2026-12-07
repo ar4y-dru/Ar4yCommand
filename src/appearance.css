@@ -1,0 +1,60 @@
+window, popover > contents {
+  color: @ac_text;
+  background-color: @ac_base;
+  border-color: @ac_border;
+}
+window.csd {
+  border: 1px solid @ac_border;
+  outline-color: @ac_border;
+  box-shadow: none;
+}
+window paned > separator { background: @ac_border; }
+window headerbar, .action-strip, .places-rail, .drive-bar, .system-actions,
+window.system-background headerbar, .system-background .action-strip,
+.system-background .places-rail, .system-background .drive-bar {
+  color: @ac_text;
+  background: @ac_chrome;
+  border-color: @ac_border;
+  box-shadow: none;
+}
+.pane-bar, .pane-info {
+  color: @ac_text;
+  background-color: @ac_base;
+  border-bottom-color: @ac_border;
+}
+.app-status { color: @ac_text; }
+.file-pane scrolledwindow, .file-list, .file-list listview,
+.file-list row, .file-list row cell,
+window entry, window spinbutton, window textview, window textview text,
+window list, window listbox, window notebook > stack, window scrolledwindow > viewport {
+  color: @ac_text;
+  background: @ac_surface;
+  border-color: @ac_border;
+}
+.file-list row:selected, .file-list row:selected cell,
+window list row:selected, window listbox row:selected,
+window entry selection, window textview text selection {
+  color: @ac_text;
+  background: @ac_selection;
+}
+.file-list row:focus-visible { outline-color: @ac_accent; }
+.places-rail button.current-place { background: @ac_selection; }
+.file-list .file-name-cell.right-selection { box-shadow: inset 2px 0 @ac_accent; }
+window button, window spinbutton > button, window notebook > header,
+popover button {
+  color: @ac_text;
+  background: @ac_chrome;
+  border-color: @ac_border;
+  box-shadow: none;
+}
+window button:hover, popover button:hover { background: @ac_selection; }
+window button:disabled { opacity: 0.55; }
+window button.suggested-action { background: @ac_selection; border-color: @ac_accent; }
+window check, window radio, window entry, window spinbutton { border-color: @ac_border; }
+window check, window radio { background-color: @ac_surface; }
+window check:checked, window radio:checked { color: @ac_surface; background: @ac_accent; }
+popover.window-menu > contents, .appearance-picker popover > contents {
+  border-color: @ac_border;
+}
+popover modelbutton, popover label { color: @ac_text; }
+popover modelbutton:hover { background: @ac_selection; }

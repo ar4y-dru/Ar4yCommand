@@ -239,11 +239,6 @@ impl Panel {
     }
 
     pub fn set_active(&self, active: bool) {
-        if active {
-            self.root.add_css_class("active-pane");
-        } else {
-            self.root.remove_css_class("active-pane");
-        }
         self.indicator.set_visible(active);
     }
 

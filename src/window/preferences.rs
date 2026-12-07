@@ -27,6 +27,7 @@ struct Navigation {
 
 pub(super) struct Preferences {
     pub settings: Settings,
+    appearance_css: gtk::CssProvider,
     rail: gtk::Box,
     strip: gtk::Box,
     split: gtk::Paned,
@@ -132,6 +133,7 @@ impl Preferences {
         }
         Self {
             settings,
+            appearance_css: gtk::CssProvider::new(),
             rail: rail.clone(),
             strip: strip.clone(),
             split: split.clone(),
@@ -147,6 +149,16 @@ impl Preferences {
     }
 
     pub fn restore_layout(&self, window: &gtk::ApplicationWindow, panes: &[Panel; 2]) {
+        let display = gtk::prelude::RootExt::display(window);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &self.appearance_css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
+        let appearance_css = self.appearance_css.clone();
+        window.connect_destroy(move |_| {
+            gtk::style_context_remove_provider_for_display(&display, &appearance_css);
+        });
         if self.settings.get(KeepLayout) {
             let width = self
                 .settings
@@ -169,6 +181,13 @@ impl Preferences {
                 pane.set_compact(self.settings.number(&format!("compact-{i}")) == Some(1));
             }
         }
+    }
+
+    fn font_scale(&self) -> i32 {
+        self.settings
+            .number("font-scale")
+            .unwrap_or(100)
+            .clamp(80, 150)
     }
 
     pub fn start_directories(&self, [left, right]: [PathBuf; 2]) -> [PathBuf; 2] {
@@ -201,14 +220,11 @@ impl Preferences {
                     .filter(|_| self.settings.get(KeepDirectories))
                     .filter_map(Location::local_path),
             );
-            let history = self.pane[i].history.borrow();
-            self.settings.set_directory_history(
-                i,
-                history
-                    .iter()
-                    .filter(|_| self.settings.get(KeepHistory))
-                    .filter_map(Location::local_path),
-            );
+            if self.settings.get(KeepHistory) {
+                let history = self.pane[i].history.borrow();
+                self.settings
+                    .set_directory_history(i, history.iter().filter_map(Location::local_path));
+            }
         }
         if self.settings.get(KeepLayout) {
             let (width, height) = if window.is_maximized() {
@@ -227,8 +243,6 @@ impl Preferences {
         }
         if self.settings.get(KeepCommands) {
             self.settings.set_commands(&self.commands.borrow());
-        } else {
-            self.settings.set_commands(&[]);
         }
         if let Err(error) = self.settings.save() {
             state.set_status(&format!("Не удалось сохранить настройки: {error}"));
@@ -266,10 +280,64 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
         }
     });
     window.add_action(&action);
+    let maintenance = gio::Menu::new();
+    maintenance.append(Some("Сбросить настройки…"), Some("win.reset-settings"));
+    menu.append_section(None, &maintenance);
+    let action = gio::SimpleAction::new("reset-settings", None);
+    let weak = Rc::downgrade(state);
+    action.connect_activate(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            confirm_reset(&state);
+        }
+    });
+    window.add_action(&action);
     gtk::MenuButton::builder()
         .label("Настройки")
         .menu_model(&menu)
         .build()
+}
+
+fn confirm_reset(state: &Rc<Commander>) {
+    let Some(window) = state.window.upgrade() else {
+        return;
+    };
+    let dialog = gtk::MessageDialog::builder()
+        .title("Сброс настроек")
+        .transient_for(&window)
+        .modal(true)
+        .text("Вернуть настройки по умолчанию?")
+        .secondary_text("Тема, шрифт, вид панелей и параметры поведения будут сброшены. Избранное, сохранённая история и шаблоны поиска сохранятся.")
+        .build();
+    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog
+        .add_button("Сбросить", gtk::ResponseType::Accept)
+        .add_css_class("destructive-action");
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    let weak = Rc::downgrade(state);
+    dialog.connect_response(move |dialog, response| {
+        dialog.close();
+        let Some(state) = weak
+            .upgrade()
+            .filter(|_| response == gtk::ResponseType::Accept)
+        else {
+            return;
+        };
+        let settings = &state.preferences.settings;
+        settings.reset_preferences();
+        for pane in &state.panes {
+            pane.set_compact(false);
+        }
+        apply(&state);
+        match settings.save() {
+            Ok(()) => state.set_status("Настройки сброшены."),
+            Err(error) => state.show_error(
+                "Не удалось сохранить сброс настроек",
+                &error.to_string(),
+                true,
+            ),
+        }
+    });
+    dialog.present();
 }
 
 fn dialog(state: &Rc<Commander>, page: u32) {
@@ -290,6 +358,37 @@ fn dialog(state: &Rc<Commander>, page: u32) {
     let notebook = gtk::Notebook::new();
     notebook.set_vexpand(true);
     let history_limit = gtk::SpinButton::with_range(1.0, 100.0, 1.0);
+    let appearance = gtk::DropDown::from_strings(&crate::theme::APPEARANCES);
+    appearance.add_css_class("appearance-picker");
+    appearance.set_selected(state.preferences.settings.appearance());
+    appearance.update_property(&[gtk::accessible::Property::Label("Тема оформления")]);
+    let font_scale = gtk::SpinButton::with_range(80.0, 150.0, 5.0);
+    font_scale.set_value(f64::from(state.preferences.font_scale()));
+    font_scale.update_property(&[gtk::accessible::Property::Label("Размер шрифта, проценты")]);
+    let mut families: Vec<_> = window
+        .pango_context()
+        .list_families()
+        .into_iter()
+        .map(|family| family.name())
+        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+        .collect();
+    families.sort_unstable_by_key(|name| name.to_lowercase());
+    families.dedup();
+    let names: Vec<_> = std::iter::once("Системный шрифт")
+        .chain(families.iter().map(|name| name.as_str()))
+        .collect();
+    let font_family = gtk::DropDown::from_strings(&names);
+    font_family.add_css_class("appearance-picker");
+    font_family.set_enable_search(true);
+    font_family.update_property(&[gtk::accessible::Property::Label("Семейство шрифта")]);
+    if let Some(selected) = state
+        .preferences
+        .settings
+        .font_family()
+        .and_then(|saved| families.iter().position(|name| *name == saved))
+    {
+        font_family.set_selected(selected as u32 + 1);
+    }
     history_limit.set_value(state.preferences.settings.history_limit() as f64);
     history_limit.update_property(&[gtk::accessible::Property::Label(
         "Записей в истории каталогов",
@@ -304,6 +403,29 @@ fn dialog(state: &Rc<Commander>, page: u32) {
         content.set_margin_bottom(16);
         content.set_margin_start(20);
         content.set_margin_end(20);
+        if title == settings::VIEW {
+            let appearance_row = row();
+            let label = gtk::Label::new(Some("Тема оформления"));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            appearance_row.append(&label);
+            appearance_row.append(&appearance);
+            content.append(&appearance_row);
+            let family_row = row();
+            let label = gtk::Label::new(Some("Шрифт интерфейса"));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            family_row.append(&label);
+            family_row.append(&font_family);
+            content.append(&family_row);
+            let font_row = row();
+            let label = gtk::Label::new(Some("Размер шрифта, %"));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            font_row.append(&label);
+            font_row.append(&font_scale);
+            content.append(&font_row);
+        }
         for (heading, definitions) in groups {
             let section = gtk::Box::new(gtk::Orientation::Vertical, 3);
             let title = gtk::Label::builder()
@@ -362,6 +484,23 @@ fn dialog(state: &Rc<Commander>, page: u32) {
                     .preferences
                     .settings
                     .set_number("history-limit", history_limit.value_as_int());
+                font_scale.update();
+                state
+                    .preferences
+                    .settings
+                    .set_appearance(appearance.selected());
+                let family = font_family
+                    .selected()
+                    .checked_sub(1)
+                    .and_then(|index| families.get(index as usize));
+                state
+                    .preferences
+                    .settings
+                    .set_font_family(family.map(|name| name.as_str()));
+                state
+                    .preferences
+                    .settings
+                    .set_number("font-scale", font_scale.value_as_int());
                 apply(&state);
                 if let Some(window) = state.window.upgrade() {
                     state.set_status("Настройки применены.");
@@ -381,6 +520,28 @@ fn update_child(parent: &gtk::CheckButton, weak: &glib::WeakRef<gtk::CheckButton
 
 pub(super) fn apply(state: &Rc<Commander>) {
     let p = &state.preferences;
+    let font_scale = p.font_scale();
+    let mut font_style = String::new();
+    if font_scale != 100 {
+        font_style.push_str(&format!("font-size: {font_scale}%;"));
+    }
+    if let (Some(window), Some(family)) = (state.window.upgrade(), p.settings.font_family()) {
+        if !family.chars().any(char::is_control)
+            && window
+                .pango_context()
+                .list_families()
+                .iter()
+                .any(|available| available.name() == family)
+        {
+            let family = family.replace('\\', "\\\\").replace('"', "\\\"");
+            font_style.push_str(&format!("font-family: \"{family}\";"));
+        }
+    }
+    let mut css = crate::theme::appearance_css(p.settings.appearance());
+    if !font_style.is_empty() {
+        css.push_str(&format!("\nwindow {{ {font_style} }}"));
+    }
+    p.appearance_css.load_from_data(&css);
     let get = |id| p.settings.get(id);
     state.hidden.set_visible(get(Toolbar));
     state.refresh.set_visible(get(Toolbar));

@@ -284,6 +284,11 @@ impl Settings {
         self.data.set_boolean("Options", id.key(), value);
     }
 
+    pub fn reset_preferences(&self) {
+        let _ = self.data.remove_group("Options");
+        let _ = self.data.remove_group("Session");
+    }
+
     pub fn directory(&self, side: usize) -> Option<PathBuf> {
         let uri = self
             .data
@@ -306,6 +311,31 @@ impl Settings {
 
     pub fn number(&self, key: &str) -> Option<i32> {
         self.data.integer("Session", key).ok()
+    }
+
+    pub fn font_family(&self) -> Option<glib::GString> {
+        self.data.string("Options", "font-family").ok()
+    }
+
+    pub fn set_font_family(&self, family: Option<&str>) {
+        if let Some(family) = family {
+            self.data.set_string("Options", "font-family", family);
+        } else {
+            let _ = self.data.remove_key("Options", "font-family");
+        }
+    }
+
+    pub fn appearance(&self) -> u32 {
+        self.data
+            .uint64("Options", "appearance")
+            .ok()
+            .filter(|value| *value < crate::theme::APPEARANCES.len() as u64)
+            .unwrap_or(0) as u32
+    }
+
+    pub fn set_appearance(&self, appearance: u32) {
+        self.data
+            .set_uint64("Options", "appearance", appearance.into());
     }
     pub fn set_number(&self, key: &str, value: i32) {
         self.data.set_integer("Session", key, value);

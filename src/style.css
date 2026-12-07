@@ -1,10 +1,8 @@
 .pane-bar {
   padding: 7px 9px 9px;
   background: alpha(@theme_fg_color, 0.055);
-  border-top: 3px solid transparent;
   border-bottom: 1px solid alpha(@theme_fg_color, 0.14);
 }
-.active-pane .pane-bar { border-top-color: @theme_selected_bg_color; }
 .pane-title { font-weight: 700; }
 .pane-indicator { font-size: 0.9em; font-weight: 600; opacity: 0.8; }
 .pane-path { font-family: monospace; }
@@ -12,7 +10,8 @@
 .file-list.compact-list row { min-height: 18px; }
 .file-list.compact-list row cell { padding-top: 0; padding-bottom: 0; }
 .system-actions { padding: 2px 8px; }
-popover.window-menu > contents {
+popover.window-menu > contents,
+.appearance-picker popover > contents {
   margin: 0;
   border-color: mix(@theme_bg_color, @theme_fg_color, 0.22);
   border-radius: 0;

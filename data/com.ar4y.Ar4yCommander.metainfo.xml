@@ -17,6 +17,14 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.5" date="2026-12-07">
+      <description>
+        <p>Choose an interface theme, an installed font family, and a font size. Restore defaults from Settings.</p>
+        <p xml:lang="ru">Выбирайте тему оформления, установленный шрифт и его размер. Стандартные настройки можно вернуть через меню «Настройки».</p>
+        <p>The active file panel is identified by its label.</p>
+        <p xml:lang="ru">Активная файловая панель обозначается надписью «Активная».</p>
+      </description>
+    </release>
     <release version="0.2.4" date="2026-12-07"/>
     <release version="0.2.3" date="2026-12-07"/>
     <release version="0.2.2" date="2026-12-07"/>
