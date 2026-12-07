@@ -4,6 +4,8 @@
 
 ## Установка на Linux
 
+Актуальный релиз — [v0.2.3](https://github.com/ar4y-dru/Ar4yCommand/releases/tag/v0.2.3).
+
 Готовые сборки Debian, Fedora RPM, Flatpak, бинарник Linux и архив исходников публикуются в [GitHub Releases](https://github.com/ar4y-dru/Ar4yCommand/releases). Выберите файлы одной версии и сверяйте их по `SHA256SUMS`. Сборка релиза запускается по тегу `v<версия>`, который должен совпадать с версией в `Cargo.toml`.
 
 После установки найдите **ar4yCommander** в меню приложений. Ярлык и иконка устанавливаются вместе с программой. Выберите один способ установки.
@@ -15,14 +17,14 @@ curl -fLO https://raw.githubusercontent.com/ar4y-dru/Ar4yCommand/main/install.sh
 sh install.sh
 ```
 
-Скрипт выбирает нативный пакет на Debian 12, Ubuntu 24.04 и Fedora 44 x86‑64. На других дистрибутивах x86‑64 он использует Flatpak, если тот установлен. Перед установкой проверяется SHA‑256. Для выбора версии используйте `--version v0.2.2`, для принудительного Flatpak — `--flatpak`, для загрузки без установки — `--download-only`.
+Скрипт выбирает нативный пакет на Debian 12, Ubuntu 24.04 и Fedora 44 x86‑64. На других дистрибутивах x86‑64 он использует Flatpak, если тот установлен. Перед установкой проверяется SHA‑256. Для выбора версии используйте `--version v0.2.3`, для принудительного Flatpak — `--flatpak`, для загрузки без установки — `--download-only`.
 
 ### Debian и Ubuntu: пакет `.deb`
 
-Для Ubuntu 24.04 x86-64 возьмите пакет `ar4ycommander_0.2.2_amd64.deb` из релиза. Для Debian 12 x86-64 используется вариант `ar4ycommander_0.2.2_debian12_amd64.deb`. Выполните команду в папке, куда сохранили файл, с именем выбранного пакета:
+Для Ubuntu 24.04 x86-64 возьмите пакет `ar4ycommander_0.2.3_amd64.deb` из релиза. Для Debian 12 x86-64 используется вариант `ar4ycommander_0.2.3_debian12_amd64.deb`. Выполните команду в папке, куда сохранили файл, с именем выбранного пакета:
 
 ```sh
-sudo apt install ./ar4ycommander_0.2.2_amd64.deb
+sudo apt install ./ar4ycommander_0.2.3_amd64.deb
 ```
 
 Установка и запуск проверены на Debian 12 и Ubuntu 24.04. Удаление: `sudo apt remove ar4ycommander`. Нативный пакет видит обычный `/` и работает с правами вошедшего пользователя.
@@ -42,17 +44,31 @@ Flatpak-версии нужен доступ на чтение и запись �
 
 ### Сборка и нативная установка из исходников
 
-Нужны Linux с графической средой, Rust 1.85+, GTK 4.0+, GLib 2.66+, компоновщик, `pkg-config` и `make`. Flatpak предоставляет свои GTK и GLib и подходит для систем со старой версией этих библиотек, если их версия Flatpak поддерживает среду GNOME Platform 51. Например, для нативной сборки в Debian или Ubuntu:
+Для нативной сборки нужны Rust 1.85 или новее, системные библиотеки GTK 4 и GLib, компоновщик, `pkg-config` и `make`. Flatpak для этого способа не нужен.
+
+Установите зависимости для своего дистрибутива.
+
+| Дистрибутив | Команда |
+| --- | --- |
+| Arch Linux и производные | `sudo pacman -S --needed base-devel git rust gtk4 pkgconf` |
+| openSUSE Tumbleweed и Leap 16 | `sudo zypper install git cargo rust gcc make pkg-config gtk4-devel` |
+| Fedora | `sudo dnf install git cargo rust gcc make pkgconf-pkg-config gtk4-devel` |
+| Debian, Ubuntu и производные | `sudo apt install git build-essential pkg-config libgtk-4-dev` |
+
+Если в системном репозитории Rust старше минимально поддерживаемой версии или пакет Rust отсутствует, установите актуальный Rust и Cargo через [rustup](https://rustup.rs/). Проверьте версии командами `rustc --version` и `cargo --version`.
+
+Затем скачайте исходники релиза и соберите приложение от обычного пользователя.
 
 ```sh
-sudo apt install build-essential pkg-config libgtk-4-dev
+git clone --branch v0.2.3 --single-branch https://github.com/ar4y-dru/Ar4yCommand.git
+cd Ar4yCommand
 make build
-sudo make install
+./target/release/ar4ycommander
 ```
 
-Удаление: `sudo make uninstall`. По умолчанию файлы ставятся в `/usr/local`; для упаковки поддерживается `make install PREFIX=/usr DESTDIR=/path/to/staging`. Для запуска без установки используйте `cargo run --locked`. Релизный бинарник `target/release/ar4ycommander` использует системные библиотеки.
+Чтобы установить меню запуска, иконку и бинарник в `/usr/local`, выполните `sudo make install`. После установки запускайте приложение командой `ar4ycommander` или через меню рабочего стола. Удаление выполняется командой `sudo make uninstall`.
 
-Готовые пакеты в `dist/` предназначены для x86-64. Поддержка всех выпусков Linux не гарантируется: на старых системах, где нет подходящего GTK, можно попробовать Flatpak, если дистрибутив поддерживает его среду выполнения. На других архитектурах собрать программу можно на целевой системе при наличии зависимостей; готовых сборок для них пока нет.
+На других дистрибутивах установите соответствующие пакеты разработки GTK 4 и GLib. Нативный бинарник использует библиотеки системы сборки. Готовые пакеты в релизе предназначены для x86-64.
 
 ### Сборка пакетов
 
