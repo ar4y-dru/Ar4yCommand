@@ -177,6 +177,7 @@ struct Commander {
     busy: Cell<bool>,
     copying: Cell<bool>,
     copy_queue: RefCell<VecDeque<QueuedCopy>>,
+    job_history: RefCell<VecDeque<String>>,
     preferences: preferences::Preferences,
     clipboard_transfer: RefCell<Option<context_menu::Transfer>>,
     reveal: [RefCell<Option<PathBuf>>; 2],
@@ -317,6 +318,7 @@ pub fn build(app: &gtk::Application) {
         busy: Cell::new(false),
         copying: Cell::new(false),
         copy_queue: RefCell::new(VecDeque::new()),
+        job_history: RefCell::new(VecDeque::new()),
         preferences,
         clipboard_transfer: RefCell::new(None),
         reveal: Default::default(),
@@ -504,6 +506,7 @@ impl Commander {
         }
         match (key, relevant) {
             (K::F7, M::ALT_MASK) => search_dialog::open(self),
+            (K::f | K::F, M::CONTROL_MASK) => self.panes[i].focus_filter(),
             (K::Tab, mask) if mask.is_empty() => self.focus_pane(1 - i),
             (K::l | K::L, M::CONTROL_MASK) => {
                 self.panes[i].address.grab_focus();
@@ -1039,9 +1042,14 @@ impl Commander {
             self.queue_rows.remove(&row);
         }
         let queue = self.copy_queue.borrow();
-        self.queue_button.set_visible(!queue.is_empty());
+        let history = self.job_history.borrow();
         self.queue_button
-            .set_label(&format!("В очереди: {}", queue.len()));
+            .set_visible(!queue.is_empty() || !history.is_empty());
+        self.queue_button.set_label(&if queue.is_empty() {
+            "Журнал операций".into()
+        } else {
+            format!("В очереди: {}", queue.len())
+        });
         for (index, copy) in queue.iter().enumerate() {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let label = gtk::Label::builder()
@@ -1067,6 +1075,24 @@ impl Commander {
             });
             row.append(&remove);
             self.queue_rows.append(&row);
+        }
+        if !history.is_empty() {
+            let show = gtk::Button::with_label("Открыть журнал операций");
+            let weak = Rc::downgrade(self);
+            show.connect_clicked(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    state.queue_button.popdown();
+                    let text = state
+                        .job_history
+                        .borrow()
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    file_menu::show_report(&state, "Журнал операций", &text);
+                }
+            });
+            self.queue_rows.append(&show);
         }
     }
 
@@ -1159,6 +1185,18 @@ impl Commander {
         let copying = matches!(job, Job::Copy { .. });
         self.copying.set(copying);
         let count = items.len();
+        let files = items
+            .iter()
+            .take(6)
+            .map(|(path, _)| path_label(path))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let operation = match &job {
+            Job::Copy { target, .. } => format!("Копирование в {}", path_label(target)),
+            Job::Move { target } => format!("Перемещение в {}", path_label(target)),
+            Job::Trash => "В корзину".into(),
+            Job::NewFolder { .. } => "Создание папки".into(),
+        };
         self.set_status(&format!("Выполняю операцию, объектов: {count}…"));
         self.update_buttons();
         let progress = Arc::new(JobProgress::default());
@@ -1237,6 +1275,16 @@ impl Commander {
                         format!("Завершено: {}. Ошибок: {}.", report.done, report.failed)
                     };
                     state.set_status(&text);
+                    {
+                        let time = glib::DateTime::now_local()
+                            .and_then(|time| time.format("%H:%M:%S"))
+                            .unwrap_or_default();
+                        let errors = report.errors.join("\n");
+                        let mut history = state.job_history.borrow_mut();
+                        history
+                            .push_front(format!("{time} {operation}\n{text}\n{files}\n{errors}"));
+                        history.truncate(20);
+                    }
                     if report.failed > 0 {
                         let mut detail = report.errors.join("\n\n");
                         if report.failed > report.errors.len() {
@@ -1254,6 +1302,7 @@ impl Commander {
                     );
                 }
             }
+            state.update_queue();
             if !state.start_next_copy() {
                 for (i, pane) in state.panes.iter().enumerate() {
                     if !pane.loading.get() {

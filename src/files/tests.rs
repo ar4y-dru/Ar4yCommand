@@ -2,6 +2,42 @@ use super::*;
 use std::os::unix::ffi::OsStringExt;
 
 #[test]
+fn interrupted_copy_never_publishes_partial_data() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("large");
+    let target = root.path().join("target");
+    File::create(&source)?.set_len(9 * 1024 * 1024)?;
+    fs::create_dir(&target)?;
+    let cancelled = std::cell::Cell::new(false);
+    let mut progress = |_: &OsStr, done, _| {
+        if done > 0 {
+            cancelled.set(true);
+        }
+    };
+    assert!(
+        copy_interruptible(&source, &target, &mut Some(&mut progress), &|| cancelled
+            .get())
+        .is_err()
+    );
+    assert_eq!(fs::read_dir(&target)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn destination_identity_rejects_replaced_directory() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let target = root.path().join("target");
+    fs::create_dir(&target)?;
+    let identity = DirectoryIdentity::from_path(&target)?;
+    fs::write(target.join("other-file"), b"unrelated change")?;
+    identity.verify(&target)?;
+    fs::rename(&target, root.path().join("old"))?;
+    fs::create_dir(&target)?;
+    assert!(identity.verify(&target).is_err());
+    Ok(())
+}
+
+#[test]
 fn copy_reports_progress_inside_one_file() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let source = root.path().join("large");

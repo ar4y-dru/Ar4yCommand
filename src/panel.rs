@@ -25,6 +25,10 @@ pub struct Panel {
     pub request: Cell<u64>,
     pub loading: Cell<bool>,
     store: gio::ListStore,
+    filtered: gtk::FilterListModel,
+    filter_bar: gtk::Box,
+    filter_entry: gtk::SearchEntry,
+    filter_query: Rc<RefCell<String>>,
     info: gtk::Label,
     indicator: gtk::Label,
 }
@@ -76,7 +80,19 @@ impl Panel {
         root.append(&bar);
 
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let selection = gtk::MultiSelection::new(Some(store.clone()));
+        let filter_query = Rc::new(RefCell::new(String::new()));
+        let query = filter_query.clone();
+        let filter = gtk::CustomFilter::new(move |item| {
+            item.downcast_ref::<glib::BoxedAnyObject>()
+                .is_some_and(|item| {
+                    item.borrow::<Entry>()
+                        .name
+                        .to_lowercase()
+                        .contains(query.borrow().as_str())
+                })
+        });
+        let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
+        let selection = gtk::MultiSelection::new(Some(filtered.clone()));
         let cursor = Rc::new(Cell::new(None));
         let cursor_on_selection = cursor.clone();
         selection.connect_selection_changed(move |selection, first, count| {
@@ -128,6 +144,36 @@ impl Panel {
             }
         });
         view.add_controller(background);
+        let filter_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        filter_bar.set_visible(false);
+        let filter_entry = gtk::SearchEntry::builder()
+            .hexpand(true)
+            .placeholder_text("Фильтр по имени")
+            .build();
+        let query = filter_query.clone();
+        let marks = mouse.clone();
+        let current = cursor.clone();
+        filter_entry.connect_changed(move |entry| {
+            query.replace(entry.text().to_lowercase());
+            marks.marked.borrow_mut().clear();
+            current.set(None);
+            filter.changed(gtk::FilterChange::Different);
+        });
+        let clear = gtk::Button::from_icon_name("window-close-symbolic");
+        clear.set_tooltip_text(Some("Закрыть фильтр"));
+        let weak_entry = filter_entry.downgrade();
+        let weak_bar = filter_bar.downgrade();
+        clear.connect_clicked(move |_| {
+            if let Some(entry) = weak_entry.upgrade() {
+                entry.set_text("");
+            }
+            if let Some(bar) = weak_bar.upgrade() {
+                bar.set_visible(false);
+            }
+        });
+        filter_bar.append(&filter_entry);
+        filter_bar.append(&clear);
+        root.append(&filter_bar);
         let scroller = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hexpand(true)
@@ -156,6 +202,10 @@ impl Panel {
             request: Cell::new(0),
             loading: Cell::new(false),
             store,
+            filtered,
+            filter_bar,
+            filter_entry,
+            filter_query,
             info,
             indicator,
         }
@@ -172,6 +222,9 @@ impl Panel {
 
     pub fn set_listing(&self, listing: Listing) {
         let same = self.location.borrow().as_ref() == Some(&listing.location);
+        if !same {
+            self.filter_entry.set_text("");
+        }
         let selected = if same {
             self.selected_files()
         } else {
@@ -199,7 +252,13 @@ impl Panel {
         let restore = gtk::Bitset::new_empty();
         let mut new_cursor = None;
         self.mouse.marked.borrow_mut().clear();
-        for (row, entry) in listing.entries.iter().enumerate() {
+        let filter = self.filter_query.borrow();
+        for (row, entry) in listing
+            .entries
+            .iter()
+            .filter(|entry| entry.name.to_lowercase().contains(filter.as_str()))
+            .enumerate()
+        {
             if let Some((path, identity)) = entry.location.local_path().zip(entry.identity) {
                 let matches = |(old_path, old_id): &(PathBuf, crate::files::FileIdentity)| {
                     old_path == path && *old_id == identity
@@ -224,14 +283,16 @@ impl Panel {
             .map(glib::BoxedAnyObject::new)
             .collect();
         self.store.splice(0, self.store.n_items(), &rows);
-        self.selection
-            .set_selection(&restore, &gtk::Bitset::new_range(0, self.store.n_items()));
+        self.selection.set_selection(
+            &restore,
+            &gtk::Bitset::new_range(0, self.filtered.n_items()),
+        );
         self.cursor.set(new_cursor);
         self.update_info();
     }
 
     pub fn select_path(&self, path: &std::path::Path) {
-        if let Some(row) = (0..self.store.n_items()).find(|&row| {
+        if let Some(row) = (0..self.filtered.n_items()).find(|&row| {
             self.item(row)
                 .is_some_and(|entry| entry.location.local_path() == Some(path))
         }) {
@@ -240,13 +301,19 @@ impl Panel {
         }
     }
 
+    pub fn focus_filter(&self) {
+        self.filter_bar.set_visible(true);
+        self.filter_entry.grab_focus();
+        self.filter_entry.select_region(0, -1);
+    }
+
     pub fn update_info(&self) {
         self.info.set_text(&if self.loading.get() {
             "Читаю каталог…".into()
         } else if self.location.borrow().is_none() {
             "Нет открытого каталога".into()
         } else {
-            let total = self.store.n_items();
+            let total = self.filtered.n_items();
             let selected = self.selection.selection().size();
             if total == 0 {
                 if self
@@ -269,7 +336,7 @@ impl Panel {
 
     pub fn item(&self, index: u32) -> Option<Entry> {
         let item = self
-            .store
+            .filtered
             .item(index)?
             .downcast::<glib::BoxedAnyObject>()
             .ok()?;
@@ -286,8 +353,8 @@ impl Panel {
 
     pub fn select_matching(&self, files_only: bool, mode: gdk::Key) {
         let selection = gtk::Bitset::new_empty();
-        let mask = gtk::Bitset::new_range(0, self.store.n_items());
-        for index in 0..self.store.n_items() {
+        let mask = gtk::Bitset::new_range(0, self.filtered.n_items());
+        for index in 0..self.filtered.n_items() {
             let selected = self.selection.is_selected(index);
             let eligible = !files_only
                 || self
@@ -335,7 +402,7 @@ impl Panel {
         completion.set_model(Some(&model));
         completion.set_text_column(0);
         self.address.set_completion(Some(&completion));
-        for row in 0..self.store.n_items() {
+        for row in 0..self.filtered.n_items() {
             let Some(entry) = self.item(row) else {
                 continue;
             };
