@@ -47,9 +47,11 @@ jobs:
           test -n "$version"
           mkdir -p rpm/SOURCES rpm/output
           git archive --prefix="ar4ycommander-$version/" --format=tar.gz HEAD > "rpm/SOURCES/ar4ycommander-$version.tar.gz"
-          docker run --rm --volume "$PWD:/workspace" --env RELEASE_VERSION="$version" fedora:44 +            bash -euc 'dnf -y install rpm-build redhat-rpm-config cargo gcc gtk4-devel make pkgconf-pkg-config &&
-              rpmbuild -bb /workspace/packaging/ar4ycommander.spec --define "_topdir /workspace/rpm" +                --define "release_version $RELEASE_VERSION" &&
-              cp /workspace/rpm/RPMS/*/*.rpm /workspace/rpm/output/'
+          docker run --rm --volume "$PWD:/workspace" --env RELEASE_VERSION="$version" fedora:44 bash -euc '
+            dnf -y install rpm-build redhat-rpm-config cargo gcc gtk4-devel make pkgconf-pkg-config
+            rpmbuild -bb /workspace/packaging/ar4ycommander.spec --define "_topdir /workspace/rpm" --define "release_version $RELEASE_VERSION"
+            cp /workspace/rpm/RPMS/*/*.rpm /workspace/rpm/output/
+          '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rpm

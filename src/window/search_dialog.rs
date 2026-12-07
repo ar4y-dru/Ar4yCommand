@@ -264,7 +264,7 @@ pub(super) fn open(state: &Rc<Commander>) {
     for (index, label) in FIELD_LABELS[..4].iter().enumerate() {
         basic.append(&row(label, &form.fields[index]));
     }
-    for indices in [[0, 1, 7], [2, 3, 4], [5, 6, 8]] {
+    for indices in [[0, 1, 8], [2, 3, 4], [5, 6, 7]] {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         for index in indices {
             line.append(&form.flags[index]);
