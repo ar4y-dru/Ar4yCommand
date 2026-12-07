@@ -2,6 +2,7 @@
 <component type="desktop-application">
   <id>com.ar4y.Ar4yCommander</id>
   <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
   <name>ar4yCommander</name>
   <developer id="io.github.ar4y-dru">
     <name>Ar4y</name>
@@ -16,6 +17,8 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.4" date="2026-12-07"/>
+    <release version="0.2.3" date="2026-12-07"/>
     <release version="0.2.2" date="2026-12-07"/>
     <release version="0.2.1" date="2026-12-07"/>
     <release version="0.2.0" date="2026-12-07"/>

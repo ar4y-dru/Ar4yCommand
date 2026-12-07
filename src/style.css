@@ -9,6 +9,15 @@
 .pane-indicator { font-size: 0.9em; font-weight: 600; opacity: 0.8; }
 .pane-path { font-family: monospace; }
 .file-list row { min-height: 25px; }
+.file-list.compact-list row { min-height: 18px; }
+.file-list.compact-list row cell { padding-top: 0; padding-bottom: 0; }
+.system-actions { padding: 2px 8px; }
+popover.window-menu > contents {
+  margin: 0;
+  border-color: mix(@theme_bg_color, @theme_fg_color, 0.22);
+  border-radius: 0;
+  box-shadow: none;
+}
 .file-detail { font-feature-settings: "tnum"; }
 .pane-info { padding: 6px 9px; border-top: 1px solid alpha(@theme_fg_color, 0.14); }
 .action-strip {

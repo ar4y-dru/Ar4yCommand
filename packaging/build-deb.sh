@@ -25,6 +25,7 @@ trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 pkgroot="$stage/debian/ar4ycommander"
 make install PREFIX=/usr DESTDIR="$pkgroot"
+install -Dm644 LICENSE "$pkgroot/usr/share/doc/ar4ycommander/copyright"
 mkdir -p -- "$pkgroot/DEBIAN"
 cat > "$stage/debian/control" <<'EOF'
 Source: ar4ycommander
@@ -49,7 +50,7 @@ Priority: optional
 Installed-Size: $installed_size
 Maintainer: $maintainer
 Depends: $depends
-Recommends: gvfs-backends, libarchive-tools, uudeview, cups-client
+Recommends: curl, gvfs-backends, libarchive-tools, uudeview, cups-client
 Description: Two-panel file manager for Linux
  Native GTK file manager with quick access to common folders and a view
  for network locations provided by GIO/GVfs.

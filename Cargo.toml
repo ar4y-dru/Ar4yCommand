@@ -1,9 +1,10 @@
 [package]
 name = "ar4ycommander"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 rust-version = "1.85"
 description = "Native two-panel file manager for Linux"
+license = "MIT"
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.10" }

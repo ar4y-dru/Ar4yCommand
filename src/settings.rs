@@ -194,7 +194,7 @@ pub const BEHAVIOR_OPTIONS: &[(&str, &[Item])] = &[
             (KeepDirectories, "Текущие каталоги панелей", false, None),
             (
                 KeepLayout,
-                "Размер окна и положение разделителя",
+                "Размер окна, положение разделителя и вид панелей",
                 false,
                 None,
             ),

@@ -6,6 +6,7 @@
   "sdk-extensions": ["org.freedesktop.Sdk.Extension.rust-stable"],
   "command": "ar4ycommander",
   "finish-args": [
+    "--share=network",
     "--share=ipc",
     "--socket=fallback-x11",
     "--socket=wayland",
@@ -49,6 +50,7 @@
       "build-commands": [
         "cargo build --release --frozen",
         "make install PREFIX=/app",
+        "install -Dm644 LICENSE /app/share/licenses/ar4ycommander/LICENSE",
         "cc -O2 -Wall -Wextra -s print-cups.c -o ar4ycommander-print $(pkg-config --cflags --libs cups)",
         "install -Dm755 ar4ycommander-print /app/bin/ar4ycommander-print"
       ],

@@ -220,7 +220,6 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
     let mut visited = HashSet::new();
     let mut duplicates: HashMap<Vec<u8>, Vec<PathBuf>> = HashMap::new();
     let mut report = Report::default();
-    let mut found = 0;
     while let Some((path, level)) = pending.pop_front() {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -311,12 +310,11 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
         if let Some(key) = key {
             duplicates.entry(key).or_default().push(path);
         } else {
+            if report.paths.len() == RESULT_LIMIT {
+                report.limited = true;
+                break;
+            }
             report.paths.push(path);
-        }
-        found += 1;
-        if found == RESULT_LIMIT {
-            report.limited = true;
-            break;
         }
     }
     for group in duplicates.into_values().filter(|group| group.len() > 1) {
@@ -324,6 +322,10 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
     }
     report.paths.sort_unstable();
     report.paths.dedup();
+    if report.paths.len() > RESULT_LIMIT {
+        report.paths.truncate(RESULT_LIMIT);
+        report.limited = true;
+    }
     report.cancelled |= cancel.load(Ordering::Relaxed);
     Ok(report)
 }
@@ -394,6 +396,35 @@ mod tests {
         let report = run(query, &AtomicBool::new(false)).unwrap();
         assert_eq!(report.paths, [first, second]);
         assert_eq!(report.unread, 0);
+    }
+
+    #[test]
+    fn finds_duplicates_separated_by_more_than_the_display_limit() {
+        let stage = tempfile::tempdir().unwrap();
+        let folder = stage.path().join("other");
+        fs::create_dir(&folder).unwrap();
+        let first = stage.path().join("duplicate");
+        let last = folder.join("duplicate");
+        fs::write(&first, "").unwrap();
+        fs::hard_link(&first, &last).unwrap();
+        let mut roots = vec![first.clone()];
+        for index in 0..RESULT_LIMIT {
+            let path = stage.path().join(index.to_string());
+            fs::hard_link(&first, &path).unwrap();
+            roots.push(path);
+        }
+        roots.push(last.clone());
+        let report = run(
+            Query {
+                roots,
+                duplicates: 1,
+                ..Query::default()
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(report.paths, [first, last]);
+        assert!(!report.limited);
     }
 
     #[test]

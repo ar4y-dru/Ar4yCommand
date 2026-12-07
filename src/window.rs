@@ -23,6 +23,7 @@ mod context_menu;
 mod file_menu;
 mod preferences;
 mod search_dialog;
+mod system_actions;
 
 const NAV_HINT: &str = "Tab — сменить панель    ·    Ctrl+L — ввести путь";
 
@@ -153,6 +154,8 @@ fn run_all(job: Job, items: Vec<JobItem>, progress: &JobProgress) -> Report {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    View,
+    Edit,
     Copy,
     Move,
     NewFolder,
@@ -162,12 +165,13 @@ enum Action {
 struct Commander {
     window: glib::WeakRef<gtk::ApplicationWindow>,
     panes: [Panel; 2],
-    actions: [gtk::Button; 4],
+    actions: [gtk::Button; 6],
     places: [gtk::Button; 6],
     destinations: [Location; 6],
     status: gtk::Label,
     progress: gtk::ProgressBar,
     current_copy: gtk::Label,
+    file_progress: gtk::ProgressBar,
     queue_button: gtk::MenuButton,
     queue_rows: gtk::Box,
     cancel: gtk::Button,
@@ -179,6 +183,7 @@ struct Commander {
     copy_queue: RefCell<VecDeque<QueuedCopy>>,
     job_history: RefCell<VecDeque<String>>,
     preferences: preferences::Preferences,
+    system_actions: system_actions::SystemActions,
     clipboard_transfer: RefCell<Option<context_menu::Transfer>>,
     reveal: [RefCell<Option<PathBuf>>; 2],
     home: PathBuf,
@@ -245,6 +250,8 @@ pub fn build(app: &gtk::Application) {
     strip.set_homogeneous(true);
     strip.add_css_class("action-strip");
     let actions = [
+        action_button("F3", "Просмотр"),
+        action_button("F4", "Правка"),
         action_button("F5", "Копировать"),
         action_button("F6", "Переместить"),
         action_button("F7", "Новая папка"),
@@ -288,16 +295,21 @@ pub fn build(app: &gtk::Application) {
     transfer_bar.append(&queue_button);
     transfer_bar.append(&cancel);
     let operation = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let file_progress = gtk::ProgressBar::builder()
+        .show_text(true)
+        .visible(false)
+        .build();
     operation.set_margin_start(10);
     operation.set_margin_end(10);
     operation.append(&current_copy);
+    operation.append(&file_progress);
     operation.append(&transfer_bar);
     content.append(&operation);
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.append(&status);
     content.append(&footer);
     let preferences = preferences::Preferences::new(&content, &split, &strip, &rail, &panes);
-    preferences.restore_layout(&window);
+    preferences.restore_layout(&window, &panes);
     window.set_child(Some(&content));
 
     let state = Rc::new(Commander {
@@ -309,6 +321,7 @@ pub fn build(app: &gtk::Application) {
         status,
         progress,
         current_copy,
+        file_progress,
         queue_button,
         queue_rows,
         cancel,
@@ -320,12 +333,19 @@ pub fn build(app: &gtk::Application) {
         copy_queue: RefCell::new(VecDeque::new()),
         job_history: RefCell::new(VecDeque::new()),
         preferences,
+        system_actions: Default::default(),
         clipboard_transfer: RefCell::new(None),
         reveal: Default::default(),
         home,
     });
-    header.pack_start(&file_menu::build(&state, &window));
-    header.pack_start(&preferences::menu(&state, &window));
+    for button in [
+        file_menu::build(&state, &window),
+        preferences::menu(&state, &window),
+    ] {
+        style_menu(&button);
+        header.pack_start(&button);
+    }
+    content.prepend(&system_actions::menu(&state, &window));
     state.connect(&window);
     preferences::connect(&state);
     let initial = std::env::current_dir().unwrap_or_else(|_| state.home.clone());
@@ -336,6 +356,13 @@ pub fn build(app: &gtk::Application) {
     state.load(1, Location::Local(right));
     window.present();
     state.focus_pane(0);
+}
+
+fn style_menu(button: &gtk::MenuButton) {
+    if let Some(popover) = button.popover() {
+        popover.set_has_arrow(false);
+        popover.add_css_class("window-menu");
+    }
 }
 
 fn places_rail(window: &gtk::Widget) -> (gtk::Box, [gtk::Button; 6]) {
@@ -376,8 +403,11 @@ fn action_button(key: &str, caption: &str) -> gtk::Button {
     let contents = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     contents.set_halign(gtk::Align::Center);
     contents.append(&keycap);
-    contents.append(&gtk::Label::new(Some(caption)));
+    let label = gtk::Label::new(Some(caption));
+    label.set_ellipsize(pango::EllipsizeMode::End);
+    contents.append(&label);
     let button = gtk::Button::builder().child(&contents).build();
+    button.set_tooltip_text(Some(&format!("{caption} ({key})")));
     button.update_property(&[gtk::accessible::Property::Label(&format!(
         "{caption} ({key})"
     ))]);
@@ -395,6 +425,11 @@ impl Commander {
         window.connect_close_request(move |window| {
             if state.busy.get() {
                 state.set_status("Дождитесь завершения файловой операции.");
+                glib::Propagation::Stop
+            } else if state.system_actions.keep_window_open() {
+                state.set_status(
+                    "Окно должно оставаться открытым до завершения системного таймера.",
+                );
                 glib::Propagation::Stop
             } else {
                 state.preferences.save_session(&state, window);
@@ -455,9 +490,16 @@ impl Commander {
                 }
             });
         }
-        for (action, button) in [Action::Copy, Action::Move, Action::NewFolder, Action::Trash]
-            .into_iter()
-            .zip(&self.actions)
+        for (action, button) in [
+            Action::View,
+            Action::Edit,
+            Action::Copy,
+            Action::Move,
+            Action::NewFolder,
+            Action::Trash,
+        ]
+        .into_iter()
+        .zip(&self.actions)
         {
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
@@ -505,6 +547,7 @@ impl Commander {
             return glib::Propagation::Stop;
         }
         match (key, relevant) {
+            (K::F1 | K::F2, M::CONTROL_MASK) => self.panes[i].set_compact(key == K::F1),
             (K::Insert | K::KP_Insert, mask)
                 if mask.is_empty() && self.panes[i].file_list_has_focus() =>
             {
@@ -527,6 +570,11 @@ impl Commander {
                 }
             }
             (K::F7, M::ALT_MASK) => search_dialog::open(self),
+            (K::q | K::Q, M::CONTROL_MASK) => {
+                if let Some(window) = self.window.upgrade() {
+                    window.close();
+                }
+            }
             (K::f | K::F, M::CONTROL_MASK) => self.panes[i].focus_filter(),
             (K::Tab, mask) if mask.is_empty() => self.focus_pane(1 - i),
             (K::l | K::L, M::CONTROL_MASK) => {
@@ -546,6 +594,8 @@ impl Commander {
             (K::_4, M::ALT_MASK) => self.open_place(3),
             (K::_5, M::ALT_MASK) => self.open_place(4),
             (K::_6, M::ALT_MASK) => self.open_place(5),
+            (K::F3, mask) if mask.is_empty() => self.action(Action::View),
+            (K::F4, mask) if mask.is_empty() => self.action(Action::Edit),
             (K::F5, mask) if mask.is_empty() => self.action(Action::Copy),
             (K::F6, mask) if mask.is_empty() => self.action(Action::Move),
             (K::F7, mask) if mask.is_empty() => self.action(Action::NewFolder),
@@ -585,11 +635,15 @@ impl Commander {
         let ready = can_navigate && !panel.loading.get() && local(&current);
         let selected = ready && !panel.selection.selection().is_empty();
         let transfer = selected && !peer.loading.get() && local(&other) && *current != *other;
-        for (button, enabled) in
-            self.actions
-                .iter()
-                .zip([transfer, idle && transfer, idle && ready, idle && selected])
-        {
+        let file = !panel.loading.get() && panel.document_target().is_some();
+        for (button, enabled) in self.actions.iter().zip([
+            file,
+            idle && file,
+            transfer,
+            idle && transfer,
+            idle && ready,
+            idle && selected,
+        ]) {
             button.set_sensitive(enabled);
         }
         for p in &self.panes {
@@ -858,6 +912,20 @@ impl Commander {
     }
 
     fn action(self: &Rc<Self>, action: Action) {
+        if matches!(action, Action::View | Action::Edit) {
+            if action == Action::Edit && self.busy.get() {
+                return;
+            }
+            let panel = &self.panes[self.active.get()];
+            if !panel.loading.get() {
+                if let Some((path, identity)) = panel.document_target() {
+                    context_menu::document(self, path, identity, action == Action::Edit);
+                } else {
+                    self.set_status("Поставьте курсор на локальный файл.");
+                }
+            }
+            return;
+        }
         if self.busy.get() && !(self.copying.get() && action == Action::Copy) {
             return;
         }
@@ -923,7 +991,7 @@ impl Commander {
                 "Если корзина недоступна, файлы останутся на месте.".into(),
                 "В корзину",
             ),
-            Action::NewFolder => unreachable!(),
+            Action::NewFolder | Action::View | Action::Edit => unreachable!(),
         };
         let name = if paths.len() == 1 {
             files::display(paths[0].0.file_name().unwrap_or_default())
@@ -997,6 +1065,7 @@ impl Commander {
         let dialog = gtk::MessageDialog::builder()
             .transient_for(&window)
             .modal(true)
+            .title(title)
             .text(title)
             .secondary_text(detail)
             .build();
@@ -1222,10 +1291,14 @@ impl Commander {
         self.update_buttons();
         let progress = Arc::new(JobProgress::default());
         self.progress.set_fraction(0.0);
-        self.progress.set_text(Some(&format!("0 / {count}")));
+        self.progress
+            .set_text(Some(&format!("Задание: 0 / {count} объектов")));
         self.progress.set_visible(true);
         self.current_copy.set_text("Подготовка копирования…");
         self.current_copy.set_visible(copying);
+        self.file_progress.set_fraction(0.0);
+        self.file_progress.set_text(Some("Текущий файл: 0%"));
+        self.file_progress.set_visible(copying);
         self.cancel.set_sensitive(true);
         self.cancel.set_visible(true);
         let cancellation = progress.clone();
@@ -1248,6 +1321,12 @@ impl Commander {
                 return glib::ControlFlow::Break;
             };
             let finished = updates.finished.load(Ordering::Relaxed);
+            state
+                .progress
+                .set_fraction(finished as f64 / count.max(1) as f64);
+            state
+                .progress
+                .set_text(Some(&format!("Задание: {finished} / {count} объектов")));
             let file = updates.file.lock().unwrap();
             if let Some(file) = &*file {
                 let fraction = if file.total == 0 {
@@ -1256,16 +1335,10 @@ impl Commander {
                     (file.copied as f64 / file.total as f64).min(1.0)
                 };
                 state.current_copy.set_text(&file.name);
-                state.progress.set_fraction(fraction);
-                state.progress.set_text(Some(&format!(
-                    "{:.0}% · объектов обработано {finished} / {count}",
-                    fraction * 100.0
-                )));
-            } else {
-                state.progress.set_fraction(finished as f64 / count as f64);
+                state.file_progress.set_fraction(fraction);
                 state
-                    .progress
-                    .set_text(Some(&format!("{finished} / {count}")));
+                    .file_progress
+                    .set_text(Some(&format!("Текущий файл: {:.0}%", fraction * 100.0)));
             }
             glib::ControlFlow::Continue
         });
@@ -1280,6 +1353,7 @@ impl Commander {
             state.cancel.set_visible(false);
             state.progress.set_visible(false);
             state.current_copy.set_visible(false);
+            state.file_progress.set_visible(false);
             state.busy.set(false);
             state.copying.set(false);
             state.update_buttons();

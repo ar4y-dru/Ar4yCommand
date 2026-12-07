@@ -146,7 +146,7 @@ impl Preferences {
         }
     }
 
-    pub fn restore_layout(&self, window: &gtk::ApplicationWindow) {
+    pub fn restore_layout(&self, window: &gtk::ApplicationWindow, panes: &[Panel; 2]) {
         if self.settings.get(KeepLayout) {
             let width = self
                 .settings
@@ -164,6 +164,9 @@ impl Preferences {
             }
             if self.settings.number("maximized") == Some(1) {
                 window.maximize();
+            }
+            for (i, pane) in panes.iter().enumerate() {
+                pane.set_compact(self.settings.number(&format!("compact-{i}")) == Some(1));
             }
         }
     }
@@ -187,6 +190,10 @@ impl Preferences {
                 .then(|| pane.local_dir())
                 .flatten();
             self.settings.set_directory(i, local.as_deref());
+            if self.settings.get(KeepLayout) {
+                self.settings
+                    .set_number(&format!("compact-{i}"), i32::from(pane.is_compact()));
+            }
             let tabs = self.pane[i].paths.borrow();
             self.settings.set_tabs(
                 i,
@@ -245,6 +252,20 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
         window.add_action(&action);
         menu.append(Some(label), Some(&format!("win.{id}")));
     }
+    let update = gio::Menu::new();
+    update.append(
+        Some("Загрузить и применить обновление…"),
+        Some("win.install-update"),
+    );
+    menu.append_section(None, &update);
+    let action = gio::SimpleAction::new("install-update", None);
+    let weak = Rc::downgrade(state);
+    action.connect_activate(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            super::system_actions::update(&state);
+        }
+    });
+    window.add_action(&action);
     gtk::MenuButton::builder()
         .label("Настройки")
         .menu_model(&menu)

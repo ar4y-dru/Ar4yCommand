@@ -397,7 +397,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                         report.paths.len(),
                         report.unread,
                         if report.cancelled {
-                            " Поиск остановлен."
+                            " Поиск остановлен. Результаты неполные."
                         } else {
                             ""
                         },

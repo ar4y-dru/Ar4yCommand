@@ -17,6 +17,7 @@ pub struct Panel {
     pub address: gtk::Entry,
     pub up: gtk::Button,
     pub view: gtk::ColumnView,
+    detail_columns: [gtk::ColumnViewColumn; 2],
     pub selection: gtk::MultiSelection,
     cursor: Rc<Cell<Option<u32>>>,
     mouse: Rc<MouseSelection>,
@@ -203,6 +204,7 @@ impl Panel {
             address,
             up,
             view,
+            detail_columns: [size_column, date_column],
             selection,
             cursor,
             mouse,
@@ -219,6 +221,21 @@ impl Panel {
             info,
             indicator,
         }
+    }
+
+    pub fn set_compact(&self, compact: bool) {
+        for column in &self.detail_columns {
+            column.set_visible(!compact);
+        }
+        if compact {
+            self.view.add_css_class("compact-list");
+        } else {
+            self.view.remove_css_class("compact-list");
+        }
+    }
+
+    pub fn is_compact(&self) -> bool {
+        self.view.has_css_class("compact-list")
     }
 
     pub fn set_active(&self, active: bool) {
@@ -512,6 +529,17 @@ impl Panel {
             };
             model.insert_with_values(None, &[(0, &path)]);
         }
+    }
+
+    pub fn document_target(&self) -> Option<(PathBuf, crate::files::FileIdentity)> {
+        let index = self.cursor_index().or_else(|| {
+            gtk::BitsetIter::init_first(&self.selection.selection()).map(|(_, first)| first)
+        })?;
+        let entry = self.item(index)?;
+        if entry.kind != Kind::File {
+            return None;
+        }
+        Some((entry.location.local_path()?.to_path_buf(), entry.identity?))
     }
 
     pub fn file_at_cursor(&self) -> Option<(PathBuf, crate::files::FileIdentity)> {

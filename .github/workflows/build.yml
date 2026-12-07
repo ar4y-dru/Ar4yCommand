@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev dpkg-dev xvfb xauth xdotool desktop-file-utils
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libx11-dev dpkg-dev xvfb xauth xdotool desktop-file-utils python3-gi
           rustup update stable
           cargo fmt --check
           cargo test --locked
@@ -27,8 +27,14 @@ jobs:
       - run: |
           sh packaging/build-deb.sh
           install -m755 target/release/ar4ycommander dist/ar4ycommander-linux-x86_64
-          tar -czf dist/ar4ycommander-linux-x86_64.tar.gz -C dist ar4ycommander-linux-x86_64
-          xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh dist/ar4ycommander-linux-x86_64
+          tar -czf dist/ar4ycommander-linux-x86_64.tar.gz -C dist ar4ycommander-linux-x86_64 -C .. LICENSE
+          sudo apt-get install -y ./dist/*.deb
+          xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
+          xvfb-run -a dbus-run-session /usr/bin/python3 packaging/verify-network-ui.py /usr/bin/ar4ycommander
+
+      - run: |
+          sh -n install.sh
+          sh install.sh --version v0.2.3 --print-plan | grep -Fx 'deb ar4ycommander_0.2.3_amd64.deb'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: deb-and-linux-binary
@@ -38,7 +44,7 @@ jobs:
   debian12:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -46,17 +52,20 @@ jobs:
       - run: |
           docker run --rm --volume "$PWD:/workspace" --workdir /workspace --env DEBIAN_FRONTEND=noninteractive rust:1.85-bookworm bash -euc '
             apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
-            apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends build-essential pkg-config libgtk-4-dev dpkg-dev
+            apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libx11-dev dpkg-dev
             export DIST_DIR=dist-bookworm
             sh packaging/build-deb.sh
             version=$(cargo pkgid --locked)
             version=${version##*#}
             version=${version##*@}
             mv "$DIST_DIR/ar4ycommander_${version}_amd64.deb" "$DIST_DIR/ar4ycommander_${version}_debian12_amd64.deb"
-            tar -czf "$DIST_DIR/ar4ycommander-debian12-x86_64.tar.gz" -C target/release ar4ycommander
+            tar -czf "$DIST_DIR/ar4ycommander-debian12-x86_64.tar.gz" -C target/release ar4ycommander -C ../.. LICENSE
             dpkg-deb --info "$DIST_DIR/ar4ycommander_${version}_debian12_amd64.deb"
             ldd -r target/release/ar4ycommander > /tmp/ar4y-link-check
             if grep -E "not found|undefined symbol" /tmp/ar4y-link-check; then exit 1; fi
+            apt-get install -y --no-install-recommends xvfb xauth xdotool dbus-daemon fonts-dejavu-core "./$DIST_DIR/ar4ycommander_${version}_debian12_amd64.deb"
+            xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
+            sh install.sh --version v0.2.3 --print-plan | grep -Fx "deb ar4ycommander_0.2.3_debian12_amd64.deb"
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -77,9 +86,13 @@ jobs:
           mkdir -p rpm/SOURCES rpm/output
           git archive --prefix="ar4ycommander-$version/" --format=tar.gz HEAD > "rpm/SOURCES/ar4ycommander-$version.tar.gz"
           docker run --rm --volume "$PWD:/workspace" --env RELEASE_VERSION="$version" fedora:44 bash -euc '
-            dnf -y install rpm-build redhat-rpm-config cargo gcc gtk4-devel make pkgconf-pkg-config
+            dnf -y --disablerepo=fedora-cisco-openh264 --setopt=install_weak_deps=False install rpm-build redhat-rpm-config cargo gcc gtk4-devel libX11-devel make pkgconf-pkg-config xorg-x11-server-Xvfb xorg-x11-xauth xdotool dbus-daemon dejavu-sans-fonts
             rpmbuild -bb /workspace/packaging/ar4ycommander.spec --define "_topdir /workspace/rpm" --define "release_version $RELEASE_VERSION"
             cp /workspace/rpm/RPMS/*/*.rpm /workspace/rpm/output/
+            dnf -y --disablerepo=fedora-cisco-openh264 --setopt=install_weak_deps=False install /workspace/rpm/output/*.rpm
+            cd /workspace
+            xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
+            sh install.sh --version v0.2.3 --print-plan | grep -Fx "rpm ar4ycommander-0.2.3-1.fc44.x86_64.rpm"
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -96,19 +109,51 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder appstream-compose
+          sudo apt-get install -y flatpak flatpak-builder appstream-compose xvfb xauth xdotool
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.gnome.Platform//51 org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08
           sh packaging/build-flatpak.sh
+          flatpak install --user -y --bundle dist/*.flatpak
+          AR4Y_SMOKE_SEARCH_ONLY=1 xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/flatpak run --nosocket=wayland --socket=x11 --env=GDK_BACKEND=x11 --env=GTK_A11Y=none --env=XDG_CONFIG_HOME=/tmp/ar4y-smoke-config com.ar4y.Ar4yCommander
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flatpak
           path: dist/*.flatpak
           if-no-files-found: error
 
+  distributions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: arch
+            image: archlinux:base-devel
+          - id: opensuse
+            image: registry.opensuse.org/opensuse/tumbleweed:latest
+          - id: opensuse
+            image: opensuse/leap:16.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - env:
+          TEST_IMAGE: ${{ matrix.image }}
+          TEST_DISTRO: ${{ matrix.id }}
+        run: |
+          docker run --rm --volume "$PWD:/src:ro" --env TEST_DISTRO "$TEST_IMAGE" sh -euc '
+            mkdir /work
+            cd /src
+            cp -r Cargo.toml Cargo.lock Makefile install.sh src data packaging /work/
+            cd /work
+            sh install.sh --version v0.2.3 --print-plan | grep -Fx "flatpak com.ar4y.Ar4yCommander-x86_64.flatpak"
+            sh packaging/verify-distribution.sh "$TEST_DISTRO"
+          '
+
   release:
     if: github.ref_type == 'tag'
-    needs: [deb, debian12, rpm, flatpak]
+    needs: [deb, debian12, rpm, flatpak, distributions]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -126,5 +171,6 @@ jobs:
           version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' Cargo.toml | head -n1)
           test "$GITHUB_REF_NAME" = "v$version"
           git archive --prefix="ar4ycommander-$version/" --format=tar.gz HEAD > "release/ar4ycommander-$version-source.tar.gz"
+          cp LICENSE release/LICENSE
           (cd release && sha256sum -- * > SHA256SUMS)
           gh release create --verify-tag --generate-notes -- "$GITHUB_REF_NAME" release/*

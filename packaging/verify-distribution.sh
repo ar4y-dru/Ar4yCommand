@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+case "$1" in
+    arch)
+        pacman -Syu --noconfirm --needed rust gtk4 pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive
+        ;;
+    opensuse)
+        zypper --non-interactive install --no-recommends cargo rust gcc make pkg-config gtk4-devel libX11-devel dbus-1-daemon xorg-x11-server-Xvfb xauth xdotool dejavu-fonts bsdtar
+        ;;
+    *) printf '%s\n' 'Expected arch or opensuse.' >&2; exit 2 ;;
+esac
+
+cargo test --locked
+cargo build --locked
+make install PREFIX=/usr RELEASE_BIN="${CARGO_TARGET_DIR:-target}/debug/ar4ycommander"
+if command -v xvfb-run >/dev/null 2>&1; then
+    exec xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
+fi
+
+display_file=$(mktemp)
+Xvfb -displayfd 3 -screen 0 1280x900x24 -nolisten tcp 3>"$display_file" &
+xvfb=$!
+trap 'kill "$xvfb" 2>/dev/null || true; wait "$xvfb" 2>/dev/null || true; rm -f -- "$display_file"' EXIT
+for _attempt in $(seq 1 50); do
+    [ ! -s "$display_file" ] || break
+    sleep 0.1
+done
+[ -s "$display_file" ] || { printf '%s\n' 'Xvfb failed to start.' >&2; exit 1; }
+DISPLAY=":$(cat "$display_file")" dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander

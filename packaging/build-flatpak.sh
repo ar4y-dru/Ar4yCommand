@@ -15,7 +15,7 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p -- "$stage/source/.cargo"
-cp -R -- Cargo.toml Cargo.lock Makefile src data "$stage/source/"
+cp -R -- Cargo.toml Cargo.lock LICENSE Makefile install.sh src data "$stage/source/"
 cp -- packaging/print-cups.c "$stage/source/"
 cp -- "packaging/$id.json" "$stage/"
 (cd -- "$stage/source" && cargo vendor --locked vendor > .cargo/config.toml)

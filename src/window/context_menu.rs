@@ -142,7 +142,7 @@ pub(super) fn show(
                         "Быстрый просмотр",
                         Some("document-preview-symbolic"),
                         state,
-                        move |state| preview(state, path.clone(), mime.starts_with("image/")),
+                        move |state| preview(state, path.clone(), mime.starts_with("image/"), None),
                     );
                 }
             }
@@ -747,13 +747,67 @@ fn properties(state: &Rc<Commander>, path: PathBuf) {
     });
 }
 
-fn preview(state: &Rc<Commander>, path: PathBuf, image: bool) {
+pub(super) fn document(
+    state: &Rc<Commander>,
+    path: PathBuf,
+    identity: files::FileIdentity,
+    edit: bool,
+) {
+    if !edit {
+        let mime = content_type(&Location::Local(path.clone()));
+        preview(state, path, mime.starts_with("image/"), Some(identity));
+        return;
+    }
+
+    let weak = Rc::downgrade(state);
+    glib::spawn_future_local(async move {
+        let query = path.clone();
+        let result = gio::spawn_blocking(move || identity.verify(&query)).await;
+        let Some(state) = weak.upgrade() else { return };
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                state.show_error("Правка", &error.to_string(), true);
+                return;
+            }
+            Err(_) => {
+                state.show_error("Правка", "Не удалось проверить файл.", true);
+                return;
+            }
+        }
+        let Some(editor) = gio::AppInfo::default_for_type("text/plain", false) else {
+            state.show_error(
+                "Правка",
+                "Назначьте текстовый редактор по умолчанию для текстовых файлов.",
+                true,
+            );
+            return;
+        };
+        let context = state
+            .window
+            .upgrade()
+            .map(|window| RootExt::display(&window).app_launch_context());
+        if let Err(error) = editor.launch(&[gio::File::for_path(path)], context.as_ref()) {
+            state.show_error("Правка", &error.to_string(), true);
+        }
+    });
+}
+
+fn preview(
+    state: &Rc<Commander>,
+    path: PathBuf,
+    image: bool,
+    identity: Option<files::FileIdentity>,
+) {
     let weak = Rc::downgrade(state);
     glib::spawn_future_local(async move {
         let limit = if image { 16 * 1024 * 1024 } else { 128 * 1024 };
         let title = path_label(&path);
         let result = gio::spawn_blocking(move || {
             let mut data = Vec::new();
+            if let Some(identity) = identity {
+                identity.verify(&path)?;
+            }
             file_commands::regular(&path)?
                 .take(limit + 1)
                 .read_to_end(&mut data)?;
