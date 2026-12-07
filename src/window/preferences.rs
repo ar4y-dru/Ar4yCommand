@@ -1,0 +1,917 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    io::{Read, Seek},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    rc::Rc,
+};
+
+use super::Commander;
+use crate::{
+    files,
+    locations::{Location, Place},
+    panel::Panel,
+    settings::{self, OptionId::*, Settings},
+};
+use gtk::{gdk, gio, glib, pango, prelude::*};
+
+struct Navigation {
+    tabs: gtk::Box,
+    paths: RefCell<Vec<Location>>,
+    tab: Cell<usize>,
+    history: RefCell<VecDeque<Location>>,
+    shortcuts: gtk::MenuButton,
+    crumbs: gtk::MenuButton,
+}
+
+pub(super) struct Preferences {
+    pub settings: Settings,
+    rail: gtk::Box,
+    strip: gtk::Box,
+    split: gtk::Paned,
+    drive_header: gtk::Box,
+    shared_drives: gtk::Box,
+    drives: [gtk::Box; 2],
+    mounts: gio::VolumeMonitor,
+    drive_menu: gtk::MenuButton,
+    pane: [Navigation; 2],
+    command: gtk::ComboBoxText,
+    commands: RefCell<Vec<String>>,
+}
+
+fn row() -> gtk::Box {
+    gtk::Box::new(gtk::Orientation::Horizontal, 4)
+}
+
+fn button(label: &str, tip: &str) -> gtk::Button {
+    let text = gtk::Label::builder()
+        .label(label)
+        .ellipsize(pango::EllipsizeMode::Middle)
+        .max_width_chars(23)
+        .build();
+    gtk::Button::builder()
+        .child(&text)
+        .tooltip_text(tip)
+        .focus_on_click(false)
+        .build()
+}
+
+impl Preferences {
+    pub fn new(
+        content: &gtk::Box,
+        split: &gtk::Paned,
+        strip: &gtk::Box,
+        rail: &gtk::Box,
+        panes: &[Panel; 2],
+    ) -> Self {
+        let settings = Settings::load();
+        let commands = if settings.get(KeepCommands) {
+            settings.commands()
+        } else {
+            Vec::new()
+        };
+        let drives = [row(), row()];
+        let drive_header = row();
+        drive_header.add_css_class("drive-bar");
+        let shared_drives = row();
+        let drive_menu = gtk::MenuButton::builder().label("Диски").build();
+        drive_header.append(&drive_menu);
+        drive_header.append(&shared_drives);
+        content.prepend(&drive_header);
+        let pane = std::array::from_fn(|i| {
+            let tabs = row();
+            let shortcuts = gtk::MenuButton::builder()
+                .label("История и избранное")
+                .build();
+            let crumbs = gtk::MenuButton::builder().label("Цепочка пути").build();
+            panes[i].root.prepend(&tabs);
+            panes[i].options_nav.append(&shortcuts);
+            panes[i].options_nav.append(&crumbs);
+            let history = if settings.get(KeepHistory) {
+                settings.directory_history(i).map(Location::Local).collect()
+            } else {
+                VecDeque::new()
+            };
+            let paths: Vec<_> = if settings.get(KeepDirectories) {
+                settings
+                    .tabs(i)
+                    .filter(|path| path.is_dir())
+                    .map(Location::Local)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let active = settings
+                .directory(i)
+                .and_then(|path| {
+                    paths
+                        .iter()
+                        .position(|tab| tab.local_path() == Some(path.as_path()))
+                })
+                .unwrap_or(0);
+            Navigation {
+                tabs,
+                paths: RefCell::new(paths),
+                tab: Cell::new(active),
+                history: RefCell::new(history),
+                shortcuts,
+                crumbs,
+            }
+        });
+        let command = gtk::ComboBoxText::with_entry();
+        command.set_margin_start(10);
+        command.set_margin_end(10);
+        for line in &commands {
+            command.append_text(line);
+        }
+        content.insert_child_after(&command, Some(strip));
+        if let Some(entry) = command.child().and_downcast::<gtk::Entry>() {
+            entry.set_placeholder_text(Some("Команда в активном каталоге"));
+            entry.update_property(&[gtk::accessible::Property::Label("Командная строка")]);
+        }
+        Self {
+            settings,
+            rail: rail.clone(),
+            strip: strip.clone(),
+            split: split.clone(),
+            drive_header,
+            shared_drives,
+            drives,
+            mounts: gio::VolumeMonitor::get(),
+            drive_menu,
+            pane,
+            command,
+            commands: RefCell::new(commands),
+        }
+    }
+
+    pub fn restore_layout(&self, window: &gtk::ApplicationWindow) {
+        if self.settings.get(KeepLayout) {
+            let width = self
+                .settings
+                .number("width")
+                .unwrap_or(1120)
+                .clamp(680, 4096);
+            let height = self
+                .settings
+                .number("height")
+                .unwrap_or(680)
+                .clamp(340, 2160);
+            window.set_default_size(width, height);
+            if let Some(position) = self.settings.number("divider") {
+                self.split.set_position(position.clamp(120, width - 120));
+            }
+            if self.settings.number("maximized") == Some(1) {
+                window.maximize();
+            }
+        }
+    }
+
+    pub fn start_directories(&self, [left, right]: [PathBuf; 2]) -> [PathBuf; 2] {
+        if self.settings.get(KeepDirectories) {
+            [
+                self.settings.directory(0).unwrap_or(left),
+                self.settings.directory(1).unwrap_or(right),
+            ]
+        } else {
+            [left, right]
+        }
+    }
+
+    pub fn save_session(&self, state: &Commander, window: &gtk::ApplicationWindow) {
+        for (i, pane) in state.panes.iter().enumerate() {
+            let local = self
+                .settings
+                .get(KeepDirectories)
+                .then(|| pane.local_dir())
+                .flatten();
+            self.settings.set_directory(i, local.as_deref());
+            let tabs = self.pane[i].paths.borrow();
+            self.settings.set_tabs(
+                i,
+                tabs.iter()
+                    .filter(|_| self.settings.get(KeepDirectories))
+                    .filter_map(Location::local_path),
+            );
+            let history = self.pane[i].history.borrow();
+            self.settings.set_directory_history(
+                i,
+                history
+                    .iter()
+                    .filter(|_| self.settings.get(KeepHistory))
+                    .filter_map(Location::local_path),
+            );
+        }
+        if self.settings.get(KeepLayout) {
+            let (width, height) = if window.is_maximized() {
+                window.default_size()
+            } else {
+                (window.width(), window.height())
+            };
+            for (key, value) in [
+                ("width", width),
+                ("height", height),
+                ("divider", self.split.position()),
+                ("maximized", i32::from(window.is_maximized())),
+            ] {
+                self.settings.set_number(key, value);
+            }
+        }
+        if self.settings.get(KeepCommands) {
+            self.settings.set_commands(&self.commands.borrow());
+        } else {
+            self.settings.set_commands(&[]);
+        }
+        if let Err(error) = self.settings.save() {
+            state.set_status(&format!("Не удалось сохранить настройки: {error}"));
+        }
+    }
+}
+
+pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+    for (page, id, label) in [
+        (0, "view-settings", settings::VIEW),
+        (1, "behavior-settings", settings::BEHAVIOR),
+    ] {
+        let action = gio::SimpleAction::new(id, None);
+        let weak = Rc::downgrade(state);
+        action.connect_activate(move |_, _| {
+            if let Some(state) = weak.upgrade() {
+                dialog(&state, page);
+            }
+        });
+        window.add_action(&action);
+        menu.append(Some(label), Some(&format!("win.{id}")));
+    }
+    gtk::MenuButton::builder()
+        .label("Настройки")
+        .menu_model(&menu)
+        .build()
+}
+
+fn dialog(state: &Rc<Commander>, page: u32) {
+    let Some(window) = state.window.upgrade() else {
+        return;
+    };
+    let dialog = gtk::Dialog::builder()
+        .title("Настройки ar4yCommander")
+        .transient_for(&window)
+        .modal(true)
+        .default_width(620)
+        .default_height(610)
+        .build();
+    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog
+        .add_button("Применить", gtk::ResponseType::Accept)
+        .add_css_class("suggested-action");
+    let notebook = gtk::Notebook::new();
+    notebook.set_vexpand(true);
+    let history_limit = gtk::SpinButton::with_range(1.0, 100.0, 1.0);
+    history_limit.set_value(state.preferences.settings.history_limit() as f64);
+    history_limit.update_property(&[gtk::accessible::Property::Label(
+        "Записей в истории каталогов",
+    )]);
+    let mut controls: Vec<(crate::settings::OptionId, gtk::CheckButton)> = Vec::new();
+    for (title, groups) in [
+        (settings::VIEW, settings::VIEW_OPTIONS),
+        (settings::BEHAVIOR, settings::BEHAVIOR_OPTIONS),
+    ] {
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        content.set_margin_top(16);
+        content.set_margin_bottom(16);
+        content.set_margin_start(20);
+        content.set_margin_end(20);
+        for (heading, definitions) in groups {
+            let section = gtk::Box::new(gtk::Orientation::Vertical, 3);
+            let title = gtk::Label::builder()
+                .label(*heading)
+                .xalign(0.0)
+                .css_classes(["heading"])
+                .build();
+            section.append(&title);
+            section.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            for &(id, label, _, parent) in *definitions {
+                let check = gtk::CheckButton::with_label(label);
+                check.set_active(state.preferences.settings.get(id));
+                if let Some(parent) = parent {
+                    if let Some((_, parent)) =
+                        controls.iter().find(|(candidate, _)| *candidate == parent)
+                    {
+                        check.set_margin_start(parent.margin_start() + 22);
+                        let weak = check.downgrade();
+                        parent.connect_toggled(move |parent| update_child(parent, &weak));
+                        let weak = check.downgrade();
+                        parent.connect_sensitive_notify(move |parent| update_child(parent, &weak));
+                        update_child(parent, &check.downgrade());
+                    }
+                }
+                section.append(&check);
+                controls.push((id, check));
+            }
+            content.append(&section);
+        }
+        if title == settings::BEHAVIOR {
+            let history_row = row();
+            let label = gtk::Label::new(Some("Записей в истории каталогов"));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            history_row.append(&label);
+            history_row.append(&history_limit);
+            content.append(&history_row);
+        }
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&content)
+            .build();
+        notebook.append_page(&scroller, Some(&gtk::Label::new(Some(title))));
+    }
+    dialog.content_area().append(&notebook);
+    notebook.set_current_page(Some(page));
+    let weak = Rc::downgrade(state);
+    dialog.connect_response(move |dialog, response| {
+        dialog.close();
+        if response == gtk::ResponseType::Accept {
+            if let Some(state) = weak.upgrade() {
+                for (id, check) in &controls {
+                    state.preferences.settings.set(*id, check.is_active());
+                }
+                state
+                    .preferences
+                    .settings
+                    .set_number("history-limit", history_limit.value_as_int());
+                apply(&state);
+                if let Some(window) = state.window.upgrade() {
+                    state.set_status("Настройки применены.");
+                    state.preferences.save_session(&state, &window);
+                }
+            }
+        }
+    });
+    dialog.present();
+}
+
+fn update_child(parent: &gtk::CheckButton, weak: &glib::WeakRef<gtk::CheckButton>) {
+    if let Some(check) = weak.upgrade() {
+        check.set_sensitive(parent.is_active() && parent.is_sensitive());
+    }
+}
+
+pub(super) fn apply(state: &Rc<Commander>) {
+    let p = &state.preferences;
+    let get = |id| p.settings.get(id);
+    state.hidden.set_visible(get(Toolbar));
+    state.refresh.set_visible(get(Toolbar));
+    p.rail.set_visible(get(Rail));
+    p.strip.set_visible(get(FunctionKeys));
+    p.command.set_visible(get(Command));
+    state.status.set_visible(get(Status));
+    if let Some(window) = state.window.upgrade() {
+        for (class, enabled) in [
+            ("flat-layout", get(Flat)),
+            ("system-background", get(SystemBackground)),
+        ] {
+            if enabled {
+                window.add_css_class(class);
+            } else {
+                window.remove_css_class(class);
+            }
+        }
+    }
+    for (i, pane) in state.panes.iter().enumerate() {
+        pane.bar.set_visible(get(PathBar));
+        pane.options_nav
+            .set_visible(get(History) || get(Breadcrumbs));
+        p.pane[i].shortcuts.set_visible(get(History));
+        p.pane[i].crumbs.set_visible(get(Breadcrumbs));
+        p.pane[i].tabs.set_visible(get(Tabs));
+        pane.view.set_single_click_activate(get(SingleClick));
+        pane.set_mouse_selection(get(RightSelection), get(IconSelection), get(TouchIcons));
+        if let Some(header) = pane
+            .view
+            .first_child()
+            .filter(|widget| widget.css_name() == "header")
+        {
+            header.set_visible(get(Columns));
+        }
+        if get(CompletePaths) {
+            pane.complete_address(get(CompleteNames));
+        } else {
+            pane.address.set_completion(None);
+        }
+        sync_navigation(state, i);
+    }
+    update_drives(state);
+}
+
+pub(super) fn connect(state: &Rc<Commander>) {
+    let p = &state.preferences;
+    let weak = Rc::downgrade(state);
+    p.mounts.connect_mount_added(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            update_drives(&state);
+        }
+    });
+    let weak = Rc::downgrade(state);
+    p.mounts.connect_mount_removed(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            update_drives(&state);
+        }
+    });
+    if let Some(entry) = p.command.child().and_downcast::<gtk::Entry>() {
+        let weak = Rc::downgrade(state);
+        entry.connect_activate(move |entry| {
+            if let Some(state) = weak.upgrade() {
+                run_command(&state, entry);
+            }
+        });
+    }
+    for (i, nav) in p.pane.iter().enumerate() {
+        let weak = Rc::downgrade(state);
+        state.panes[i].connect_context_menu(move |row, widget, x, y| {
+            if let Some(state) = weak.upgrade() {
+                state.set_active(i);
+                let view = &state.panes[i].view;
+                let point =
+                    widget.compute_point(view, &gtk::graphene::Point::new(x as f32, y as f32));
+                super::context_menu::show(&state, row, point, false);
+            }
+        });
+        let motion = gtk::EventControllerMotion::new();
+        let weak = Rc::downgrade(state);
+        let target = nav.crumbs.downgrade();
+        motion.connect_enter(move |_, _, _| {
+            if weak
+                .upgrade()
+                .is_some_and(|state| state.preferences.settings.get(HoverCrumbs))
+            {
+                if let Some(target) = target.upgrade() {
+                    target.popup();
+                }
+            }
+        });
+        nav.crumbs.add_controller(motion);
+        let focus = gtk::EventControllerFocus::new();
+        let weak = Rc::downgrade(state);
+        focus.connect_leave(move |_| {
+            if let Some(state) = weak.upgrade() {
+                if !state.preferences.settings.get(PathBar) {
+                    state.panes[i].bar.set_visible(false);
+                }
+            }
+        });
+        state.panes[i].address.add_controller(focus);
+    }
+    apply(state);
+}
+
+fn clear(box_: &gtk::Box) {
+    while let Some(child) = box_.first_child() {
+        box_.remove(&child);
+    }
+}
+
+fn paths_menu(
+    menu: &gtk::MenuButton,
+    items: impl IntoIterator<Item = (String, Location)>,
+    action: impl Fn(Location) + 'static,
+) {
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let popover = gtk::Popover::new();
+    let callback = Rc::new(action);
+    for (label, destination) in items {
+        let item = button(&label, &destination.label());
+        item.add_css_class("flat");
+        let callback = callback.clone();
+        let weak = popover.downgrade();
+        item.connect_clicked(move |_| {
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+            callback(destination.clone());
+        });
+        list.append(&item);
+    }
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .min_content_width(170)
+        .max_content_height(300)
+        .propagate_natural_height(true)
+        .build();
+    popover.set_child(Some(&scroller));
+    menu.set_popover(Some(&popover));
+}
+
+fn update_drives(state: &Rc<Commander>) {
+    let p = &state.preferences;
+    let drives = p.settings.get(Drives);
+    let dual = p.settings.get(DualDrives);
+    let dropdown = p.settings.get(DriveMenu);
+    p.drive_menu.set_visible(dropdown);
+    p.drive_header.set_visible(dropdown || drives && !dual);
+    let mut locations = vec![("/".into(), Location::Local(PathBuf::from("/")))];
+    for mount in p.mounts.mounts() {
+        if let Some(path) = mount.root().path() {
+            if !locations
+                .iter()
+                .any(|(_, location)| location.local_path() == Some(path.as_path()))
+            {
+                locations.push((mount.name().to_string(), Location::Local(path)));
+            }
+        }
+    }
+    for i in 0..2 {
+        let bar = &p.drives[i];
+        let parent = if dual {
+            &state.panes[i].root
+        } else {
+            &p.shared_drives
+        };
+        if let Some(old) = bar.parent().and_downcast::<gtk::Box>() {
+            if old != *parent {
+                old.remove(bar);
+            }
+        }
+        if bar.parent().is_none() {
+            parent.prepend(bar);
+        }
+        bar.set_visible(drives && (dual || i == 0));
+        clear(bar);
+        if !drives || (!dual && i != 0) {
+            continue;
+        }
+        for (label, location) in &locations {
+            let item = button(label, &location.label());
+            if p.settings.get(FlatDrives) {
+                item.add_css_class("flat");
+            }
+            let dest = location.clone();
+            let weak = Rc::downgrade(state);
+            item.connect_clicked(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    open_mount(
+                        &state,
+                        if dual { i } else { state.active.get() },
+                        dest.clone(),
+                    );
+                }
+            });
+            bar.append(&item);
+        }
+    }
+    let weak = Rc::downgrade(state);
+    paths_menu(&p.drive_menu, locations, move |location| {
+        if let Some(state) = weak.upgrade() {
+            open_mount(&state, state.active.get(), location);
+        }
+    });
+}
+
+fn open_mount(state: &Rc<Commander>, i: usize, root: Location) {
+    let p = &state.preferences;
+    let remembered = (!p.settings.get(RootMount))
+        .then(|| {
+            p.pane[i]
+                .history
+                .borrow()
+                .iter()
+                .find(|location| {
+                    location
+                        .local_path()
+                        .zip(root.local_path())
+                        .is_some_and(|(path, root)| path.starts_with(root))
+                })
+                .cloned()
+        })
+        .flatten();
+    state.load(i, remembered.unwrap_or(root));
+    state.focus_pane(i);
+}
+
+pub(super) fn location_changed(state: &Rc<Commander>, i: usize) {
+    let pane = &state.panes[i];
+    let Some(location) = pane.location.borrow().clone() else {
+        return;
+    };
+    let p = &state.preferences;
+    let nav = &p.pane[i];
+    let mut history = nav.history.borrow_mut();
+    history.retain(|entry| *entry != location);
+    history.push_front(location.clone());
+    history.truncate(p.settings.history_limit());
+    drop(history);
+    let mut tabs = nav.paths.borrow_mut();
+    if tabs.is_empty() {
+        tabs.push(location);
+    } else {
+        tabs[nav.tab.get()] = location;
+    }
+    drop(tabs);
+    if p.settings.get(CompletePaths) {
+        pane.complete_address(p.settings.get(CompleteNames));
+    }
+    sync_navigation(state, i);
+}
+
+fn sync_navigation(state: &Rc<Commander>, i: usize) {
+    let p = &state.preferences;
+    let nav = &p.pane[i];
+    let weak = Rc::downgrade(state);
+    let navigate = move |location| {
+        if let Some(state) = weak.upgrade() {
+            state.load(i, location);
+            state.focus_pane(i);
+        }
+    };
+    if p.settings.get(History) {
+        let history = nav.history.borrow();
+        paths_menu(
+            &nav.shortcuts,
+            Place::ALL
+                .into_iter()
+                .zip(&state.destinations)
+                .map(|(place, location)| (place.label().into(), location.clone()))
+                .chain(p.settings.favorites().map(|path| {
+                    let location = Location::Local(path);
+                    (format!("★ {}", location.label()), location)
+                }))
+                .chain(
+                    history
+                        .iter()
+                        .map(|location| (location.label(), location.clone())),
+                ),
+            navigate.clone(),
+        );
+    }
+    if p.settings.get(Breadcrumbs) {
+        let mut next = state.panes[i].location.borrow().clone();
+        let mut locations = Vec::new();
+        while let Some(location) = next.filter(|_| locations.len() < 64) {
+            next = location.parent();
+            locations.push((location.label(), location));
+        }
+        locations.reverse();
+        paths_menu(&nav.crumbs, locations, navigate);
+    }
+    clear(&nav.tabs);
+    if !p.settings.get(Tabs) {
+        return;
+    }
+    let tab_list = row();
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .hexpand(true)
+        .child(&tab_list)
+        .build();
+    nav.tabs.append(&scroll);
+    for (index, location) in nav.paths.borrow().iter().enumerate() {
+        let title = location
+            .local_path()
+            .and_then(Path::file_name)
+            .map(files::display)
+            .unwrap_or_else(|| location.label());
+        let item = button(&title, &location.label());
+        if index == nav.tab.get() {
+            item.add_css_class("suggested-action");
+        }
+        let weak = Rc::downgrade(state);
+        item.connect_clicked(move |_| {
+            if let Some(state) = weak.upgrade() {
+                switch_tab(&state, i, index);
+            }
+        });
+        tab_list.append(&item);
+    }
+    for (label, tip, add) in [
+        ("+", "Новая вкладка (Ctrl+T)", true),
+        ("×", "Закрыть вкладку (Ctrl+W)", false),
+    ] {
+        let item = button(label, tip);
+        item.set_sensitive(if add {
+            nav.paths.borrow().len() < 32
+        } else {
+            nav.paths.borrow().len() > 1
+        });
+        let weak = Rc::downgrade(state);
+        item.connect_clicked(move |_| {
+            if let Some(state) = weak.upgrade() {
+                change_tabs(&state, i, add);
+            }
+        });
+        nav.tabs.append(&item);
+    }
+}
+
+fn switch_tab(state: &Rc<Commander>, i: usize, tab: usize) {
+    let nav = &state.preferences.pane[i];
+    if !state.can_navigate() || state.panes[i].loading.get() {
+        return;
+    }
+    let location = nav.paths.borrow().get(tab).cloned();
+    if let Some(location) = location {
+        nav.tab.set(tab);
+        state.load(i, location);
+        state.focus_pane(i);
+        sync_navigation(state, i);
+    }
+}
+
+pub(super) fn open_in_tab(state: &Rc<Commander>, i: usize, location: Location) {
+    let p = &state.preferences;
+    if !state.can_navigate() || state.panes[i].loading.get() {
+        return;
+    }
+    let mut tabs = p.pane[i].paths.borrow_mut();
+    if tabs.len() >= 32 {
+        state.set_status("Открыто 32 вкладки в этой панели.");
+        return;
+    }
+    let tab = tabs.len();
+    tabs.push(location);
+    drop(tabs);
+    p.settings.set(Tabs, true);
+    apply(state);
+    switch_tab(state, i, tab);
+}
+
+fn change_tabs(state: &Rc<Commander>, i: usize, add: bool) {
+    let nav = &state.preferences.pane[i];
+    if !state.can_navigate() || state.panes[i].loading.get() {
+        return;
+    }
+    let mut tabs = nav.paths.borrow_mut();
+    let index = if add {
+        if tabs.len() >= 32 {
+            return;
+        }
+        let Some(location) = state.panes[i].location.borrow().clone() else {
+            return;
+        };
+        let index = tabs.len();
+        tabs.push(location);
+        index
+    } else {
+        if tabs.len() <= 1 {
+            return;
+        }
+        let index = nav.tab.get();
+        tabs.remove(index);
+        index.min(tabs.len() - 1)
+    };
+    drop(tabs);
+    switch_tab(state, i, index);
+}
+
+pub(super) fn key(state: &Rc<Commander>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    use gdk::{Key as K, ModifierType as M};
+    let p = &state.preferences;
+    let i = state.active.get();
+    match (key, modifiers) {
+        (K::t | K::T | K::w | K::W, M::CONTROL_MASK) if p.settings.get(Tabs) => {
+            change_tabs(state, i, matches!(key, K::t | K::T))
+        }
+        (K::Return | K::KP_Enter, M::CONTROL_MASK)
+            if p.settings.get(Command) && !p.settings.get(CommandFocus) =>
+        {
+            if let Some(entry) = p.command.child().and_downcast::<gtk::Entry>() {
+                run_command(state, &entry);
+            }
+        }
+        (K::KP_Add | K::KP_Subtract | K::KP_Multiply, mask)
+            if mask.is_empty() && state.panes[i].view.focus_child().is_some() =>
+        {
+            state.panes[i].select_matching(p.settings.get(FilesOnly), key);
+        }
+        (K::space, mask)
+            if mask.is_empty()
+                && p.settings.get(SpaceSize)
+                && state.panes[i].view.focus_child().is_some() =>
+        {
+            measure_selected(state, i);
+        }
+        (K::p | K::P, mask) if mask == M::CONTROL_MASK | M::SHIFT_MASK => dialog(state, 0),
+        (K::l | K::L, M::CONTROL_MASK) if !p.settings.get(PathBar) => {
+            state.panes[i].bar.set_visible(true);
+            state.panes[i].address.grab_focus();
+            state.panes[i].address.select_region(0, -1);
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn measure_selected(state: &Rc<Commander>, i: usize) {
+    let pane = &state.panes[i];
+    let mut paths: Vec<_> = pane
+        .selected_files()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    if paths.is_empty() {
+        if let Some(path) = pane
+            .cursor_index()
+            .and_then(|row| pane.item(row))
+            .and_then(|entry| entry.location.local_path().map(Path::to_path_buf))
+        {
+            paths.push(path);
+        }
+    }
+    if paths.is_empty() {
+        return;
+    }
+    let ticket = pane.request.get();
+    pane.report_info("Подсчитываю размер…");
+    let weak = Rc::downgrade(state);
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || files::tree_size(&paths)).await;
+        if let Some(state) = weak.upgrade() {
+            let pane = &state.panes[i];
+            if pane.request.get() != ticket {
+                return;
+            }
+            match result {
+                Ok(Ok(bytes)) => {
+                    pane.report_info(&format!("Размер: {}", crate::panel::size_text(bytes)))
+                }
+                _ => pane.report_info("Не удалось подсчитать размер."),
+            }
+        }
+    });
+}
+
+fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
+    let Some(directory) = state.panes[state.active.get()].local_dir() else {
+        state.set_status("Командная строка доступна в локальной папке.");
+        return;
+    };
+    if state.busy.get() {
+        return;
+    }
+    let text = entry.text().trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    let Ok(args) = glib::shell_parse_argv(&text) else {
+        state.set_status("Проверьте кавычки и аргументы команды.");
+        return;
+    };
+    let Some((program, args)) = args.split_first() else {
+        return;
+    };
+    let (program, args) = (program.clone(), args.to_vec());
+    let p = &state.preferences;
+    let mut commands = p.commands.borrow_mut();
+    commands.retain(|line| *line != text);
+    commands.insert(0, text.clone());
+    commands.truncate(40);
+    p.command.remove_all();
+    for line in &*commands {
+        p.command.append_text(line);
+    }
+    entry.set_text("");
+    state.busy.set(true);
+    state.update_buttons();
+    state.set_status("Выполняется команда…");
+    let weak = Rc::downgrade(state);
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(
+            move || -> std::io::Result<(std::process::ExitStatus, String)> {
+                let mut output = tempfile::tempfile()?;
+                let status = Command::new(program)
+                    .args(args)
+                    .current_dir(directory)
+                    .stdin(Stdio::null())
+                    .stdout(output.try_clone()?)
+                    .stderr(output.try_clone()?)
+                    .status()?;
+                output.rewind()?;
+                let mut bytes = Vec::new();
+                output.take(128 * 1024).read_to_end(&mut bytes)?;
+                Ok((status, String::from_utf8_lossy(&bytes).replace('\0', "�")))
+            },
+        )
+        .await;
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        state.busy.set(false);
+        state.update_buttons();
+        state.refresh();
+        match result {
+            Ok(Ok((status, output))) => {
+                state.set_status(if status.success() {
+                    "Команда выполнена."
+                } else {
+                    "Команда завершилась с ошибкой."
+                });
+                if !output.is_empty() {
+                    super::file_menu::show_report(&state, &text, &output);
+                }
+            }
+            Ok(Err(error)) => state.show_error("Командная строка", &error.to_string(), true),
+            Err(_) => state.set_status("Команда прервалась."),
+        }
+    });
+}

@@ -1,0 +1,556 @@
+use std::{io, path::PathBuf};
+
+use super::{Commander, path_label};
+use crate::{file_commands as commands, files};
+use gtk::{gdk, gio, glib, prelude::*};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Command {
+    Pack,
+    PackHere,
+    Extract,
+    Test,
+    Link,
+    Rename,
+    RenameOne,
+    BatchRename,
+    SystemContext,
+    Context,
+    ContextOne,
+    Compare,
+    Diff,
+    Print,
+    Split,
+    Join,
+    Encode,
+    Decode,
+    ShowSums,
+    SaveSums,
+    VerifySums,
+}
+
+use Command::*;
+
+type MenuItem = (Command, &'static str, &'static str, Option<&'static str>);
+
+const GROUPS: &[&[MenuItem]] = &[
+    &[
+        (Pack, "pack", "Упаковать…", Some("<Alt>F5")),
+        (PackHere, "pack-here", "Упаковать в текущую папку…", None),
+        (Extract, "extract", "Распаковать…", Some("<Alt>F9")),
+        (
+            Test,
+            "test-archive",
+            "Протестировать архивы",
+            Some("<Alt><Shift>F9"),
+        ),
+        (Link, "link", "Создать ярлык…", Some("<Control><Shift>F5")),
+    ],
+    &[
+        (Rename, "rename", "Переименовать…", Some("<Shift>F6")),
+        (
+            RenameOne,
+            "rename-one",
+            "Переименовать файл под курсором…",
+            Some("F2"),
+        ),
+        (
+            BatchRename,
+            "batch-rename",
+            "Групповое переименование…",
+            Some("<Control>m"),
+        ),
+    ],
+    &[
+        (
+            SystemContext,
+            "system-context",
+            "Открыть с помощью…",
+            Some("<Shift>F10"),
+        ),
+        (Context, "context", "Внутреннее контекстное меню", None),
+        (
+            ContextOne,
+            "context-one",
+            "Внутреннее меню файла под курсором",
+            None,
+        ),
+        (Compare, "compare", "Сравнить по содержимому", None),
+        (
+            Diff,
+            "diff",
+            "Сравнить внутренним инструментом",
+            Some("<Alt>c"),
+        ),
+        (Print, "print", "Печать…", None),
+    ],
+    &[
+        (Split, "split", "Разбить файл…", None),
+        (Join, "join", "Собрать файлы…", None),
+        (Encode, "encode", "Кодировать (MIME, UUE, XXE)…", None),
+        (
+            Decode,
+            "decode",
+            "Декодировать (MIME, UUE, XXE, BinHex)…",
+            None,
+        ),
+        (ShowSums, "show-sums", "Посмотреть контрольные суммы", None),
+        (
+            SaveSums,
+            "save-sums",
+            "Посчитать и сохранить контрольные суммы",
+            None,
+        ),
+        (
+            VerifySums,
+            "verify-sums",
+            "Проверить контрольные суммы",
+            None,
+        ),
+    ],
+];
+
+pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+    let search = gio::SimpleAction::new("search-files", None);
+    let weak = Rc::downgrade(state);
+    search.connect_activate(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            super::search_dialog::open(&state);
+        }
+    });
+    window.add_action(&search);
+    let item = gio::MenuItem::new(Some("Поиск файлов…"), Some("win.search-files"));
+    item.set_attribute_value("accel", Some(&"<Alt>F7".to_variant()));
+    menu.append_item(&item);
+    for group in GROUPS {
+        let section = gio::Menu::new();
+        for &(command, id, label, accelerator) in *group {
+            let action = gio::SimpleAction::new(id, None);
+            let weak = Rc::downgrade(state);
+            action.connect_activate(move |_, _| {
+                if let Some(state) = weak.upgrade() {
+                    activate(&state, command);
+                }
+            });
+            window.add_action(&action);
+            let item = gio::MenuItem::new(Some(label), Some(&format!("win.{id}")));
+            if let Some(accelerator) = accelerator {
+                item.set_attribute_value("accel", Some(&accelerator.to_variant()));
+            }
+            section.append_item(&item);
+        }
+        menu.append_section(None, &section);
+    }
+    gtk::MenuButton::builder()
+        .label("Файл")
+        .menu_model(&menu)
+        .build()
+}
+
+pub(super) fn shortcut(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<Command> {
+    use gdk::{Key as K, ModifierType as M};
+    match (key, modifiers) {
+        (K::F5, M::ALT_MASK) => Some(Pack),
+        (K::F9, M::ALT_MASK) => Some(Extract),
+        (K::F9, mask) if mask == M::ALT_MASK | M::SHIFT_MASK => Some(Test),
+        (K::F5, mask) if mask == M::CONTROL_MASK | M::SHIFT_MASK => Some(Link),
+        (K::F6, M::SHIFT_MASK) => Some(Rename),
+        (K::F2, mask) if mask.is_empty() => Some(RenameOne),
+        (K::m | K::M, M::CONTROL_MASK) => Some(BatchRename),
+        (K::F10, M::SHIFT_MASK) => Some(Context),
+        (K::Menu, mask) if mask.is_empty() => Some(Context),
+        (K::c | K::C, M::ALT_MASK) => Some(Diff),
+        _ => None,
+    }
+}
+
+pub(super) fn activate(state: &Rc<Commander>, command: Command) {
+    if matches!(command, Context | ContextOne) {
+        let row = state.panes[state.active.get()].cursor_index();
+        super::context_menu::show(state, row, None, command == ContextOne);
+        return;
+    }
+    if state.busy.get() {
+        state.set_status("Дождитесь завершения файловой операции.");
+        return;
+    }
+    let active = state.active.get();
+    let pane = &state.panes[active];
+    if pane.loading.get() {
+        return;
+    }
+    let Some(parent) = pane.local_dir() else {
+        state.set_status("Команда доступна в локальном каталоге.");
+        return;
+    };
+    let mut selected = pane.selected_files();
+    let comparison = matches!(command, Compare | Diff);
+    if comparison && selected.len() == 1 && !state.panes[1 - active].loading.get() {
+        selected.extend(state.panes[1 - active].selected_files());
+    }
+    if selected.is_empty() || (comparison && selected.len() != 2) {
+        state.set_status(if comparison {
+            "Выберите два файла для сравнения."
+        } else {
+            "Выделите файл или папку."
+        });
+        return;
+    }
+    if matches!(command, RenameOne | ContextOne | SystemContext) {
+        if let Some(current) = pane.file_at_cursor() {
+            selected = vec![current];
+        } else {
+            selected.truncate(1);
+        }
+    }
+    if !matches!(
+        command,
+        Pack | PackHere
+            | Test
+            | BatchRename
+            | Context
+            | Compare
+            | Diff
+            | Decode
+            | ShowSums
+            | SaveSums
+            | VerifySums
+    ) && selected.len() != 1
+    {
+        state.set_status("Для этой команды выберите один объект.");
+        return;
+    }
+    let first = selected[0].0.clone();
+    let label = files::display(first.file_name().unwrap_or_default());
+    let peer = &state.panes[1 - active];
+    let destination = if peer.loading.get() {
+        None
+    } else {
+        peer.local_dir()
+    };
+    let destination = destination.unwrap_or_else(|| parent.clone());
+    match command {
+        SystemContext => {
+            let Some(window) = state.window.upgrade() else {
+                return;
+            };
+            let dialog = gtk::AppChooserDialog::new(
+                Some(&window),
+                gtk::DialogFlags::MODAL,
+                &gio::File::for_path(&first),
+            );
+            dialog.connect_response(move |dialog, response| {
+                if response == gtk::ResponseType::Ok {
+                    if let Some(app) = dialog.app_info() {
+                        if let Err(error) =
+                            app.launch(&[gio::File::for_path(&first)], gio::AppLaunchContext::NONE)
+                        {
+                            tracing_status(dialog, &error.to_string());
+                        }
+                    }
+                }
+                dialog.close();
+            });
+            dialog.present();
+        }
+        Context | ContextOne => unreachable!(),
+        Rename | RenameOne => prompt(
+            state,
+            "Переименовать",
+            "Новое имя",
+            first
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(""),
+            selected,
+            |files, value| commands::rename(files, value, false),
+        ),
+        BatchRename => prompt(
+            state,
+            "Групповое переименование",
+            "Префикс для имён (например, фото-001.jpg)",
+            "файл-",
+            selected,
+            |files, value| commands::rename(files, value, true),
+        ),
+        Link => path_prompt(
+            state,
+            "Создать символическую ссылку",
+            &format!("{label}.link"),
+            destination,
+            selected,
+            |files, path| commands::shortcut(&files[0].0, path),
+        ),
+        Pack | PackHere => {
+            let dest = if command == PackHere {
+                parent.clone()
+            } else {
+                destination
+            };
+            path_prompt(
+                state,
+                "Упаковать (tar.gz)",
+                &format!("{label}.tar.gz"),
+                dest,
+                selected,
+                move |files, path| commands::pack(&parent, files, path),
+            );
+        }
+        Extract => path_prompt(
+            state,
+            "Распаковать в новую папку",
+            &format!("{label}.extracted"),
+            destination,
+            selected,
+            |files, path| commands::extract(&files[0].0, path),
+        ),
+        Test => execute(state, "Проверка архивов", selected, commands::test_archives),
+        Compare | Diff => execute(
+            state,
+            "Сравнение файлов",
+            selected,
+            move |files| commands::compare(&files[0].0, &files[1].0, command == Diff),
+        ),
+        Print => {
+            let weak = Rc::downgrade(state);
+            state.confirm(
+                "Отправить файл на печать?",
+                &path_label(&first),
+                "Печать",
+                false,
+                false,
+                move || {
+                    if let Some(state) = weak.upgrade() {
+                        execute(&state, "Печать", selected.clone(), |files| {
+                            commands::print(&files[0].0)
+                        });
+                    }
+                },
+            );
+        }
+        Split => prompt(
+            state,
+            "Разбить файл",
+            "Размер одной части в МиБ",
+            "64",
+            selected,
+            move |files, value| commands::split(&files[0].0, &destination, value),
+        ),
+        Join => {
+            let output = label
+                .strip_suffix(".parts")
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{label}.joined"));
+            path_prompt(
+                state,
+                "Собрать файлы из папки .parts",
+                &output,
+                destination,
+                selected,
+                |files, path| commands::join(&files[0].0, path),
+            );
+        }
+        Encode => prompt(
+            state,
+            "Кодировать",
+            "Формат MIME, UUE или XXE",
+            "MIME",
+            selected,
+            move |files, format| {
+                let mut output = files[0].0.file_name().unwrap_or_default().to_os_string();
+                output.push(".encoded");
+                commands::encode(&files[0].0, &destination.join(output), format)
+            },
+        ),
+        Decode => path_prompt(
+            state,
+            "Декодировать в новую папку",
+            &format!("{label}.decoded"),
+            destination,
+            selected,
+            commands::decode,
+        ),
+        ShowSums | SaveSums | VerifySums => execute(
+            state,
+            "Контрольные суммы",
+            selected,
+            move |files| {
+                let mode = match command {
+                    ShowSums => commands::Checksums::Show,
+                    SaveSums => commands::Checksums::Save,
+                    _ => commands::Checksums::Verify,
+                };
+                commands::checksums(files, mode)
+            },
+        ),
+    }
+}
+
+fn tracing_status(dialog: &gtk::AppChooserDialog, message: &str) {
+    let error = gtk::MessageDialog::builder()
+        .transient_for(dialog)
+        .text("Не удалось открыть файл")
+        .secondary_text(message)
+        .buttons(gtk::ButtonsType::Close)
+        .build();
+    error.connect_response(|error, _| error.close());
+    error.present();
+}
+
+fn path_prompt(
+    state: &Rc<Commander>,
+    title: &str,
+    initial: &str,
+    directory: PathBuf,
+    selected: Vec<commands::Selected>,
+    op: impl Fn(&[commands::Selected], &std::path::Path) -> io::Result<String> + Send + Sync + 'static,
+) {
+    prompt(
+        state,
+        title,
+        &format!("Имя в папке {}", path_label(&directory)),
+        initial,
+        selected,
+        move |files, value| op(files, &directory.join(commands::name(value)?)),
+    );
+}
+
+fn prompt(
+    state: &Rc<Commander>,
+    title: &str,
+    label: &str,
+    initial: &str,
+    selected: Vec<commands::Selected>,
+    op: impl Fn(&[commands::Selected], &str) -> io::Result<String> + Send + Sync + 'static,
+) {
+    let Some(window) = state.window.upgrade() else {
+        return;
+    };
+    let dialog = gtk::Dialog::builder()
+        .title(title)
+        .modal(true)
+        .transient_for(&window)
+        .default_width(430)
+        .build();
+    let content = dialog.content_area();
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_spacing(8);
+    let caption = gtk::Label::builder()
+        .label(label)
+        .wrap(true)
+        .xalign(0.0)
+        .build();
+    let entry = gtk::Entry::builder()
+        .text(initial)
+        .activates_default(true)
+        .build();
+    content.append(&caption);
+    content.append(&entry);
+    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog.add_button("Выполнить", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Accept);
+    let weak = Rc::downgrade(state);
+    let stem_only = title == "Переименовать"
+        && state
+            .preferences
+            .settings
+            .get(crate::settings::OptionId::RenameStem);
+    let title = title.to_owned();
+    let op = std::sync::Arc::new(op);
+    let input = entry.downgrade();
+    dialog.connect_response(move |dialog, response| {
+        let value = input.upgrade().map(|input| input.text().to_string());
+        dialog.close();
+        if let (gtk::ResponseType::Accept, Some(state), Some(value)) =
+            (response, weak.upgrade(), value)
+        {
+            let op = op.clone();
+            execute(&state, &title, selected.clone(), move |files| {
+                op(files, &value)
+            });
+        }
+    });
+    dialog.present();
+    entry.grab_focus();
+    let end = if stem_only {
+        std::path::Path::new(initial)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map_or(-1, |stem| stem.chars().count() as i32)
+    } else {
+        -1
+    };
+    entry.select_region(0, end);
+}
+
+fn execute(
+    state: &Rc<Commander>,
+    title: &str,
+    selected: Vec<commands::Selected>,
+    op: impl FnOnce(&[commands::Selected]) -> io::Result<String> + Send + 'static,
+) {
+    if state.busy.replace(true) {
+        return;
+    }
+    state.update_buttons();
+    state.set_status(&format!("{title}…"));
+    let weak = Rc::downgrade(state);
+    let title = title.to_owned();
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || {
+            for (path, identity) in &selected {
+                identity.verify(path)?;
+            }
+            op(&selected)
+        })
+        .await;
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        state.busy.set(false);
+        state.update_buttons();
+        state.refresh();
+        match result {
+            Ok(Ok(text)) if text.contains('\n') => {
+                state.set_status("Готово.");
+                show_report(&state, &title, &text);
+            }
+            Ok(Ok(text)) => state.set_status(&text),
+            Ok(Err(error)) => state.show_error(&title, &error.to_string(), true),
+            Err(_) => state.show_error(&title, "Фоновая операция прервалась.", true),
+        }
+    });
+}
+
+pub(super) fn show_report(state: &Commander, title: &str, text: &str) {
+    let Some(window) = state.window.upgrade() else {
+        return;
+    };
+    let dialog = gtk::Dialog::builder()
+        .title(title)
+        .transient_for(&window)
+        .default_width(720)
+        .default_height(420)
+        .build();
+    let view = gtk::TextView::builder()
+        .editable(false)
+        .monospace(true)
+        .wrap_mode(gtk::WrapMode::None)
+        .build();
+    view.buffer().set_text(text);
+    view.set_cursor_visible(false);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .child(&view)
+        .build();
+    dialog.content_area().append(&scroll);
+    dialog.add_button("Закрыть", gtk::ResponseType::Close);
+    dialog.connect_response(|dialog, _| dialog.close());
+    dialog.present();
+}

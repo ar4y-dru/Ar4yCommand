@@ -1,0 +1,14 @@
+[package]
+name = "ar4ycommander"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Native two-panel file manager for Linux"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.10" }
+rustix = { version = "1", features = ["fs"] }
+tempfile = "3"
+
+[profile.release]
+strip = "symbols"

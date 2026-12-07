@@ -1,0 +1,46 @@
+mod file_commands;
+mod files;
+mod locations;
+mod panel;
+mod search;
+mod settings;
+mod theme;
+mod window;
+
+use gtk::{gdk, gio, glib, prelude::*};
+
+const APP_ID: &str = "com.ar4y.Ar4yCommander";
+
+fn main() -> glib::ExitCode {
+    let flags = if settings::Settings::load().get(settings::OptionId::Unique) {
+        gio::ApplicationFlags::empty()
+    } else {
+        gio::ApplicationFlags::NON_UNIQUE
+    };
+    let app = gtk::Application::builder()
+        .application_id(APP_ID)
+        .flags(flags)
+        .build();
+    app.connect_startup(|app| {
+        theme::follow_system(app);
+        gtk::Window::set_default_icon_name(APP_ID);
+
+        let css = gtk::CssProvider::new();
+        css.load_from_data(include_str!("style.css"));
+        if let Some(display) = gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+    });
+    app.connect_activate(|app| {
+        if let Some(window) = app.active_window() {
+            window.present();
+        } else {
+            window::build(app);
+        }
+    });
+    app.run()
+}

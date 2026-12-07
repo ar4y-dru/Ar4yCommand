@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.ar4y.Ar4yCommander</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>ar4yCommander</name>
+  <developer id="io.github.ar4y-dru">
+    <name>Ar4y</name>
+  </developer>
+  <url type="homepage">https://github.com/ar4y-dru/Ar4yCommand</url>
+  <summary>Two-panel file manager</summary>
+  <summary xml:lang="ru">Двухпанельный файловый менеджер</summary>
+  <description>
+    <p>Browse and manage files side by side. The toolbar between the two panels opens common folders or shows available network locations.</p>
+    <p xml:lang="ru">Работайте с файлами в двух панелях. Кнопки между панелями открывают часто используемые папки и список сетевых ресурсов.</p>
+  </description>
+  <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.0" date="2026-12-07"/>
+    <release version="0.1.0" date="2026-12-07"/>
+  </releases>
+</component>

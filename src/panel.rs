@@ -1,0 +1,629 @@
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use gtk::{gdk, gio, glib, pango, prelude::*};
+
+use crate::locations::{Entry, Kind, Listing, Location};
+
+pub struct Panel {
+    pub name: &'static str,
+    pub root: gtk::Box,
+    pub bar: gtk::Box,
+    pub options_nav: gtk::Box,
+    pub address: gtk::Entry,
+    pub up: gtk::Button,
+    pub view: gtk::ColumnView,
+    pub selection: gtk::MultiSelection,
+    cursor: Rc<Cell<Option<u32>>>,
+    mouse: Rc<MouseSelection>,
+    pub location: RefCell<Option<Location>>,
+    pub pending: RefCell<Option<glib::JoinHandle<()>>>,
+    pub request: Cell<u64>,
+    pub loading: Cell<bool>,
+    store: gio::ListStore,
+    info: gtk::Label,
+    indicator: gtk::Label,
+}
+
+#[derive(Default)]
+struct MouseSelection {
+    right: Cell<bool>,
+    icon: Cell<bool>,
+    touch_only: Cell<bool>,
+    context: RefCell<Option<ContextHandler>>,
+    marked: RefCell<std::collections::BTreeSet<u32>>,
+}
+
+type ContextHandler = Box<dyn Fn(Option<u32>, &gtk::Widget, f64, f64)>;
+
+impl Panel {
+    pub fn new(name: &'static str) -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.add_css_class("file-pane");
+        let bar = gtk::Box::new(gtk::Orientation::Vertical, 7);
+        bar.add_css_class("pane-bar");
+        let bar_title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = gtk::Label::new(Some(name));
+        title.set_hexpand(true);
+        title.set_xalign(0.0);
+        title.add_css_class("pane-title");
+        let indicator = gtk::Label::new(Some("Активная"));
+        indicator.add_css_class("pane-indicator");
+        indicator.set_visible(false);
+        bar_title.append(&title);
+        bar_title.append(&indicator);
+        bar.append(&bar_title);
+
+        let nav = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let up = icon_button("go-up-symbolic", "На уровень выше (Alt+↑)");
+        let address = gtk::Entry::builder()
+            .hexpand(true)
+            .width_chars(12)
+            .placeholder_text("Путь к каталогу")
+            .build();
+        address.set_tooltip_text(Some("Путь к каталогу (Ctrl+L)"));
+        address.add_css_class("pane-path");
+        nav.append(&up);
+        nav.append(&address);
+        bar.append(&nav);
+        let options_nav = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        options_nav.set_visible(false);
+        bar.append(&options_nav);
+        root.append(&bar);
+
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let selection = gtk::MultiSelection::new(Some(store.clone()));
+        let cursor = Rc::new(Cell::new(None));
+        let cursor_on_selection = cursor.clone();
+        selection.connect_selection_changed(move |selection, first, count| {
+            if let Some(position) = (first..first.saturating_add(count))
+                .find(|&position| selection.is_selected(position))
+            {
+                cursor_on_selection.set(Some(position));
+            }
+        });
+        let view = gtk::ColumnView::new(Some(selection.clone()));
+        view.set_show_row_separators(true);
+        view.add_css_class("file-list");
+        let mouse = Rc::new(MouseSelection::default());
+        let name_column = gtk::ColumnViewColumn::new(
+            Some("Имя"),
+            Some(name_factory(&selection, &cursor, &mouse)),
+        );
+        name_column.set_expand(true);
+        name_column.set_resizable(true);
+        view.append_column(&name_column);
+        let size_column = gtk::ColumnViewColumn::new(
+            Some("Размер"),
+            Some(text_factory(1.0, &selection, &cursor, &mouse, |entry| {
+                entry.size.map_or_else(|| "—".into(), size_text)
+            })),
+        );
+        size_column.set_fixed_width(92);
+        size_column.set_resizable(true);
+        view.append_column(&size_column);
+        let date_column = gtk::ColumnViewColumn::new(
+            Some("Изменён"),
+            Some(text_factory(0.0, &selection, &cursor, &mouse, |entry| {
+                entry
+                    .modified
+                    .and_then(date_text)
+                    .unwrap_or_else(|| "—".into())
+            })),
+        );
+        date_column.set_fixed_width(145);
+        date_column.set_resizable(true);
+        view.append_column(&date_column);
+        let background = gtk::GestureClick::builder().button(3).build();
+        let mouse_context = mouse.clone();
+        background.connect_pressed(move |gesture, _, x, y| {
+            if let Some(view) = gesture.widget() {
+                if let Some(context) = mouse_context.context.borrow().as_ref() {
+                    context(None, &view, x, y);
+                }
+            }
+        });
+        view.add_controller(background);
+        let scroller = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .child(&view)
+            .build();
+        root.append(&scroller);
+
+        let info = gtk::Label::new(Some("Читаю каталог…"));
+        info.set_xalign(0.0);
+        info.set_ellipsize(pango::EllipsizeMode::End);
+        info.add_css_class("pane-info");
+        root.append(&info);
+        Self {
+            name,
+            root,
+            bar,
+            options_nav,
+            address,
+            up,
+            view,
+            selection,
+            cursor,
+            mouse,
+            location: RefCell::new(None),
+            pending: RefCell::new(None),
+            request: Cell::new(0),
+            loading: Cell::new(false),
+            store,
+            info,
+            indicator,
+        }
+    }
+
+    pub fn set_active(&self, active: bool) {
+        if active {
+            self.root.add_css_class("active-pane");
+        } else {
+            self.root.remove_css_class("active-pane");
+        }
+        self.indicator.set_visible(active);
+    }
+
+    pub fn set_listing(&self, listing: Listing) {
+        let same = self.location.borrow().as_ref() == Some(&listing.location);
+        let selected = if same {
+            self.selected_files()
+        } else {
+            Vec::new()
+        };
+        let marked: Vec<_> = if same {
+            self.mouse
+                .marked
+                .borrow()
+                .iter()
+                .filter_map(|&row| self.item(row))
+                .filter_map(|entry| {
+                    Some((entry.location.local_path()?.to_path_buf(), entry.identity?))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let cursor = self
+            .cursor
+            .get()
+            .filter(|_| same)
+            .and_then(|row| self.item(row))
+            .and_then(|entry| Some((entry.location.local_path()?.to_path_buf(), entry.identity?)));
+        let restore = gtk::Bitset::new_empty();
+        let mut new_cursor = None;
+        self.mouse.marked.borrow_mut().clear();
+        for (row, entry) in listing.entries.iter().enumerate() {
+            if let Some((path, identity)) = entry.location.local_path().zip(entry.identity) {
+                let matches = |(old_path, old_id): &(PathBuf, crate::files::FileIdentity)| {
+                    old_path == path && *old_id == identity
+                };
+                let row = row as u32;
+                if selected.iter().any(matches) {
+                    restore.add(row);
+                }
+                if marked.iter().any(matches) {
+                    self.mouse.marked.borrow_mut().insert(row);
+                }
+                if cursor.as_ref().is_some_and(matches) {
+                    new_cursor = Some(row);
+                }
+            }
+        }
+        self.address.set_text(&listing.location.label());
+        *self.location.borrow_mut() = Some(listing.location);
+        let rows: Vec<_> = listing
+            .entries
+            .into_iter()
+            .map(glib::BoxedAnyObject::new)
+            .collect();
+        self.store.splice(0, self.store.n_items(), &rows);
+        self.selection
+            .set_selection(&restore, &gtk::Bitset::new_range(0, self.store.n_items()));
+        self.cursor.set(new_cursor);
+        self.update_info();
+    }
+
+    pub fn select_path(&self, path: &std::path::Path) {
+        if let Some(row) = (0..self.store.n_items()).find(|&row| {
+            self.item(row)
+                .is_some_and(|entry| entry.location.local_path() == Some(path))
+        }) {
+            self.selection.select_item(row, true);
+            self.cursor.set(Some(row));
+        }
+    }
+
+    pub fn update_info(&self) {
+        self.info.set_text(&if self.loading.get() {
+            "Читаю каталог…".into()
+        } else if self.location.borrow().is_none() {
+            "Нет открытого каталога".into()
+        } else {
+            let total = self.store.n_items();
+            let selected = self.selection.selection().size();
+            if total == 0 {
+                if self
+                    .location
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(Location::is_network_root)
+                {
+                    "Сетевые ресурсы не найдены. Ctrl+L — ввести адрес".into()
+                } else {
+                    "В этой папке нет видимых объектов".into()
+                }
+            } else if selected == 0 {
+                format!("Объектов: {total}")
+            } else {
+                format!("Выбрано: {selected} из {total}")
+            }
+        });
+    }
+
+    pub fn item(&self, index: u32) -> Option<Entry> {
+        let item = self
+            .store
+            .item(index)?
+            .downcast::<glib::BoxedAnyObject>()
+            .ok()?;
+        Some(item.borrow::<Entry>().clone())
+    }
+
+    pub fn local_dir(&self) -> Option<PathBuf> {
+        self.location
+            .borrow()
+            .as_ref()?
+            .local_path()
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn select_matching(&self, files_only: bool, mode: gdk::Key) {
+        let selection = gtk::Bitset::new_empty();
+        let mask = gtk::Bitset::new_range(0, self.store.n_items());
+        for index in 0..self.store.n_items() {
+            let selected = self.selection.is_selected(index);
+            let eligible = !files_only
+                || self
+                    .item(index)
+                    .is_some_and(|entry| entry.kind == Kind::File);
+            if if eligible {
+                match mode {
+                    gdk::Key::KP_Add => true,
+                    gdk::Key::KP_Multiply => !selected,
+                    _ => false,
+                }
+            } else {
+                selected
+            } {
+                selection.add(index);
+            }
+        }
+        self.selection.set_selection(&selection, &mask);
+    }
+
+    pub fn cursor_index(&self) -> Option<u32> {
+        self.cursor.get()
+    }
+
+    pub fn report_info(&self, message: &str) {
+        self.info.set_text(message);
+    }
+
+    pub fn set_mouse_selection(&self, right: bool, icon: bool, touch_only: bool) {
+        self.mouse.right.set(right);
+        self.mouse.icon.set(icon);
+        self.mouse.touch_only.set(touch_only);
+    }
+
+    pub fn connect_context_menu(
+        &self,
+        callback: impl Fn(Option<u32>, &gtk::Widget, f64, f64) + 'static,
+    ) {
+        self.mouse.context.replace(Some(Box::new(callback)));
+    }
+
+    pub fn complete_address(&self, include_files: bool) {
+        let model = gtk::ListStore::new(&[String::static_type()]);
+        let completion = gtk::EntryCompletion::new();
+        completion.set_model(Some(&model));
+        completion.set_text_column(0);
+        self.address.set_completion(Some(&completion));
+        for row in 0..self.store.n_items() {
+            let Some(entry) = self.item(row) else {
+                continue;
+            };
+            if entry.kind != Kind::Directory && !include_files {
+                continue;
+            }
+            let Some(path) = entry.location.local_path().and_then(|path| path.to_str()) else {
+                continue;
+            };
+            model.insert_with_values(None, &[(0, &path)]);
+        }
+    }
+
+    pub fn file_at_cursor(&self) -> Option<(PathBuf, crate::files::FileIdentity)> {
+        let index = self.cursor.get()?;
+        if !self.selection.is_selected(index) {
+            return None;
+        }
+        let entry = self.item(index)?;
+        Some((entry.location.local_path()?.to_path_buf(), entry.identity?))
+    }
+
+    pub fn selected_files(&self) -> Vec<(PathBuf, crate::files::FileIdentity)> {
+        let bits = self.selection.selection();
+        gtk::BitsetIter::init_first(&bits).map_or_else(Vec::new, |(rest, first)| {
+            std::iter::once(first)
+                .chain(rest)
+                .filter_map(|index| {
+                    let entry = self.item(index)?;
+                    Some((entry.location.local_path()?.to_path_buf(), entry.identity?))
+                })
+                .collect()
+        })
+    }
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        if let Some(task) = self.pending.get_mut().take() {
+            task.abort();
+        }
+    }
+}
+
+fn icon_button(icon: &str, hint: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon);
+    button.set_tooltip_text(Some(hint));
+    button.update_property(&[gtk::accessible::Property::Label(hint)]);
+    button.add_css_class("flat");
+    button
+}
+
+fn row_context(
+    item: &gtk::ListItem,
+    cell: &impl IsA<gtk::Widget>,
+    selection: &glib::WeakRef<gtk::MultiSelection>,
+    cursor: &Rc<Cell<Option<u32>>>,
+    mouse: &Rc<MouseSelection>,
+) {
+    let paint = |item: &gtk::ListItem, mouse: &MouseSelection| {
+        if let Some(widget) = item.child() {
+            if item.is_selected() && mouse.marked.borrow().contains(&item.position()) {
+                widget.add_css_class("right-selection");
+            } else {
+                widget.remove_css_class("right-selection");
+            }
+        }
+    };
+    let options = mouse.clone();
+    item.connect_selected_notify(move |item| paint(item, &options));
+    let options = mouse.clone();
+    item.connect_position_notify(move |item| paint(item, &options));
+    let right = gtk::GestureClick::builder()
+        .button(3)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    let generation = Rc::new(Cell::new(0u64));
+    let token = generation.clone();
+    let started_selected = Rc::new(Cell::new(false));
+    let long_press = Rc::new(Cell::new(false));
+    let was_selected = started_selected.clone();
+    let held = long_press.clone();
+    let weak_item = item.downgrade();
+    let weak_selection = selection.clone();
+    let mouse_options = mouse.clone();
+    let focused = cursor.clone();
+    right.connect_pressed(move |gesture, _, x, y| {
+        let (Some(item), Some(selection)) = (weak_item.upgrade(), weak_selection.upgrade()) else {
+            return;
+        };
+        let position = item.position();
+        if position == gtk::INVALID_LIST_POSITION {
+            return;
+        }
+        focused.set(Some(position));
+        mouse_options
+            .marked
+            .borrow_mut()
+            .retain(|&row| selection.is_selected(row));
+        mouse_options.marked.borrow_mut().insert(position);
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        if !mouse_options.right.get() {
+            if !selection.is_selected(position) {
+                selection.select_item(position, true);
+            }
+            paint(&item, &mouse_options);
+            if let Some(context) = mouse_options.context.borrow().as_ref() {
+                if let Some(widget) = gesture.widget() {
+                    context(Some(position), &widget, x, y);
+                }
+            }
+            return;
+        }
+        let selected = selection.is_selected(position);
+        was_selected.set(selected);
+        held.set(false);
+        if !selected {
+            selection.select_item(position, false);
+        }
+        paint(&item, &mouse_options);
+        let marker = token.get().wrapping_add(1);
+        token.set(marker);
+        let token = token.clone();
+        let options = mouse_options.clone();
+        let used = gesture.downgrade();
+        let held = held.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+            if token.get() == marker {
+                held.set(true);
+                if let Some(context) = options.context.borrow().as_ref() {
+                    if let Some(widget) = used.upgrade().and_then(|gesture| gesture.widget()) {
+                        context(Some(position), &widget, x, y);
+                    }
+                }
+            }
+        });
+    });
+    let cancel = generation.clone();
+    let release_mouse = mouse.clone();
+    let release_item = item.downgrade();
+    let release_selection = selection.clone();
+    right.connect_released(move |_, _, _, _| {
+        // In right-button mode a short click toggles just this row.
+        cancel.set(cancel.get().wrapping_add(1));
+        if release_mouse.right.get() && started_selected.get() && !long_press.get() {
+            if let (Some(item), Some(selection)) =
+                (release_item.upgrade(), release_selection.upgrade())
+            {
+                if selection.is_selected(item.position()) {
+                    release_mouse.marked.borrow_mut().remove(&item.position());
+                    selection.unselect_item(item.position());
+                }
+            }
+        }
+    });
+    cell.add_controller(right);
+}
+
+fn name_factory(
+    selection: &gtk::MultiSelection,
+    cursor: &Rc<Cell<Option<u32>>>,
+    mouse: &Rc<MouseSelection>,
+) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    let selection = selection.downgrade();
+    let cursor = cursor.clone();
+    let mouse = mouse.clone();
+    factory.connect_setup(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let image = gtk::Image::new();
+        image.set_pixel_size(16);
+        let label = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(pango::EllipsizeMode::End)
+            .hexpand(true)
+            .build();
+        let cell = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        cell.append(&image);
+        cell.append(&label);
+        item.set_child(Some(&cell));
+
+        row_context(item, &cell, &selection, &cursor, &mouse);
+        let icon = gtk::GestureClick::builder()
+            .button(1)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let weak_item = item.downgrade();
+        let weak_selection = selection.clone();
+        let mouse_options = mouse.clone();
+        icon.connect_pressed(move |gesture, _, _, _| {
+            if !mouse_options.icon.get()
+                || mouse_options.touch_only.get()
+                    && !gesture
+                        .current_event_device()
+                        .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen)
+            {
+                return;
+            }
+            if let (Some(item), Some(selection)) = (weak_item.upgrade(), weak_selection.upgrade()) {
+                let position = item.position();
+                if position == gtk::INVALID_LIST_POSITION {
+                    return;
+                }
+                if selection.is_selected(position) {
+                    selection.unselect_item(position);
+                } else {
+                    selection.select_item(position, false);
+                }
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+        image.add_controller(icon);
+    });
+    factory.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
+        let entry = object.borrow::<Entry>();
+        let cell = item.child().and_downcast::<gtk::Box>().unwrap();
+        let image = cell.first_child().and_downcast::<gtk::Image>().unwrap();
+        let label = cell.last_child().and_downcast::<gtk::Label>().unwrap();
+        image.set_icon_name(Some(match entry.kind {
+            Kind::Directory => "folder-symbolic",
+            Kind::Network => "network-server-symbolic",
+            Kind::File => "text-x-generic-symbolic",
+            Kind::Link => "emblem-symbolic-link-symbolic",
+            Kind::Other => "unknown-symbolic",
+        }));
+        label.set_text(&entry.name);
+        label.set_tooltip_text(Some(&entry.name));
+    });
+    factory
+}
+
+fn text_factory(
+    align: f32,
+    selection: &gtk::MultiSelection,
+    cursor: &Rc<Cell<Option<u32>>>,
+    mouse: &Rc<MouseSelection>,
+    format: impl Fn(&Entry) -> String + 'static,
+) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    let selection = selection.downgrade();
+    let cursor = cursor.clone();
+    let mouse = mouse.clone();
+    factory.connect_setup(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let label = gtk::Label::builder()
+            .xalign(align)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .build();
+        label.add_css_class("file-detail");
+        item.set_child(Some(&label));
+        row_context(item, &label, &selection, &cursor, &mouse);
+    });
+    factory.connect_bind(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
+        let label = item.child().and_downcast::<gtk::Label>().unwrap();
+        label.set_text(&format(&object.borrow::<Entry>()));
+    });
+    factory
+}
+
+fn date_text(date: SystemTime) -> Option<String> {
+    let seconds = match date.duration_since(UNIX_EPOCH) {
+        Ok(delta) => i64::try_from(delta.as_secs()).ok()?,
+        Err(delta) => -i64::try_from(delta.duration().as_secs()).ok()?,
+    };
+    Some(
+        glib::DateTime::from_unix_local(seconds)
+            .ok()?
+            .format("%d.%m.%Y %H:%M")
+            .ok()?
+            .into(),
+    )
+}
+
+pub(crate) fn size_text(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} Б");
+    }
+    let mut value = bytes as f64;
+    for unit in ["КиБ", "МиБ", "ГиБ", "ТиБ", "ПиБ", "ЭиБ"] {
+        value /= 1024.0;
+        if value < 1024.0 || unit == "ЭиБ" {
+            return format!("{value:.1} {unit}");
+        }
+    }
+    unreachable!()
+}

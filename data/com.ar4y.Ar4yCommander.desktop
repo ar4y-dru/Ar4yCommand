@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=ar4yCommander
+GenericName=File Manager
+GenericName[ru]=Файловый менеджер
+Comment=Manage files in two panels
+Comment[ru]=Управление файлами в двух панелях
+Exec=ar4ycommander
+Icon=com.ar4y.Ar4yCommander
+Terminal=false
+StartupNotify=true
+StartupWMClass=ar4ycommander
+Categories=System;FileTools;FileManager;
+Keywords=files;folders;commander;dual pane;
+Keywords[ru]=файлы;папки;коммандер;две панели;

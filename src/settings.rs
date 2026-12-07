@@ -1,0 +1,436 @@
+use std::{fs, io, path::PathBuf};
+
+use gtk::{gio, glib};
+
+pub const VIEW: &str = "Вид окна";
+pub const BEHAVIOR: &str = "Основные функции";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OptionId {
+    Toolbar,
+    Rail,
+    Drives,
+    DualDrives,
+    FlatDrives,
+    DriveMenu,
+    Tabs,
+    PathBar,
+    Breadcrumbs,
+    HoverCrumbs,
+    History,
+    Columns,
+    Status,
+    Command,
+    CommandFocus,
+    FunctionKeys,
+    Flat,
+    SystemBackground,
+    Unique,
+    RootMount,
+    SingleClick,
+    RenameStem,
+    CompletePaths,
+    CompleteNames,
+    FilesOnly,
+    RightSelection,
+    IconSelection,
+    TouchIcons,
+    SpaceSize,
+    ActionSize,
+    KeepDirectories,
+    KeepLayout,
+    KeepCommands,
+    KeepHistory,
+}
+
+use OptionId::*;
+type Item = (OptionId, &'static str, bool, Option<OptionId>);
+
+pub const VIEW_OPTIONS: &[(&str, &[Item])] = &[
+    (
+        "Компоненты окна",
+        &[
+            (Toolbar, "Главная панель инструментов", true, None),
+            (Rail, "Вертикальная панель инструментов", true, None),
+            (Drives, "Кнопки дисков", false, None),
+            (DualDrives, "Две панели кнопок дисков", false, Some(Drives)),
+            (FlatDrives, "Плоские кнопки дисков", true, Some(Drives)),
+            (DriveMenu, "Выпадающий список дисков", false, None),
+            (Tabs, "Вкладки папок", false, None),
+            (
+                PathBar,
+                "Заголовок файловой панели с текущим путём",
+                true,
+                None,
+            ),
+            (Breadcrumbs, "Цепочки навигации", false, Some(PathBar)),
+            (
+                HoverCrumbs,
+                "Раскрывать цепочку при наведении",
+                false,
+                Some(Breadcrumbs),
+            ),
+            (
+                History,
+                "Кнопки истории и избранных каталогов",
+                false,
+                Some(PathBar),
+            ),
+            (Columns, "Заголовки колонок", true, None),
+            (Status, "Строка состояния", true, None),
+            (Command, "Командная строка", false, None),
+            (
+                CommandFocus,
+                "Выполнять команду только при фокусе в строке",
+                true,
+                Some(Command),
+            ),
+            (FunctionKeys, "Панель функциональных клавиш", true, None),
+        ],
+    ),
+    (
+        "Оформление",
+        &[
+            (Flat, "Плоский интерфейс файловых панелей", false, None),
+            (
+                SystemBackground,
+                "Системный фон главного меню и панелей инструментов",
+                false,
+                None,
+            ),
+        ],
+    ),
+];
+
+pub const BEHAVIOR_OPTIONS: &[(&str, &[Item])] = &[
+    (
+        "Поведение программы",
+        &[
+            (
+                Unique,
+                "Только один экземпляр приложения (после перезапуска)",
+                true,
+                None,
+            ),
+            (
+                RootMount,
+                "При смене диска открывать его корневую папку",
+                true,
+                None,
+            ),
+            (
+                SingleClick,
+                "Открывать файлы и папки одним щелчком",
+                false,
+                None,
+            ),
+            (
+                RenameStem,
+                "При переименовании выделять имя без расширения",
+                false,
+                None,
+            ),
+            (
+                CompletePaths,
+                "Автозавершение путей в адресной строке",
+                false,
+                None,
+            ),
+            (
+                CompleteNames,
+                "Подсказывать также имена файлов",
+                false,
+                Some(CompletePaths),
+            ),
+        ],
+    ),
+    (
+        "Выделение с клавиатуры",
+        &[(
+            FilesOnly,
+            "По Num+ / Num* выделять только файлы",
+            false,
+            None,
+        )],
+    ),
+    (
+        "Выделение мышью",
+        &[
+            (
+                RightSelection,
+                "Выделять правой кнопкой, удерживать для меню",
+                false,
+                None,
+            ),
+            (
+                IconSelection,
+                "Переключать выделение щелчком по значку",
+                false,
+                None,
+            ),
+            (
+                TouchIcons,
+                "Щелчок по значку только на сенсорном экране",
+                false,
+                Some(IconSelection),
+            ),
+        ],
+    ),
+    (
+        "Размер каталогов",
+        &[
+            (SpaceSize, "Считать размер по пробелу", false, None),
+            (
+                ActionSize,
+                "Показывать размер перед копированием и удалением",
+                false,
+                None,
+            ),
+        ],
+    ),
+    (
+        "Сохранять при выходе",
+        &[
+            (KeepDirectories, "Текущие каталоги панелей", false, None),
+            (
+                KeepLayout,
+                "Размер окна и положение разделителя",
+                false,
+                None,
+            ),
+            (KeepCommands, "Историю командной строки", false, None),
+            (KeepHistory, "Историю каталогов", false, None),
+        ],
+    ),
+];
+
+impl OptionId {
+    fn key(self) -> &'static str {
+        match self {
+            Toolbar => "toolbar",
+            Rail => "rail",
+            Drives => "drives",
+            DualDrives => "dual-drives",
+            FlatDrives => "flat-drives",
+            DriveMenu => "drive-menu",
+            Tabs => "tabs",
+            PathBar => "path-bar",
+            Breadcrumbs => "breadcrumbs",
+            HoverCrumbs => "hover-crumbs",
+            History => "history-buttons",
+            Columns => "columns",
+            Status => "status",
+            Command => "command-line",
+            CommandFocus => "command-focus",
+            FunctionKeys => "function-keys",
+            Flat => "flat",
+            SystemBackground => "system-background",
+            Unique => "unique",
+            RootMount => "root-mount",
+            SingleClick => "single-click",
+            RenameStem => "rename-stem",
+            CompletePaths => "complete-paths",
+            CompleteNames => "complete-names",
+            FilesOnly => "select-files-only",
+            RightSelection => "right-selection",
+            IconSelection => "icon-selection",
+            TouchIcons => "touch-icons",
+            SpaceSize => "space-size",
+            ActionSize => "action-size",
+            KeepDirectories => "remember-directories",
+            KeepLayout => "remember-layout",
+            KeepCommands => "remember-commands",
+            KeepHistory => "remember-history",
+        }
+    }
+
+    fn default_value(self) -> bool {
+        VIEW_OPTIONS
+            .iter()
+            .chain(BEHAVIOR_OPTIONS)
+            .flat_map(|(_, group)| *group)
+            .find_map(|&(id, _, value, _)| (id == self).then_some(value))
+            .unwrap_or(false)
+    }
+}
+
+pub struct Settings {
+    data: glib::KeyFile,
+}
+
+impl Settings {
+    fn path() -> PathBuf {
+        glib::user_config_dir().join("ar4yCommander/settings.ini")
+    }
+
+    pub fn load() -> Self {
+        let data = glib::KeyFile::new();
+        let path = Self::path();
+        if std::fs::metadata(&path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() < 1024 * 1024)
+        {
+            let _ = data.load_from_file(path, glib::KeyFileFlags::NONE);
+        }
+        Self { data }
+    }
+
+    pub fn get(&self, id: OptionId) -> bool {
+        self.data
+            .boolean("Options", id.key())
+            .unwrap_or_else(|_| id.default_value())
+    }
+
+    pub fn set(&self, id: OptionId, value: bool) {
+        self.data.set_boolean("Options", id.key(), value);
+    }
+
+    pub fn directory(&self, side: usize) -> Option<PathBuf> {
+        let uri = self
+            .data
+            .string("Session", if side == 0 { "left" } else { "right" })
+            .ok()?;
+        let path = gio::prelude::FileExt::path(&gio::File::for_uri(&uri))?;
+        path.is_dir().then_some(path)
+    }
+
+    pub fn set_directory(&self, side: usize, path: Option<&std::path::Path>) {
+        use gio::prelude::FileExt;
+        let key = if side == 0 { "left" } else { "right" };
+        if let Some(path) = path {
+            self.data
+                .set_string("Session", key, &gio::File::for_path(path).uri());
+        } else {
+            let _ = self.data.remove_key("Session", key);
+        }
+    }
+
+    pub fn number(&self, key: &str) -> Option<i32> {
+        self.data.integer("Session", key).ok()
+    }
+    pub fn set_number(&self, key: &str, value: i32) {
+        self.data.set_integer("Session", key, value);
+    }
+
+    pub fn commands(&self) -> Vec<String> {
+        (0..40)
+            .map_while(|index| self.data.string("Commands", &index.to_string()).ok())
+            .map(|text| text.to_string())
+            .collect()
+    }
+
+    pub fn set_commands(&self, commands: &[String]) {
+        let _ = self.data.remove_group("Commands");
+        for (index, command) in commands.iter().take(40).enumerate() {
+            self.data
+                .set_string("Commands", &index.to_string(), command);
+        }
+    }
+
+    pub fn history_limit(&self) -> usize {
+        self.number("history-limit").unwrap_or(20).clamp(1, 100) as usize
+    }
+
+    pub fn directory_history(&self, side: usize) -> impl Iterator<Item = PathBuf> + '_ {
+        let group = if side == 0 {
+            "Left history"
+        } else {
+            "Right history"
+        };
+        self.path_list(group, self.history_limit())
+    }
+
+    pub fn set_directory_history<'a>(
+        &self,
+        side: usize,
+        paths: impl IntoIterator<Item = &'a std::path::Path>,
+    ) {
+        let group = if side == 0 {
+            "Left history"
+        } else {
+            "Right history"
+        };
+        self.set_path_list(group, self.history_limit(), paths);
+    }
+
+    pub fn favorites(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.path_list("Favorites", 40)
+    }
+
+    pub fn set_favorites<'a>(&self, paths: impl IntoIterator<Item = &'a std::path::Path>) {
+        self.set_path_list("Favorites", 40, paths);
+    }
+
+    pub fn tabs(&self, side: usize) -> impl Iterator<Item = PathBuf> + '_ {
+        self.path_list(if side == 0 { "Left tabs" } else { "Right tabs" }, 32)
+    }
+
+    pub fn set_tabs<'a>(&self, side: usize, paths: impl IntoIterator<Item = &'a std::path::Path>) {
+        self.set_path_list(
+            if side == 0 { "Left tabs" } else { "Right tabs" },
+            32,
+            paths,
+        );
+    }
+
+    fn path_list(&self, group: &'static str, limit: usize) -> impl Iterator<Item = PathBuf> + '_ {
+        (0..limit).map_while(move |index| {
+            let uri = self.data.string(group, &index.to_string()).ok()?;
+            gio::prelude::FileExt::path(&gio::File::for_uri(&uri))
+        })
+    }
+
+    fn set_path_list<'a>(
+        &self,
+        group: &str,
+        limit: usize,
+        paths: impl IntoIterator<Item = &'a std::path::Path>,
+    ) {
+        use gio::prelude::FileExt;
+        let _ = self.data.remove_group(group);
+        for (index, path) in paths.into_iter().take(limit).enumerate() {
+            self.data
+                .set_string(group, &index.to_string(), &gio::File::for_path(path).uri());
+        }
+    }
+
+    pub fn search_names(&self) -> Vec<String> {
+        self.data
+            .groups()
+            .iter()
+            .filter_map(|group| {
+                group
+                    .strip_prefix("Search ")
+                    .and_then(|id| String::from_utf8(glib::base64_decode(id)).ok())
+            })
+            .collect()
+    }
+
+    pub fn search_values(&self, title: &str) -> Vec<String> {
+        let group = format!("Search {}", glib::base64_encode(title.as_bytes()));
+        (0..24)
+            .map_while(|index| self.data.string(&group, &index.to_string()).ok())
+            .map(|value| value.to_string())
+            .collect()
+    }
+
+    pub fn set_search(&self, title: &str, values: Option<&[String]>) {
+        let group = format!("Search {}", glib::base64_encode(title.as_bytes()));
+        let _ = self.data.remove_group(&group);
+        if let Some(values) = values {
+            for (index, value) in values.iter().take(24).enumerate() {
+                self.data.set_string(&group, &index.to_string(), value);
+            }
+        }
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        use std::io::Write;
+        let path = Self::path();
+        let parent = path.parent().expect("settings directory");
+        fs::create_dir_all(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(self.data.to_data().as_bytes())?;
+        temp.persist(path)?;
+        Ok(())
+    }
+}

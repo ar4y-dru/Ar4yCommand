@@ -1,0 +1,43 @@
+.pane-bar {
+  padding: 7px 9px 9px;
+  background: alpha(@theme_fg_color, 0.055);
+  border-top: 3px solid transparent;
+  border-bottom: 1px solid alpha(@theme_fg_color, 0.14);
+}
+.active-pane .pane-bar { border-top-color: @theme_selected_bg_color; }
+.pane-title { font-weight: 700; }
+.pane-indicator { font-size: 0.9em; font-weight: 600; opacity: 0.8; }
+.pane-path { font-family: monospace; }
+.file-list row { min-height: 25px; }
+.file-detail { font-feature-settings: "tnum"; }
+.pane-info { padding: 6px 9px; border-top: 1px solid alpha(@theme_fg_color, 0.14); }
+.action-strip {
+  padding: 7px 9px;
+  border-top: 1px solid alpha(@theme_fg_color, 0.16);
+  background: alpha(@theme_fg_color, 0.05);
+}
+.action-key {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid alpha(currentColor, 0.22);
+  font-family: monospace;
+  font-weight: 700;
+}
+.app-status { padding: 4px 10px 7px; }
+
+.places-rail {
+  padding: 8px 3px;
+  background: alpha(@theme_fg_color, 0.055);
+  border-right: 1px solid alpha(@theme_fg_color, 0.13);
+}
+.places-rail button { min-width: 30px; min-height: 30px; padding: 2px; border-radius: 6px; }
+.places-rail button.current-place { background: alpha(@theme_selected_bg_color, 0.17); }
+.places-rail button.current-place:hover { background: alpha(@theme_selected_bg_color, 0.25); }
+.places-rail separator { margin: 4px 4px; }
+.system-background headerbar,
+.system-background .action-strip,
+.system-background .places-rail,
+.system-background .drive-bar { background: @theme_bg_color; }
+.flat-layout .pane-bar, .flat-layout .pane-info { background: transparent; border-bottom-color: transparent; }
+.drive-bar { padding: 3px 8px; }
+.file-list .right-selection { background-color: #835521; color: #fff8eb; }

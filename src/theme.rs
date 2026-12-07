@@ -1,0 +1,251 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
+
+use gtk::{gio, glib, prelude::*};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const SETTINGS_IFACE: &str = "org.freedesktop.portal.Settings";
+const APPEARANCE: &str = "org.freedesktop.appearance";
+const COLOR_SCHEME: &str = "color-scheme";
+const GNOME_INTERFACE: &str = "org.gnome.desktop.interface";
+const GTK_SCHEME: &str = "gtk-interface-color-scheme";
+const GTK_LEGACY_DARK: &str = "gtk-application-prefer-dark-theme";
+
+type PortalSettings = HashMap<String, HashMap<String, glib::Variant>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scheme {
+    Default,
+    Dark,
+    Light,
+}
+
+struct Theme {
+    gtk: gtk::Settings,
+    gnome: Option<gio::Settings>,
+    portal: RefCell<Option<gio::DBusProxy>>,
+    portal_scheme: Cell<Option<Scheme>>,
+    revision: Cell<u64>,
+}
+
+pub fn follow_system(app: &gtk::Application) {
+    let Some(gtk) = gtk::Settings::default() else {
+        return;
+    };
+    let theme = Rc::new(Theme {
+        gtk,
+        gnome: gnome_settings(),
+        portal: RefCell::new(None),
+        portal_scheme: Cell::new(None),
+        revision: Cell::new(0),
+    });
+    if let Some(gnome) = &theme.gnome {
+        let theme = Rc::downgrade(&theme);
+        gnome.connect_changed(Some(COLOR_SCHEME), move |_, _| {
+            if let Some(theme) = theme.upgrade() {
+                theme.apply();
+            }
+        });
+    }
+    theme.apply();
+
+    let weak = Rc::downgrade(&theme);
+    app.connect_shutdown(move |_| {
+        theme.next_revision();
+        theme.portal.borrow_mut().take();
+    });
+    glib::spawn_future_local(async move {
+        let Ok(proxy) = gio::DBusProxy::for_bus_future(
+            gio::BusType::Session,
+            gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES,
+            None,
+            PORTAL,
+            PORTAL_PATH,
+            SETTINGS_IFACE,
+        )
+        .await
+        else {
+            return;
+        };
+        if let Some(theme) = weak.upgrade() {
+            theme.watch_portal(proxy);
+        }
+    });
+}
+
+impl Theme {
+    fn apply(&self) {
+        let scheme = self.portal_scheme.get().unwrap_or_else(|| {
+            let value = self.gnome.as_ref().map(|gnome| gnome.string(COLOR_SCHEME));
+            match value.as_deref() {
+                Some("prefer-dark") => Scheme::Dark,
+                Some("prefer-light") => Scheme::Light,
+                _ => Scheme::Default,
+            }
+        });
+        let dark = match scheme {
+            Scheme::Dark => Some(true),
+            Scheme::Light => Some(false),
+            Scheme::Default => None,
+        };
+
+        // Use the new GTK property at runtime without raising the GTK 4.6 build requirement.
+        // Never change gtk-theme-name: the system still chooses the actual GTK theme.
+        if let Some(property) = self.gtk.find_property(GTK_SCHEME) {
+            if let Some(dark) = dark {
+                let nick = if dark { "dark" } else { "light" };
+                if let Some(value) = glib::EnumClass::with_type(property.value_type())
+                    .and_then(|values| values.to_value_by_nick(nick))
+                {
+                    self.gtk.set_property_from_value(GTK_SCHEME, &value);
+                }
+            } else {
+                self.gtk.reset_property(GTK_SCHEME);
+            }
+        } else if let Some(dark) = dark {
+            self.gtk.set_gtk_application_prefer_dark_theme(dark);
+        } else {
+            self.gtk.reset_property(GTK_LEGACY_DARK);
+        }
+    }
+
+    fn watch_portal(self: &Rc<Self>, proxy: gio::DBusProxy) {
+        let weak = Rc::downgrade(self);
+        proxy.connect_local("g-signal", false, move |args| {
+            if args.get(2)?.get::<&str>().ok()? == "SettingChanged" {
+                let payload = args.get(3)?.get::<glib::Variant>().ok()?;
+                let scheme = changed_scheme(&payload)?;
+                let theme = weak.upgrade()?;
+                theme.next_revision();
+                theme.portal_scheme.set(Some(scheme));
+                theme.apply();
+            }
+            None
+        });
+        let weak = Rc::downgrade(self);
+        proxy.connect_notify_local(Some("g-name-owner"), move |proxy, _| {
+            if let Some(theme) = weak.upgrade() {
+                theme.read_portal(proxy);
+            }
+        });
+        self.read_portal(&proxy);
+        self.portal.replace(Some(proxy));
+    }
+
+    fn read_portal(self: &Rc<Self>, proxy: &gio::DBusProxy) {
+        let revision = self.next_revision();
+        if proxy.g_name_owner().is_none() {
+            self.portal_scheme.set(None);
+            self.apply();
+            return;
+        }
+
+        // ReadAll is supported by both versions of the Settings portal.
+        let read = proxy.call_future(
+            "ReadAll",
+            Some(&(vec![APPEARANCE],).to_variant()),
+            gio::DBusCallFlags::NONE,
+            1500,
+        );
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let scheme = read.await.ok().as_ref().and_then(read_scheme);
+            // A newer signal or portal restart supersedes an in-flight initial reply.
+            if let Some(theme) = weak
+                .upgrade()
+                .filter(|theme| theme.revision.get() == revision)
+            {
+                theme.portal_scheme.set(scheme);
+                theme.apply();
+            }
+        });
+    }
+
+    fn next_revision(&self) -> u64 {
+        let next = self.revision.get().wrapping_add(1);
+        self.revision.set(next);
+        next
+    }
+}
+
+fn gnome_settings() -> Option<gio::Settings> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(GNOME_INTERFACE, true)?;
+    schema
+        .has_key(COLOR_SCHEME)
+        .then(|| gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, None))
+}
+
+fn scheme(value: &glib::Variant) -> Option<Scheme> {
+    match value.get::<u32>()? {
+        1 => Some(Scheme::Dark),
+        2 => Some(Scheme::Light),
+        _ => Some(Scheme::Default),
+    }
+}
+
+fn read_scheme(payload: &glib::Variant) -> Option<Scheme> {
+    if !payload.is::<(PortalSettings,)>() {
+        return None;
+    }
+    let (settings,) = payload.get::<(PortalSettings,)>()?;
+    scheme(settings.get(APPEARANCE)?.get(COLOR_SCHEME)?)
+}
+
+fn changed_scheme(payload: &glib::Variant) -> Option<Scheme> {
+    if !payload.is::<(String, String, glib::Variant)>() {
+        return None;
+    }
+    let (namespace, key, value) = payload.get::<(String, String, glib::Variant)>()?;
+    if namespace != APPEARANCE || key != COLOR_SCHEME {
+        return None;
+    }
+    scheme(&value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_both_explicit_schemes_and_resets_unknown_values() {
+        for (value, expected) in [
+            (0u32, Scheme::Default),
+            (1, Scheme::Dark),
+            (2, Scheme::Light),
+            (99, Scheme::Default),
+        ] {
+            let settings = HashMap::from([(
+                APPEARANCE,
+                HashMap::from([(COLOR_SCHEME, value.to_variant())]),
+            )]);
+            assert_eq!(read_scheme(&(settings,).to_variant()), Some(expected));
+            assert_eq!(
+                changed_scheme(&(APPEARANCE, COLOR_SCHEME, value.to_variant()).to_variant()),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn ignores_unrelated_signals_and_handles_missing_or_wrong_types() {
+        let value = 1u32.to_variant();
+        assert_eq!(
+            changed_scheme(&(APPEARANCE, "contrast", value).to_variant()),
+            None
+        );
+        assert_eq!(
+            changed_scheme(&(APPEARANCE, COLOR_SCHEME, 1u32).to_variant()),
+            None
+        );
+        assert_eq!(read_scheme(&(PortalSettings::new(),).to_variant()), None);
+        assert_eq!(
+            read_scheme(&(HashMap::from([(APPEARANCE, 1u32)]),).to_variant()),
+            None
+        );
+        assert_eq!(scheme(&"dark".to_variant()), None);
+    }
+}

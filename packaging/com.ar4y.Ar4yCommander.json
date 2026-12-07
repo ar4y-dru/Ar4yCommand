@@ -1,0 +1,58 @@
+{
+  "app-id": "com.ar4y.Ar4yCommander",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "51",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": ["org.freedesktop.Sdk.Extension.rust-stable"],
+  "command": "ar4ycommander",
+  "finish-args": [
+    "--share=ipc",
+    "--socket=fallback-x11",
+    "--socket=wayland",
+    "--socket=cups",
+    "--device=dri",
+    "--filesystem=host",
+    "--talk-name=org.gtk.vfs.*",
+    "--filesystem=xdg-run/gvfsd"
+  ],
+  "modules": [
+    {
+      "name": "uudeview",
+      "buildsystem": "simple",
+      "build-options": {"strip": true, "no-debuginfo": true},
+      "build-commands": [
+        "autoreconf -fi",
+        "CFLAGS='-O2 -std=gnu17 -Wno-error=implicit-function-declaration -Wno-error=implicit-int' ./configure --prefix=/app --disable-tcl --disable-tk --disable-minews --disable-inews --disable-sendmail --disable-manuals",
+        "make",
+        "install -Dm755 unix/uudeview /app/bin/uudeview",
+        "install -Dm755 unix/uuenview /app/bin/uuenview",
+        "install -Dm644 COPYING /app/share/licenses/uudeview/COPYING"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://deb.debian.org/debian/pool/main/u/uudeview/uudeview_0.5.20+20250228.orig.tar.xz",
+          "sha256": "353c1bf53032807db864486643dfe0d93e0ee1b32384225952f64dfa08c2eb87"
+        }
+      ]
+    },
+    {
+      "name": "ar4ycommander",
+      "buildsystem": "simple",
+      "build-options": {
+        "append-path": "/usr/lib/sdk/rust-stable/bin",
+        "env": {
+          "CARGO_HOME": "/run/build/ar4ycommander/.cargo-home",
+          "CARGO_TARGET_DIR": "target"
+        }
+      },
+      "build-commands": [
+        "cargo build --release --frozen",
+        "make install PREFIX=/app",
+        "cc -O2 -Wall -Wextra -s print-cups.c -o ar4ycommander-print $(pkg-config --cflags --libs cups)",
+        "install -Dm755 ar4ycommander-print /app/bin/ar4ycommander-print"
+      ],
+      "sources": [{"type": "dir", "path": "source"}]
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev dpkg-dev xvfb xauth xdotool desktop-file-utils
+          rustup update stable
+          cargo fmt --check
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          desktop-file-validate data/com.ar4y.Ar4yCommander.desktop
+      - run: |
+          sh packaging/build-deb.sh
+          install -m755 target/release/ar4ycommander dist/ar4ycommander-linux-x86_64
+          tar -czf dist/ar4ycommander-linux-x86_64.tar.gz -C dist ar4ycommander-linux-x86_64
+          xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh dist/ar4ycommander-linux-x86_64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deb-and-linux-binary
+          path: dist/
+          if-no-files-found: error
+
+  rpm:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' Cargo.toml | head -n1)
+          test -n "$version"
+          mkdir -p rpm/SOURCES rpm/output
+          git archive --prefix="ar4ycommander-$version/" --format=tar.gz HEAD > "rpm/SOURCES/ar4ycommander-$version.tar.gz"
+          docker run --rm --volume "$PWD:/workspace" --env RELEASE_VERSION="$version" fedora:44 +            bash -euc 'dnf -y install rpm-build redhat-rpm-config cargo gcc gtk4-devel make pkgconf-pkg-config &&
+              rpmbuild -bb /workspace/packaging/ar4ycommander.spec --define "_topdir /workspace/rpm" +                --define "release_version $RELEASE_VERSION" &&
+              cp /workspace/rpm/RPMS/*/*.rpm /workspace/rpm/output/'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rpm
+          path: rpm/output/*.rpm
+          if-no-files-found: error
+
+  flatpak:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream-compose
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08
+          sh packaging/build-flatpak.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: flatpak
+          path: dist/*.flatpak
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [deb, rpm, flatpak]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' Cargo.toml | head -n1)
+          test "$GITHUB_REF_NAME" = "v$version"
+          git archive --prefix="ar4ycommander-$version/" --format=tar.gz HEAD > "release/ar4ycommander-$version-source.tar.gz"
+          (cd release && sha256sum -- * > SHA256SUMS)
+          gh release create --verify-tag --generate-notes -- "$GITHUB_REF_NAME" release/*
