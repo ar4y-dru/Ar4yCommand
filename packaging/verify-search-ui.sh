@@ -10,6 +10,6 @@ XDG_CONFIG_HOME="$stage/config" GTK_A11Y=none GDK_BACKEND=x11 "$binary" &
 app=$!
 window=$(timeout 12s xdotool search --sync --onlyvisible --name '^ar4yCommander$' | head -1)
 test -n "$window"
-xdotool windowfocus --sync "$window"
+timeout 5s xdotool windowfocus --sync "$window"
 xdotool key alt+F7
 timeout 10s xdotool search --sync --onlyvisible --name 'Поиск файлов'
