@@ -6,6 +6,11 @@ case "$1" in
         pacman -Syu --noconfirm --needed rust gtk4 pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive
         ;;
     opensuse)
+        . /etc/os-release
+        if [ "$ID" = opensuse-tumbleweed ]; then
+            zypper --non-interactive removerepo repo-oss
+            zypper --non-interactive addrepo --refresh https://downloadcontent.opensuse.org/tumbleweed/repo/oss/ repo-oss
+        fi
         for attempt in 1 2 3; do
             if zypper --non-interactive install --no-recommends cargo rust gcc make pkg-config gtk4-devel libX11-devel dbus-1-daemon xorg-x11-server-Xvfb xauth xdotool dejavu-fonts bsdtar diffutils; then
                 break
