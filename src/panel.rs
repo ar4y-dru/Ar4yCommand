@@ -41,6 +41,7 @@ struct MouseSelection {
     touch_only: Cell<bool>,
     context: RefCell<Option<ContextHandler>>,
     marked: RefCell<std::collections::BTreeSet<u32>>,
+    insert_mode: Cell<bool>,
 }
 
 type ContextHandler = Box<dyn Fn(Option<u32>, &gtk::Widget, f64, f64)>;
@@ -136,6 +137,13 @@ impl Panel {
         date_column.set_resizable(true);
         view.append_column(&date_column);
         let background = gtk::GestureClick::builder().button(3).build();
+        let reset_cursor = gtk::GestureClick::builder()
+            .button(0)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let marks = mouse.clone();
+        reset_cursor.connect_pressed(move |_, _, _, _| marks.insert_mode.set(false));
+        view.add_controller(reset_cursor);
         let mouse_context = mouse.clone();
         background.connect_pressed(move |gesture, _, x, y| {
             if let Some(view) = gesture.widget() {
@@ -223,6 +231,7 @@ impl Panel {
     }
 
     pub fn set_listing(&self, listing: Listing) {
+        self.mouse.insert_mode.set(false);
         let same = self.location.borrow().as_ref() == Some(&listing.location);
         let adjustment = self.scroller.vadjustment();
         let scroll = if same { adjustment.value() } else { 0.0 };
@@ -397,6 +406,77 @@ impl Panel {
         self.cursor.get()
     }
 
+    pub fn file_list_has_focus(&self) -> bool {
+        self.view
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| {
+                focus == *self.view.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&self.view)
+            })
+    }
+
+    pub fn insert_cursor(&self) -> Option<u32> {
+        self.mouse
+            .insert_mode
+            .get()
+            .then(|| self.cursor.get())
+            .flatten()
+    }
+
+    pub fn end_insert_mode(&self) {
+        self.mouse.insert_mode.set(false);
+        self.update_info();
+    }
+
+    pub fn toggle_cursor_selection(&self) {
+        let count = self.filtered.n_items();
+        if self.loading.get() || count == 0 {
+            return;
+        }
+        let position = self
+            .cursor
+            .get()
+            .filter(|&position| position < count)
+            .unwrap_or(0);
+        self.mouse.marked.borrow_mut().remove(&position);
+        if self.selection.is_selected(position) {
+            self.selection.unselect_item(position);
+        } else {
+            self.selection.select_item(position, false);
+        }
+        self.mouse.insert_mode.set(true);
+        self.move_insert_cursor_to((position + 1).min(count - 1));
+    }
+
+    pub fn move_insert_cursor(&self, forward: bool) -> bool {
+        let count = self.filtered.n_items();
+        if !self.mouse.insert_mode.get() || self.loading.get() || count == 0 {
+            return false;
+        }
+        let position = self.cursor.get().unwrap_or(0);
+        self.move_insert_cursor_to(if forward {
+            position.saturating_add(1).min(count - 1)
+        } else {
+            position.saturating_sub(1)
+        });
+        true
+    }
+
+    fn move_insert_cursor_to(&self, next: u32) {
+        self.cursor.set(Some(next));
+        let _ = self
+            .view
+            .activate_action("list.scroll-to-item", Some(&next.to_variant()));
+        if let Some(entry) = self.item(next) {
+            self.report_info(&format!(
+                "Выбрано: {} из {} · Курсор: {}",
+                self.selection.selection().size(),
+                self.filtered.n_items(),
+                entry.name
+            ));
+        }
+    }
+
     pub fn report_info(&self, message: &str) {
         self.info.set_text(message);
     }
@@ -473,6 +553,17 @@ fn icon_button(icon: &str, hint: &str) -> gtk::Button {
     button
 }
 
+fn paint_row(item: &gtk::ListItem, mouse: &MouseSelection) {
+    if let Some(cell) = item.child() {
+        let marked = mouse.marked.borrow().contains(&item.position());
+        if item.is_selected() && marked {
+            cell.add_css_class("right-selection");
+        } else {
+            cell.remove_css_class("right-selection");
+        }
+    }
+}
+
 fn row_context(
     item: &gtk::ListItem,
     cell: &impl IsA<gtk::Widget>,
@@ -480,15 +571,7 @@ fn row_context(
     cursor: &Rc<Cell<Option<u32>>>,
     mouse: &Rc<MouseSelection>,
 ) {
-    let paint = |item: &gtk::ListItem, mouse: &MouseSelection| {
-        if let Some(widget) = item.child() {
-            if item.is_selected() && mouse.marked.borrow().contains(&item.position()) {
-                widget.add_css_class("right-selection");
-            } else {
-                widget.remove_css_class("right-selection");
-            }
-        }
-    };
+    let paint = paint_row;
     let options = mouse.clone();
     item.connect_selected_notify(move |item| paint(item, &options));
     let options = mouse.clone();
@@ -587,7 +670,7 @@ fn name_factory(
     let factory = gtk::SignalListItemFactory::new();
     let selection = selection.downgrade();
     let cursor = cursor.clone();
-    let mouse = mouse.clone();
+    let setup_mouse = mouse.clone();
     factory.connect_setup(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let image = gtk::Image::new();
@@ -598,18 +681,19 @@ fn name_factory(
             .hexpand(true)
             .build();
         let cell = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        cell.add_css_class("file-name-cell");
         cell.append(&image);
         cell.append(&label);
         item.set_child(Some(&cell));
 
-        row_context(item, &cell, &selection, &cursor, &mouse);
+        row_context(item, &cell, &selection, &cursor, &setup_mouse);
         let icon = gtk::GestureClick::builder()
             .button(1)
             .propagation_phase(gtk::PropagationPhase::Capture)
             .build();
         let weak_item = item.downgrade();
         let weak_selection = selection.clone();
-        let mouse_options = mouse.clone();
+        let mouse_options = setup_mouse.clone();
         icon.connect_pressed(move |gesture, _, _, _| {
             if !mouse_options.icon.get()
                 || mouse_options.touch_only.get()
@@ -634,7 +718,8 @@ fn name_factory(
         });
         image.add_controller(icon);
     });
-    factory.connect_bind(|_, item| {
+    let rows = mouse.clone();
+    factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
         let entry = object.borrow::<Entry>();
@@ -650,6 +735,7 @@ fn name_factory(
         }));
         label.set_text(&entry.name);
         label.set_tooltip_text(Some(&entry.name));
+        paint_row(item, &rows);
     });
     factory
 }

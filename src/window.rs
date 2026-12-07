@@ -505,6 +505,27 @@ impl Commander {
             return glib::Propagation::Stop;
         }
         match (key, relevant) {
+            (K::Insert | K::KP_Insert, mask)
+                if mask.is_empty() && self.panes[i].file_list_has_focus() =>
+            {
+                self.panes[i].toggle_cursor_selection();
+            }
+            (K::Up | K::Down, mask) if mask.is_empty() && self.panes[i].file_list_has_focus() => {
+                if !self.panes[i].move_insert_cursor(key == K::Down) {
+                    return glib::Propagation::Proceed;
+                }
+            }
+            (K::Escape | K::Return | K::KP_Enter, mask)
+                if mask.is_empty() && self.panes[i].file_list_has_focus() =>
+            {
+                let Some(row) = self.panes[i].insert_cursor() else {
+                    return glib::Propagation::Proceed;
+                };
+                self.panes[i].end_insert_mode();
+                if key != K::Escape {
+                    self.open_row(i, row);
+                }
+            }
             (K::F7, M::ALT_MASK) => search_dialog::open(self),
             (K::f | K::F, M::CONTROL_MASK) => self.panes[i].focus_filter(),
             (K::Tab, mask) if mask.is_empty() => self.focus_pane(1 - i),

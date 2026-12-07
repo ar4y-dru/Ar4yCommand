@@ -40,4 +40,12 @@
 .system-background .drive-bar { background: @theme_bg_color; }
 .flat-layout .pane-bar, .flat-layout .pane-info { background: transparent; border-bottom-color: transparent; }
 .drive-bar { padding: 3px 8px; }
-.file-list .right-selection { background-color: #835521; color: #fff8eb; }
+.file-list .file-name-cell { padding-left: 6px; }
+.file-list .file-name-cell.right-selection {
+  box-shadow: inset 2px 0 alpha(@theme_selected_fg_color, 0.85);
+}
+headerbar windowcontrols button.close,
+headerbar windowcontrols button.close > image {
+  border-radius: 999px;
+  box-shadow: none;
+}
