@@ -1,7 +1,7 @@
 use gtk::{gio, prelude::*};
 use rustix::fs::{self as rx, AtFlags, Dir, Mode, OFlags, RenameFlags};
 use std::{
-    ffi::{CStr, OsStr},
+    ffi::{CStr, OsStr, OsString},
     fs::{self, File, FileTimes, OpenOptions},
     io::{self, Read},
     os::unix::{
@@ -219,6 +219,19 @@ pub fn copy_into(source: &Path, directory: &Path) -> io::Result<()> {
 
 pub type CopyProgress<'a> = dyn FnMut(&OsStr, u64, u64) + 'a;
 
+#[derive(Clone, Copy)]
+pub(crate) enum CopyChoice {
+    Skip,
+    Replace,
+    KeepBoth,
+    Cancel,
+}
+
+pub(crate) struct CopyConflict {
+    pub destination: PathBuf,
+    pub can_replace: bool,
+}
+
 pub fn copy_with_progress(
     source: &Path,
     directory: &Path,
@@ -241,6 +254,124 @@ pub fn copy_interruptible(
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error),
     }
+    let staging = stage_copy(source, &directory, progress, cancelled)?;
+    check_cancel(cancelled)?;
+    publish_copy(&staging.path().join("item"), &destination, publish)
+}
+
+pub(crate) fn copy_with_conflicts(
+    source: &Path,
+    directory: &Path,
+    identity: DirectoryIdentity,
+    progress: &mut Option<&mut CopyProgress<'_>>,
+    cancelled: &dyn Fn() -> bool,
+    resolve: &mut dyn FnMut(CopyConflict) -> CopyChoice,
+) -> io::Result<bool> {
+    identity.verify(directory)?;
+    let directory = directory.canonicalize()?;
+    identity.verify(&directory)?;
+    let source_identity = FileIdentity::from_path(source)?;
+    let mut destination = destination_for(source, &directory)?;
+    let mut staging = None;
+    let mut copy_number = 1;
+    let mut keep_both = false;
+    loop {
+        check_cancel(cancelled)?;
+        identity.verify(&directory)?;
+        let destination_meta = match fs::symlink_metadata(&destination) {
+            Ok(meta) => Some(meta),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let mut replacement = None;
+        if let Some(meta) = destination_meta {
+            if !keep_both {
+                let source_meta = fs::symlink_metadata(source)?;
+                let can_replace = source_meta.is_file()
+                    && meta.is_file()
+                    && (source_meta.dev(), source_meta.ino()) != (meta.dev(), meta.ino());
+                match resolve(CopyConflict {
+                    destination: destination.clone(),
+                    can_replace,
+                }) {
+                    CopyChoice::Skip => return Ok(false),
+                    CopyChoice::KeepBoth => keep_both = true,
+                    CopyChoice::Replace if can_replace => {
+                        replacement = Some(FileIdentity::from_metadata(&meta))
+                    }
+                    CopyChoice::Replace => {
+                        return Err(io::Error::other(
+                            "Заменять можно только разные обычные файлы.",
+                        ));
+                    }
+                    CopyChoice::Cancel => return Err(io::ErrorKind::Interrupted.into()),
+                }
+            }
+            if keep_both {
+                destination = copy_name(source, &directory, copy_number)?;
+                copy_number += 1;
+                continue;
+            }
+        }
+        let staged = match &staging {
+            Some(staging) => staging,
+            None => {
+                source_identity.verify(source)?;
+                staging.insert(stage_copy(source, &directory, progress, cancelled)?)
+            }
+        }
+        .path()
+        .join("item");
+        check_cancel(cancelled)?;
+        identity.verify(&directory)?;
+        if let Some(replacement) = replacement {
+            if !fs::symlink_metadata(&staged)?.is_file() {
+                return Err(io::Error::other("Исходный файл изменился."));
+            }
+            replacement.verify(&destination)?;
+            fs::rename(staged, destination)?;
+            return Ok(true);
+        }
+        match publish_copy(&staged, &destination, publish) {
+            Ok(()) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn copy_name(source: &Path, directory: &Path, number: usize) -> io::Result<PathBuf> {
+    let stem = source.file_stem().ok_or(io::ErrorKind::InvalidInput)?;
+    let suffix = format!(" (копия {number})");
+    let limit = rx::statvfs(directory)?.f_namemax as usize;
+    let stem_limit = limit
+        .checked_sub(suffix.len())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let extension = source
+        .extension()
+        .filter(|extension| extension.len() < stem_limit);
+    let stem_limit = stem_limit - extension.map_or(0, |extension| extension.len() + 1);
+    let mut end = stem.len().min(stem_limit);
+    if let Some(text) = stem.to_str() {
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    let mut name = OsString::from(OsStr::from_bytes(&stem.as_bytes()[..end]));
+    name.push(suffix);
+    if let Some(extension) = extension {
+        name.push(".");
+        name.push(extension);
+    }
+    Ok(directory.join(name))
+}
+
+fn stage_copy(
+    source: &Path,
+    directory: &Path,
+    progress: &mut Option<&mut CopyProgress<'_>>,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<tempfile::TempDir> {
     let source_parent = rx::open(
         source.parent().ok_or(io::ErrorKind::InvalidInput)?,
         OFlags::PATH | OFlags::DIRECTORY,
@@ -264,7 +395,7 @@ pub fn copy_interruptible(
     let staging = tempfile::Builder::new()
         .prefix(".ar4y-copy-")
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(&directory)?;
+        .tempdir_in(directory)?;
     let staged = staging.path().join("item");
     let stat = rx::stat(staging.path())?;
     copy_entry(
@@ -275,8 +406,7 @@ pub fn copy_interruptible(
         progress,
         cancelled,
     )?;
-    check_cancel(cancelled)?;
-    publish_copy(&staged, &destination, publish)
+    Ok(staging)
 }
 
 fn check_cancel(cancelled: &dyn Fn() -> bool) -> io::Result<()> {

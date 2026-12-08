@@ -26,6 +26,32 @@ refresh_user_menu() {
     fi
 }
 
+prefer_arch_package_launcher() {
+    [ "$(id -u)" -ne 0 ] || return 0
+    data_dir=$(user_data_dir)
+    relative=applications/com.ar4y.Ar4yCommander.desktop
+    desktop="/usr/share/$relative"
+    launcher="$data_dir/$relative"
+    [ -f "$desktop" ] || return 0
+    if [ -L "$launcher" ]; then
+        export_dir="${FLATPAK_USER_DIR:-"$data_dir/flatpak"}/exports/share"
+        [ "$(readlink -- "$launcher")" = "$export_dir/$relative" ] || return 0
+    elif [ -f "$launcher" ]; then
+        grep -Fxq -e "Exec=$HOME/.local/bin/ar4ycommander" -e "Exec=\"$HOME/.local/bin/ar4ycommander\"" "$launcher" || return 0
+        [ "$(sed '/^Exec=/d' "$launcher")" = "$(sed '/^Exec=/d' "$desktop")" ] || return 0
+    else
+        return 0
+    fi
+    temporary=$(mktemp "$data_dir/applications/.ar4ycommander.XXXXXX")
+    if sed 's|^Exec=.*|Exec=/usr/bin/ar4ycommander|' "$desktop" > "$temporary" &&
+        chmod 644 "$temporary" && mv -fT -- "$temporary" "$launcher"; then
+        refresh_user_menu "$data_dir/applications"
+    else
+        rm -f -- "$temporary"
+        return 1
+    fi
+}
+
 link_flatpak_launcher() {
     data_dir=$(user_data_dir)
     export_dir="${FLATPAK_USER_DIR:-"$data_dir/flatpak"}/exports/share"
@@ -189,6 +215,11 @@ if [ "$method" != flatpak ]; then
             if has apt-get; then kind=deb; asset="ar4ycommander_${version}_amd64.deb"; fi ;;
         fedora:44)
             if has dnf; then kind=rpm; asset="ar4ycommander-${version}-1.fc44.x86_64.rpm"; fi ;;
+        arch:*)
+            if has pacman && [ "$(printf '%s\n' 0.2.6 "$version" | sort -V | head -n 1)" = 0.2.6 ]; then
+                kind=arch
+                asset="ar4ycommander-${version}-1-x86_64.pkg.tar.zst"
+            fi ;;
     esac
 fi
 if [ -z "$kind" ]; then
@@ -235,6 +266,10 @@ as_root() {
 case "$kind" in
     deb) as_root apt-get install "$stage/$asset" ;;
     rpm) as_root dnf install "$stage/$asset" ;;
+    arch)
+        as_root pacman -U "$stage/$asset"
+        prefer_arch_package_launcher ||
+            printf '%s\n' 'Пакет установлен. Не удалось обновить старый пользовательский ярлык.' >&2 ;;
     flatpak)
         prepare_flatpak
         flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo

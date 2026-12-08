@@ -49,15 +49,12 @@ impl Job {
         path: &Path,
         identity: Option<files::FileIdentity>,
         progress: &JobProgress,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if let Some(identity) = identity {
             identity.verify(path).map_err(|error| error.to_string())?;
         }
         match self {
             Self::Copy { target, directory } => {
-                directory
-                    .verify(target)
-                    .map_err(|error| error.to_string())?;
                 let mut update = |name: &std::ffi::OsStr, copied, total| {
                     let mut current = progress.file.lock().unwrap();
                     if copied == 0 {
@@ -70,19 +67,24 @@ impl Job {
                         file.copied = copied;
                     }
                 };
-                files::copy_interruptible(path, target, &mut Some(&mut update), &|| {
-                    progress.cancelled.load(Ordering::Relaxed)
-                })
+                files::copy_with_conflicts(
+                    path,
+                    target,
+                    *directory,
+                    &mut Some(&mut update),
+                    &|| progress.cancelled.load(Ordering::Relaxed),
+                    &mut |conflict| progress.resolve_conflict(conflict),
+                )
                 .map_err(|error| error.to_string())
             }
             Self::Move { target } => {
                 let identity = identity.expect("move requires a selected file");
-                files::move_selected(path, target, identity)
+                files::move_selected(path, target, identity).map(|()| true)
             }
-            Self::Trash => files::trash(path).map_err(|e| e.to_string()),
-            Self::NewFolder { parent, name } => {
-                files::make_dir(parent, name).map_err(|e| e.to_string())
-            }
+            Self::Trash => files::trash(path).map(|()| true).map_err(|e| e.to_string()),
+            Self::NewFolder { parent, name } => files::make_dir(parent, name)
+                .map(|()| true)
+                .map_err(|e| e.to_string()),
         }
     }
 }
@@ -92,6 +94,7 @@ struct Report {
     failed: usize,
     errors: Vec<String>,
     skipped: usize,
+    cancelled: bool,
 }
 
 type JobItem = (PathBuf, Option<files::FileIdentity>);
@@ -114,6 +117,40 @@ struct JobProgress {
     cancelled: AtomicBool,
     finished: AtomicUsize,
     file: Mutex<Option<FileProgress>>,
+    conflict: Mutex<
+        Option<(
+            files::CopyConflict,
+            std::sync::mpsc::SyncSender<files::CopyChoice>,
+        )>,
+    >,
+    policy: Arc<Mutex<Option<files::CopyChoice>>>,
+}
+
+impl JobProgress {
+    fn resolve_conflict(&self, conflict: files::CopyConflict) -> files::CopyChoice {
+        use files::CopyChoice;
+        if let Some(choice) = *self.policy.lock().unwrap() {
+            if !matches!(choice, CopyChoice::Replace) || conflict.can_replace {
+                return choice;
+            }
+        }
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        self.conflict.lock().unwrap().replace((conflict, sender));
+        let choice = loop {
+            if self.cancelled.load(Ordering::Relaxed) {
+                break CopyChoice::Cancel;
+            }
+            match receiver.recv_timeout(Duration::from_millis(100)) {
+                Ok(choice) => break choice,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break CopyChoice::Cancel,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        if matches!(choice, CopyChoice::Cancel) {
+            self.cancelled.store(true, Ordering::Relaxed);
+        }
+        choice
+    }
 }
 
 fn run_all(job: Job, items: Vec<JobItem>, progress: &JobProgress) -> Report {
@@ -123,17 +160,21 @@ fn run_all(job: Job, items: Vec<JobItem>, progress: &JobProgress) -> Report {
         failed: 0,
         errors: Vec::new(),
         skipped: 0,
+        cancelled: false,
     };
     for (path, identity) in items {
         if progress.cancelled.load(Ordering::Relaxed) {
             result.skipped = total - result.done - result.failed;
+            result.cancelled = true;
             break;
         }
         *progress.file.lock().unwrap() = None;
         match job.run(&path, identity, progress) {
-            Ok(()) => result.done += 1,
+            Ok(true) => result.done += 1,
+            Ok(false) => result.skipped += 1,
             Err(_) if progress.cancelled.load(Ordering::Relaxed) => {
                 result.skipped = total - result.done - result.failed;
+                result.cancelled = true;
                 break;
             }
             Err(error) => {
@@ -145,9 +186,10 @@ fn run_all(job: Job, items: Vec<JobItem>, progress: &JobProgress) -> Report {
                 }
             }
         }
-        progress
-            .finished
-            .store(result.done + result.failed, Ordering::Relaxed);
+        progress.finished.store(
+            result.done + result.failed + result.skipped,
+            Ordering::Relaxed,
+        );
     }
     result
 }
@@ -181,6 +223,7 @@ struct Commander {
     busy: Cell<bool>,
     copying: Cell<bool>,
     copy_queue: RefCell<VecDeque<QueuedCopy>>,
+    copy_policy: Arc<Mutex<Option<files::CopyChoice>>>,
     job_history: RefCell<VecDeque<String>>,
     preferences: preferences::Preferences,
     system_actions: system_actions::SystemActions,
@@ -331,6 +374,7 @@ pub fn build(app: &gtk::Application) {
         busy: Cell::new(false),
         copying: Cell::new(false),
         copy_queue: RefCell::new(VecDeque::new()),
+        copy_policy: Default::default(),
         job_history: RefCell::new(VecDeque::new()),
         preferences,
         system_actions: Default::default(),
@@ -962,11 +1006,9 @@ impl Commander {
                     self.set_status("Откройте другой каталог в соседней панели.");
                     return;
                 }
-                let mut details = format!(
-                    "Куда: {}\nСуществующие файлы не будут заменены.",
-                    path_label(&target)
-                );
+                let mut details = format!("Куда: {}", path_label(&target));
                 if matches!(action, Action::Copy) {
+                    details.push_str("\nПри совпадении имён появится выбор действия.");
                     let directory = match files::DirectoryIdentity::from_path(&target) {
                         Ok(directory) => directory,
                         Err(error) => {
@@ -981,6 +1023,7 @@ impl Commander {
                         "Копировать",
                     )
                 } else {
+                    details.push_str("\nСуществующие файлы не будут заменены.");
                     details.push_str("\nЕсли обычное перемещение файла недоступно, программа попробует скопировать его и отправить оригинал в корзину.");
                     (Job::Move { target }, "Переместить", details, "Переместить")
                 }
@@ -1289,7 +1332,10 @@ impl Commander {
         };
         self.set_status(&format!("Выполняю операцию, объектов: {count}…"));
         self.update_buttons();
-        let progress = Arc::new(JobProgress::default());
+        let progress = Arc::new(JobProgress {
+            policy: Arc::clone(&self.copy_policy),
+            ..JobProgress::default()
+        });
         self.progress.set_fraction(0.0);
         self.progress
             .set_text(Some(&format!("Задание: 0 / {count} объектов")));
@@ -1320,6 +1366,9 @@ impl Commander {
             let Some(state) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            if let Some((conflict, sender)) = updates.conflict.lock().unwrap().take() {
+                state.confirm_copy_conflict(conflict, sender);
+            }
             let finished = updates.finished.load(Ordering::Relaxed);
             state
                 .progress
@@ -1359,15 +1408,18 @@ impl Commander {
             state.update_buttons();
             match result {
                 Ok(report) => {
-                    let text = if report.skipped > 0 {
+                    let text = if report.cancelled {
                         format!(
                             "Отменено. Завершено: {}. Ошибок: {}. Пропущено: {}.",
                             report.done, report.failed, report.skipped
                         )
-                    } else if report.failed == 0 {
+                    } else if report.failed == 0 && report.skipped == 0 {
                         format!("Готово. Обработано объектов: {}.", report.done)
                     } else {
-                        format!("Завершено: {}. Ошибок: {}.", report.done, report.failed)
+                        format!(
+                            "Завершено: {}. Ошибок: {}. Пропущено: {}.",
+                            report.done, report.failed, report.skipped
+                        )
                     };
                     state.set_status(&text);
                     {
@@ -1399,6 +1451,7 @@ impl Commander {
             }
             state.update_queue();
             if !state.start_next_copy() {
+                state.copy_policy.lock().unwrap().take();
                 for (i, pane) in state.panes.iter().enumerate() {
                     if !pane.loading.get() {
                         if let Some(path) = pane.local_dir() {
@@ -1408,6 +1461,53 @@ impl Commander {
                 }
             }
         });
+    }
+
+    fn confirm_copy_conflict(
+        &self,
+        conflict: files::CopyConflict,
+        sender: std::sync::mpsc::SyncSender<files::CopyChoice>,
+    ) {
+        use files::CopyChoice;
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let dialog = gtk::MessageDialog::builder()
+            .transient_for(&window)
+            .modal(true)
+            .title("Конфликт копирования")
+            .text("Объект с таким именем уже существует")
+            .secondary_text(path_label(&conflict.destination))
+            .build();
+        let all = gtk::CheckButton::with_label("Применить к остальным конфликтам очереди");
+        all.set_margin_start(16);
+        all.set_margin_end(16);
+        all.set_margin_bottom(12);
+        dialog.content_area().append(&all);
+        dialog.add_button("Отменить задание", gtk::ResponseType::Cancel);
+        dialog.add_button("Пропустить", gtk::ResponseType::Reject);
+        dialog.add_button("Сохранить обе копии", gtk::ResponseType::Accept);
+        if conflict.can_replace {
+            dialog
+                .add_button("Заменить", gtk::ResponseType::Other(1))
+                .add_css_class("destructive-action");
+        }
+        dialog.set_default_response(gtk::ResponseType::Reject);
+        let policy = Arc::clone(&self.copy_policy);
+        dialog.connect_response(move |dialog, response| {
+            let choice = match response {
+                gtk::ResponseType::Reject => CopyChoice::Skip,
+                gtk::ResponseType::Accept => CopyChoice::KeepBoth,
+                gtk::ResponseType::Other(1) => CopyChoice::Replace,
+                _ => CopyChoice::Cancel,
+            };
+            if all.is_active() && !matches!(choice, CopyChoice::Cancel) {
+                policy.lock().unwrap().replace(choice);
+            }
+            let _ = sender.try_send(choice);
+            dialog.close();
+        });
+        dialog.present();
     }
 
     fn show_error(&self, title: &str, detail: &str, modal: bool) {

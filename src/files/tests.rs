@@ -2,6 +2,85 @@ use super::*;
 use std::os::unix::ffi::OsStringExt;
 
 #[test]
+fn copy_conflict_skip_keep_both_and_replace() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("report.txt");
+    let target = root.path().join("target");
+    fs::create_dir(&target)?;
+    let existing = target.join("report.txt");
+    fs::write(&source, b"new")?;
+    fs::write(&existing, b"old")?;
+    fs::write(target.join("report (копия 1).txt"), b"other")?;
+    let identity = DirectoryIdentity::from_path(&target)?;
+    let copy = |choice| {
+        copy_with_conflicts(
+            &source,
+            &target,
+            identity,
+            &mut None,
+            &|| false,
+            &mut |conflict| {
+                assert_eq!(conflict.destination, existing);
+                assert!(conflict.can_replace);
+                choice
+            },
+        )
+    };
+    assert!(!copy(CopyChoice::Skip)?);
+    assert!(copy(CopyChoice::KeepBoth)?);
+    assert_eq!(fs::read(&existing)?, b"old");
+    assert_eq!(fs::read(target.join("report (копия 1).txt"))?, b"other");
+    assert_eq!(fs::read(target.join("report (копия 2).txt"))?, b"new");
+    assert!(copy(CopyChoice::Replace)?);
+    assert_eq!(fs::read(&existing)?, b"new");
+    Ok(())
+}
+
+#[test]
+fn replacement_rejects_changed_target_and_preserves_cancelled_copy() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("file");
+    let target = root.path().join("target");
+    fs::create_dir(&target)?;
+    let destination = target.join("file");
+    fs::write(&source, b"new")?;
+    fs::write(&destination, b"old")?;
+    let identity = DirectoryIdentity::from_path(&target)?;
+    let result = copy_with_conflicts(
+        &source,
+        &target,
+        identity,
+        &mut None,
+        &|| false,
+        &mut |_| {
+            fs::rename(&destination, target.join("moved")).unwrap();
+            fs::write(&destination, b"changed").unwrap();
+            CopyChoice::Replace
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read(&destination)?, b"changed");
+    let cancelled = std::cell::Cell::new(false);
+    let mut progress = |_: &OsStr, done, _| {
+        if done > 0 {
+            cancelled.set(true);
+        }
+    };
+    let result = copy_with_conflicts(
+        &source,
+        &target,
+        identity,
+        &mut Some(&mut progress),
+        &|| cancelled.get(),
+        &mut |_| CopyChoice::Replace,
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read(&destination)?, b"changed");
+    assert_eq!(fs::read_dir(&target)?.count(), 2);
+    Ok(())
+}
+
+#[test]
 fn interrupted_copy_never_publishes_partial_data() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let source = root.path().join("large");

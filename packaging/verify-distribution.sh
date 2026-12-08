@@ -3,9 +3,23 @@ set -eu
 
 case "$1" in
     arch)
-        pacman -Syu --noconfirm --needed rust gtk4 pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive
+        pacman -Syu --noconfirm --needed rust gtk4 pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive desktop-file-utils
+        useradd --create-home archbuilder
+        build_dir=$(mktemp -d)
+        trap 'rm -rf -- "$build_dir"' EXIT
+        mkdir -p "$build_dir/packaging/arch"
+        cp -R -- Cargo.toml Cargo.lock LICENSE Makefile install.sh src data "$build_dir/"
+        cp -- packaging/arch/PKGBUILD "$build_dir/packaging/arch/"
+        chown -R archbuilder:archbuilder "$build_dir"
+        (cd "$build_dir/packaging/arch" && runuser -u archbuilder -- makepkg --noconfirm)
+        pacman -U --noconfirm "$build_dir"/packaging/arch/ar4ycommander-*.pkg.tar.zst
+        desktop-file-validate /usr/share/applications/com.ar4y.Ar4yCommander.desktop
+        if [ -d /out ]; then
+            cp "$build_dir"/packaging/arch/ar4ycommander-*.pkg.tar.zst /out/
+        fi
         ;;
     opensuse)
+        # shellcheck source=/dev/null
         . /etc/os-release
         if [ "$ID" = opensuse-tumbleweed ]; then
             zypper --non-interactive removerepo repo-oss
@@ -23,11 +37,14 @@ case "$1" in
     *) printf '%s\n' 'Expected arch or opensuse.' >&2; exit 2 ;;
 esac
 
-cargo test --locked
-cargo build --locked
-make install PREFIX=/usr RELEASE_BIN="${CARGO_TARGET_DIR:-target}/debug/ar4ycommander"
+if [ "$1" != arch ]; then
+    cargo test --locked
+    cargo build --locked
+    make install PREFIX=/usr RELEASE_BIN="${CARGO_TARGET_DIR:-target}/debug/ar4ycommander"
+fi
 if command -v xvfb-run >/dev/null 2>&1; then
-    exec xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
+    xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
+    exit 0
 fi
 
 display_file=$(mktemp)

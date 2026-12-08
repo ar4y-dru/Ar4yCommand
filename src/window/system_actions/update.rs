@@ -10,6 +10,7 @@ const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 enum Channel {
     Deb,
     Rpm,
+    Arch,
     Flatpak,
     Source,
 }
@@ -31,6 +32,7 @@ impl Channel {
         ) {
             (Some("debian"), Some("12")) | (Some("ubuntu"), Some("24.04")) => Self::Deb,
             (Some("fedora"), Some("44")) => Self::Rpm,
+            (Some("arch"), _) => Self::Arch,
             _ => Self::Source,
         }
     }
@@ -39,6 +41,7 @@ impl Channel {
         match self {
             Self::Deb => "Установка DEB через терминал",
             Self::Rpm => "Установка RPM через терминал",
+            Self::Arch => "Установка пакета Arch Linux через терминал",
             Self::Flatpak => "Пакет Flatpak на странице релиза",
             Self::Source => "Архив исходников на странице релиза",
         }
@@ -155,7 +158,7 @@ pub(in crate::window) fn open(state: &Rc<Commander>) {
         let tag = selection.borrow();
         if let Some(tag) = tag
             .as_deref()
-            .filter(|_| matches!(channel, Channel::Deb | Channel::Rpm))
+            .filter(|_| matches!(channel, Channel::Deb | Channel::Rpm | Channel::Arch))
         {
             if let Err(error) = launch_installer(tag) {
                 state.show_error("Не удалось запустить обновление", &error.to_string(), true);
@@ -193,7 +196,7 @@ pub(in crate::window) fn open(state: &Rc<Commander>) {
                 ));
                 if newer {
                     release.replace(Some(tag));
-                    let label = if matches!(channel, Channel::Deb | Channel::Rpm) {
+                    let label = if matches!(channel, Channel::Deb | Channel::Rpm | Channel::Arch) {
                         "Загрузить и установить"
                     } else {
                         "Открыть релиз"

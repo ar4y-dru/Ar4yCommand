@@ -142,14 +142,25 @@ jobs:
           TEST_IMAGE: ${{ matrix.image }}
           TEST_DISTRO: ${{ matrix.id }}
         run: |
-          docker run --rm --volume "$PWD:/src:ro" --env TEST_DISTRO "$TEST_IMAGE" sh -euc '
+          mkdir -p dist-arch
+          docker run --rm --volume "$PWD:/src:ro" --volume "$PWD/dist-arch:/out" --env TEST_DISTRO "$TEST_IMAGE" sh -euc '
             mkdir /work
             cd /src
-            cp -r Cargo.toml Cargo.lock Makefile install.sh src data packaging /work/
+            cp -r Cargo.toml Cargo.lock LICENSE Makefile install.sh src data packaging /work/
             cd /work
             sh install.sh --version v0.2.3 --print-plan | grep -Fx "flatpak com.ar4y.Ar4yCommander-x86_64.flatpak"
+            if [ "$TEST_DISTRO" = arch ]; then
+              version=$(sed -n "s/^version = \"\([0-9][0-9.]*\)\"/\1/p" Cargo.toml | head -n 1)
+              sh install.sh --version "v$version" --print-plan | grep -Fx "arch ar4ycommander-$version-1-x86_64.pkg.tar.zst"
+            fi
             sh packaging/verify-distribution.sh "$TEST_DISTRO"
           '
+      - if: matrix.id == 'arch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: arch
+          path: dist-arch/*.pkg.tar.zst
+          if-no-files-found: error
 
   release:
     if: github.ref_type == 'tag'

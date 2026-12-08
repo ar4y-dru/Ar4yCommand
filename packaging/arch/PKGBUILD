@@ -1,0 +1,41 @@
+# Build from packaging/arch in a project checkout.
+pkgname=ar4ycommander
+pkgver=0.2.6
+pkgrel=1
+pkgdesc='Native two-panel file manager for Linux'
+arch=('x86_64' 'aarch64')
+url='https://github.com/ar4y-dru/Ar4yCommand'
+license=('MIT')
+depends=('gtk4')
+makedepends=('cargo' 'pkgconf')
+options=('!debug')
+optdepends=(
+    'curl: check for application updates'
+    'gvfs-smb: browse SMB shares'
+    'libarchive: archive operations and search'
+)
+
+pkgver() {
+    sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' "$startdir/../../Cargo.toml" | head -n 1
+}
+
+prepare() {
+    mkdir -p "$srcdir/$pkgname"
+    cp -R -- "$startdir"/../../{Cargo.toml,Cargo.lock,LICENSE,Makefile,install.sh,src,data} "$srcdir/$pkgname/"
+}
+
+build() {
+    cd "$srcdir/$pkgname"
+    make build CARGO_TARGET_DIR=target
+}
+
+check() {
+    cd "$srcdir/$pkgname"
+    cargo test --locked
+}
+
+package() {
+    cd "$srcdir/$pkgname"
+    make install PREFIX=/usr DESTDIR="$pkgdir" CARGO_TARGET_DIR=target
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
