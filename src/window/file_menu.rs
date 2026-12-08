@@ -121,9 +121,7 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
         }
     });
     window.add_action(&search);
-    let item = gio::MenuItem::new(Some("Поиск файлов…"), Some("win.search-files"));
-    item.set_attribute_value("accel", Some(&"<Alt>F7".to_variant()));
-    menu.append_item(&item);
+    menu.append(Some("Поиск файлов…"), Some("win.search-files"));
     for group in GROUPS {
         let section = gio::Menu::new();
         for &(command, id, label, accelerator) in *group {

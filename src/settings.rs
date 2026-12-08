@@ -287,6 +287,15 @@ impl Settings {
     pub fn reset_preferences(&self) {
         let _ = self.data.remove_group("Options");
         let _ = self.data.remove_group("Session");
+        let _ = self.data.remove_group("Shortcuts");
+    }
+
+    pub fn shortcut(&self, id: &str) -> Option<glib::GString> {
+        self.data.string("Shortcuts", id).ok()
+    }
+
+    pub fn set_shortcut(&self, id: &str, value: &str) {
+        self.data.set_string("Shortcuts", id, value);
     }
 
     pub fn directory(&self, side: usize) -> Option<PathBuf> {

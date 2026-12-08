@@ -35,6 +35,7 @@ pub struct Query {
     pub hidden: bool,
     pub readonly: bool,
     pub duplicates: u32,
+    pub plugin: Option<crate::wdx::Filter>,
 }
 
 #[derive(Default)]
@@ -190,6 +191,17 @@ fn read_content(path: &std::path::Path, archive: bool, cancel: &AtomicBool) -> i
 }
 
 pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
+    if let Some(plugin) = &query.plugin {
+        if let Err(error) = plugin.read(None, cancel) {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(Report {
+                    cancelled: true,
+                    ..Report::default()
+                });
+            }
+            return Err(error);
+        }
+    }
     let name_pattern = if query.name_regex {
         query.name.clone()
     } else {
@@ -292,6 +304,25 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
             };
             if matched == query.negate {
                 continue;
+            }
+        }
+        if let Some(plugin) = &query.plugin {
+            if !meta.is_file() {
+                continue;
+            }
+            match plugin.read(Some(&path), cancel) {
+                Ok(value) if value.to_lowercase().contains(&plugin.value) => {}
+                Ok(_) => continue,
+                Err(_) if cancel.load(Ordering::Relaxed) => {
+                    report.cancelled = true;
+                    break;
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "{} — {error}",
+                        crate::files::display(path.as_os_str())
+                    ));
+                }
             }
         }
         let key = match query.duplicates {

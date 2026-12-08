@@ -5,6 +5,7 @@ mod panel;
 mod search;
 mod settings;
 mod theme;
+mod wdx;
 mod window;
 
 use gtk::{gdk, gio, glib, prelude::*};
@@ -12,6 +13,9 @@ use gtk::{gdk, gio, glib, prelude::*};
 const APP_ID: &str = "com.ar4y.Ar4yCommander";
 
 fn main() -> glib::ExitCode {
+    if wdx::maybe_run_worker() {
+        return glib::ExitCode::SUCCESS;
+    }
     let flags = if settings::Settings::load().get(settings::OptionId::Unique) {
         gio::ApplicationFlags::empty()
     } else {

@@ -15,6 +15,25 @@ pub enum Location {
 }
 
 impl Location {
+    pub fn file(&self) -> gio::File {
+        match self {
+            Self::Local(path) => gio::File::for_path(path),
+            Self::Remote(uri) => uri.file(),
+        }
+    }
+
+    pub fn is_transfer_remote(&self) -> bool {
+        let Self::Remote(uri) = self else {
+            return false;
+        };
+        uri.0.starts_with("sftp://")
+            || uri
+                .0
+                .strip_prefix("smb://")
+                .and_then(|address| address.split('/').nth(1))
+                .is_some_and(|share| !share.is_empty())
+    }
+
     pub fn label(&self) -> String {
         match self {
             Self::Local(path) => files::display(path.as_os_str()),
@@ -211,7 +230,9 @@ pub async fn scan_remote(
             break;
         }
         for info in batch {
-            if !show_hidden && info.is_hidden() {
+            let hidden = info.name().as_os_str().as_encoded_bytes().starts_with(b".")
+                || (info.has_attribute("standard::is-hidden") && info.is_hidden());
+            if !show_hidden && hidden {
                 continue;
             }
             let (target, kind) = match info.file_type() {

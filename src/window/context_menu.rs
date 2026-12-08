@@ -129,7 +129,9 @@ pub(super) fn show(
                 "Открыть в новой вкладке",
                 Some("tab-new-symbolic"),
                 state,
-                move |state| preferences::open_in_tab(state, i, location.clone()),
+                move |state| {
+                    preferences::open_in_tab(state, i, location.clone());
+                },
             );
         }
         if !multiple && entry.kind == Kind::File {
@@ -230,15 +232,15 @@ pub(super) fn show(
                 set_clipboard(state, items.clone(), cut)
             });
         }
-        if !single && state.can_navigate() {
-            menu.with_state(
-                &manage,
-                "Копировать в соседнюю панель…",
-                None,
-                state,
-                |state| state.action(Action::Copy),
-            );
-        }
+    }
+    if !single && entry.is_some() && state.actions[2].is_sensitive() {
+        menu.with_state(
+            &manage,
+            "Копировать в соседнюю панель…",
+            None,
+            state,
+            |state| state.action(Action::Copy),
+        );
     }
     add_section(&root, &manage);
 
@@ -685,7 +687,7 @@ fn submit_paste(state: &Rc<Commander>, target: PathBuf, selected: Vec<Selected>,
                 }
                 let items = selected
                     .iter()
-                    .map(|(path, identity)| (path.clone(), Some(*identity)))
+                    .map(|(path, identity)| (Location::Local(path.clone()), Some(*identity)))
                     .collect();
                 if cut {
                     state.start_job(
@@ -695,7 +697,14 @@ fn submit_paste(state: &Rc<Commander>, target: PathBuf, selected: Vec<Selected>,
                         items,
                     );
                 } else {
-                    state.enqueue_copy(target.clone(), directory, items, "Из буфера обмена");
+                    state.enqueue_copy(
+                        Job::Copy {
+                            target: target.clone(),
+                            directory,
+                        },
+                        items,
+                        "Из буфера обмена",
+                    );
                 }
             }
         },

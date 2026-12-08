@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.7" date="2026-12-08">
+      <description>
+        <p>Copy files and folders over SMB and SFTP, retry failed items, configure keyboard shortcuts, and filter search results using Linux WDX plugins.</p>
+        <p xml:lang="ru">Копируйте файлы и папки через SMB и SFTP, повторяйте операции после ошибок, настраивайте сочетания клавиш и фильтруйте поиск с помощью Linux-плагинов WDX.</p>
+      </description>
+    </release>
     <release version="0.2.6" date="2026-12-08">
       <description>
         <p>Install a native Arch Linux package. When copying, choose how to handle existing files.</p>

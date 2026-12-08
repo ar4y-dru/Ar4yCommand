@@ -3,7 +3,7 @@ set -eu
 
 case "$1" in
     arch)
-        pacman -Syu --noconfirm --needed rust gtk4 pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive desktop-file-utils
+        pacman -Syu --noconfirm --needed rust gtk4 pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive desktop-file-utils weston
         useradd --create-home archbuilder
         build_dir=$(mktemp -d)
         trap 'rm -rf -- "$build_dir"' EXIT
@@ -13,7 +13,8 @@ case "$1" in
         chown -R archbuilder:archbuilder "$build_dir"
         (cd "$build_dir/packaging/arch" && runuser -u archbuilder -- makepkg --noconfirm)
         pacman -U --noconfirm "$build_dir"/packaging/arch/ar4ycommander-*.pkg.tar.zst
-        desktop-file-validate /usr/share/applications/com.ar4y.Ar4yCommander.desktop
+        sh packaging/verify-launcher.sh /usr/share/applications/com.ar4y.Ar4yCommander.desktop
+        dbus-run-session sh packaging/verify-wayland.sh /usr/bin/ar4ycommander
         if [ -d /out ]; then
             cp "$build_dir"/packaging/arch/ar4ycommander-*.pkg.tar.zst /out/
         fi

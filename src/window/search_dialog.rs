@@ -47,6 +47,7 @@ struct Form {
     encoding: gtk::DropDown,
     kind: gtk::DropDown,
     duplicates: gtk::DropDown,
+    plugin: [gtk::Entry; 3],
 }
 
 fn row(label: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
@@ -86,6 +87,7 @@ impl Form {
         Self {
             fields,
             flags,
+            plugin: std::array::from_fn(|_| gtk::Entry::new()),
             encoding: gtk::DropDown::from_strings(&[
                 "UTF-8",
                 "UTF-16",
@@ -186,6 +188,11 @@ impl Form {
             } else {
                 0
             },
+            plugin: crate::wdx::Filter::new(
+                &self.plugin[0].text(),
+                &self.plugin[1].text(),
+                &self.plugin[2].text(),
+            )?,
         })
     }
 
@@ -210,6 +217,9 @@ impl Form {
     }
 
     fn set_values(&self, values: &[String]) {
+        for field in &self.plugin {
+            field.set_text("");
+        }
         let mut values = values.iter();
         for field in &self.fields {
             if let Some(value) = values.next() {
@@ -285,6 +295,20 @@ pub(super) fn open(state: &Rc<Commander>) {
         &page(&advanced),
         Some(&gtk::Label::new(Some("Дополнительно"))),
     );
+    let plugins = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    for (label, entry) in ["Путь к модулю WDX", "Имя поля", "Поле содержит"]
+        .into_iter()
+        .zip(&form.plugin)
+    {
+        plugins.append(&row(label, entry));
+    }
+    form.plugin[0].set_placeholder_text(Some("/home/user/plugins/exif.wdx"));
+    form.plugin[1].set_placeholder_text(Some("Model"));
+    let hint = gtk::Label::builder().xalign(0.0).wrap(true)
+        .label("Выбирайте плагины из доверенных источников. Плагин выполняется с правами текущего пользователя.")
+        .build();
+    plugins.append(&hint);
+    notebook.append_page(&page(&plugins), Some(&gtk::Label::new(Some("Плагины"))));
     let status = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
@@ -297,12 +321,14 @@ pub(super) fn open(state: &Rc<Commander>) {
     );
     let results = gtk::ListBox::new();
     results.add_css_class("boxed-list");
+    results.set_selection_mode(gtk::SelectionMode::Multiple);
+    results.set_activate_on_single_click(false);
     let weak = Rc::downgrade(state);
     let paths = Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
     let entries = paths.clone();
     let window = dialog.downgrade();
-    results.connect_row_activated(move |_, row| {
-        let Some(path) = entries.borrow().get(row.index() as usize).cloned() else {
+    let reveal = Rc::new(move |row: i32, new_tab| {
+        let Some(path) = entries.borrow().get(row as usize).cloned() else {
             return;
         };
         let (Some(state), Some(window)) = (weak.upgrade(), window.upgrade()) else {
@@ -311,13 +337,77 @@ pub(super) fn open(state: &Rc<Commander>) {
         if !state.can_navigate() {
             return;
         }
-        if let Some(parent) = path.parent() {
-            state.reveal[i].replace(Some(path.clone()));
-            state.load(i, Location::Local(parent.to_path_buf()));
-            state.focus_pane(i);
-            window.close();
+        let Some(parent) = path.parent() else { return };
+        let location = Location::Local(parent.to_path_buf());
+        state.reveal[i].replace(Some(path));
+        if new_tab {
+            if !super::preferences::open_in_tab(&state, i, location) {
+                state.reveal[i].take();
+                return;
+            }
+        } else {
+            state.load(i, location);
+        }
+        window.close();
+        state.focus_pane(i);
+    });
+    let activate = Rc::clone(&reveal);
+    results.connect_row_activated(move |_, row| activate(row.index(), false));
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    for (label, new_tab) in [
+        ("Показать в панели", false),
+        ("Открыть в новой вкладке", true),
+    ] {
+        let button = gtk::Button::with_label(label);
+        button.set_sensitive(false);
+        let invoke = Rc::clone(&reveal);
+        let list = results.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(list) = list.upgrade() {
+                if let [row] = list.selected_rows().as_slice() {
+                    invoke(row.index(), new_tab);
+                }
+            }
+        });
+        let weak = button.downgrade();
+        results.connect_selected_rows_changed(move |list| {
+            if let Some(button) = weak.upgrade() {
+                button.set_sensitive(list.selected_rows().len() == 1);
+            }
+        });
+        toolbar.append(&button);
+    }
+    let copy = gtk::Button::with_label("Скопировать пути");
+    copy.set_sensitive(false);
+    let weak = copy.downgrade();
+    results.connect_selected_rows_changed(move |list| {
+        if let Some(button) = weak.upgrade() {
+            button.set_sensitive(!list.selected_rows().is_empty());
         }
     });
+    let list_ref = results.downgrade();
+    let entries = Rc::clone(&paths);
+    copy.connect_clicked(move |_| {
+        let Some(list) = list_ref.upgrade() else {
+            return;
+        };
+        let entries = entries.borrow();
+        let text = list
+            .selected_rows()
+            .into_iter()
+            .filter_map(|row| entries.get(row.index() as usize))
+            .map(|path| {
+                path.to_str()
+                    .filter(|text| !text.contains(['\n', '\r']))
+                    .map_or_else(|| path_label(path), str::to_owned)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !text.is_empty() {
+            list.clipboard().set_text(&text);
+        }
+    });
+    toolbar.append(&copy);
     let list = gtk::ScrolledWindow::builder()
         .min_content_height(140)
         .vexpand(true)
@@ -327,6 +417,7 @@ pub(super) fn open(state: &Rc<Commander>) {
     area.append(&notebook);
     area.append(&status);
     area.append(&list);
+    area.append(&toolbar);
     let running = Rc::new(std::cell::RefCell::new(None::<Arc<AtomicBool>>));
     let on_close = running.clone();
     dialog.connect_close_request(move |_| {

@@ -267,6 +267,15 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
         menu.append(Some(label), Some(&format!("win.{id}")));
     }
     let update = gio::Menu::new();
+    menu.append(Some("Сочетания клавиш…"), Some("win.shortcuts"));
+    let action = gio::SimpleAction::new("shortcuts", None);
+    let weak = Rc::downgrade(state);
+    action.connect_activate(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            super::shortcuts::dialog(&state);
+        }
+    });
+    window.add_action(&action);
     update.append(
         Some("Загрузить и применить обновление…"),
         Some("win.install-update"),
@@ -306,7 +315,7 @@ fn confirm_reset(state: &Rc<Commander>) {
         .transient_for(&window)
         .modal(true)
         .text("Вернуть настройки по умолчанию?")
-        .secondary_text("Тема, шрифт, вид панелей и параметры поведения будут сброшены. Избранное, сохранённая история и шаблоны поиска сохранятся.")
+        .secondary_text("Тема, шрифт, вид панелей, сочетания клавиш и параметры поведения будут сброшены. Избранное, сохранённая история и шаблоны поиска сохранятся.")
         .build();
     dialog.add_button("Отмена", gtk::ResponseType::Cancel);
     dialog
@@ -324,6 +333,7 @@ fn confirm_reset(state: &Rc<Commander>) {
         };
         let settings = &state.preferences.settings;
         settings.reset_preferences();
+        super::shortcuts::refresh(&state);
         for pane in &state.panes {
             pane.set_compact(false);
         }
@@ -900,15 +910,15 @@ fn switch_tab(state: &Rc<Commander>, i: usize, tab: usize) {
     }
 }
 
-pub(super) fn open_in_tab(state: &Rc<Commander>, i: usize, location: Location) {
+pub(super) fn open_in_tab(state: &Rc<Commander>, i: usize, location: Location) -> bool {
     let p = &state.preferences;
     if !state.can_navigate() || state.panes[i].loading.get() {
-        return;
+        return false;
     }
     let mut tabs = p.pane[i].paths.borrow_mut();
     if tabs.len() >= 32 {
         state.set_status("Открыто 32 вкладки в этой панели.");
-        return;
+        return false;
     }
     let tab = tabs.len();
     tabs.push(location);
@@ -916,6 +926,7 @@ pub(super) fn open_in_tab(state: &Rc<Commander>, i: usize, location: Location) {
     p.settings.set(Tabs, true);
     apply(state);
     switch_tab(state, i, tab);
+    true
 }
 
 fn change_tabs(state: &Rc<Commander>, i: usize, add: bool) {

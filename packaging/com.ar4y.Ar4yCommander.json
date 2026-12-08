@@ -18,6 +18,55 @@
   ],
   "modules": [
     {
+      "name": "luajit",
+      "buildsystem": "simple",
+      "build-options": {"strip": true, "no-debuginfo": true},
+      "build-commands": [
+        "make -j${FLATPAK_BUILDER_N_JOBS} PREFIX=/app",
+        "make PREFIX=/app install",
+        "install -Dm644 COPYRIGHT /app/share/licenses/luajit/COPYRIGHT"
+      ],
+      "cleanup": ["/include", "/lib/pkgconfig", "/lib/*.a"],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://codeload.github.com/LuaJIT/LuaJIT/tar.gz/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180",
+          "archive-type": "tar-gzip",
+          "sha256": "f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e"
+        }
+      ]
+    },
+    {
+      "name": "libzen",
+      "subdir": "Project/GNU/Library",
+      "build-options": {"strip": true, "no-debuginfo": true},
+      "config-opts": ["--enable-shared", "--disable-static"],
+      "post-install": ["install -Dm644 ../../../License.txt /app/share/licenses/libzen/License.txt"],
+      "cleanup": ["/include", "/lib/pkgconfig", "/lib/*.la"],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://mediaarea.net/download/source/libzen/0.4.41/libzen_0.4.41.tar.xz",
+          "sha256": "933bad3b7ecd29dc6bdc88a83645c83dfd098c15b0b90d6177a37fa1536704e8"
+        }
+      ]
+    },
+    {
+      "name": "libmediainfo",
+      "subdir": "Project/GNU/Library",
+      "build-options": {"strip": true, "no-debuginfo": true},
+      "config-opts": ["--enable-shared", "--disable-static", "--without-libcurl"],
+      "post-install": ["install -Dm644 ../../../LICENSE /app/share/licenses/libmediainfo/LICENSE"],
+      "cleanup": ["/include", "/lib/pkgconfig", "/lib/*.la"],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://mediaarea.net/download/source/libmediainfo/26.10/libmediainfo_26.10.tar.xz",
+          "sha256": "a806fd36592549a03e810486f415a6858d4d8f14066bfbe97b32a447cd5eb590"
+        }
+      ]
+    },
+    {
       "name": "uudeview",
       "buildsystem": "simple",
       "build-options": {"strip": true, "no-debuginfo": true},

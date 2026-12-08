@@ -547,14 +547,18 @@ impl Panel {
     }
 
     pub fn selected_files(&self) -> Vec<(PathBuf, crate::files::FileIdentity)> {
+        self.selected_entries()
+            .into_iter()
+            .filter_map(|entry| Some((entry.location.local_path()?.to_path_buf(), entry.identity?)))
+            .collect()
+    }
+
+    pub fn selected_entries(&self) -> Vec<Entry> {
         let bits = self.selection.selection();
         gtk::BitsetIter::init_first(&bits).map_or_else(Vec::new, |(rest, first)| {
             std::iter::once(first)
                 .chain(rest)
-                .filter_map(|index| {
-                    let entry = self.item(index)?;
-                    Some((entry.location.local_path()?.to_path_buf(), entry.identity?))
-                })
+                .filter_map(|index| self.item(index))
                 .collect()
         })
     }

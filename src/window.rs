@@ -21,9 +21,13 @@ use crate::{
 
 mod context_menu;
 mod file_menu;
+mod network_copy;
 mod preferences;
 mod search_dialog;
+mod shortcuts;
 mod system_actions;
+
+use network_copy::accepts_network_copy;
 
 const NAV_HINT: &str = "Tab — сменить панель    ·    Ctrl+L — ввести путь";
 
@@ -32,6 +36,10 @@ enum Job {
     Copy {
         target: PathBuf,
         directory: files::DirectoryIdentity,
+    },
+    NetworkCopy {
+        target: Location,
+        directory: Option<files::DirectoryIdentity>,
     },
     Move {
         target: PathBuf,
@@ -44,12 +52,26 @@ enum Job {
 }
 
 impl Job {
+    fn copy_destination(&self) -> Option<String> {
+        match self {
+            Self::Copy { target, .. } => Some(path_label(target)),
+            Self::NetworkCopy { target, .. } => Some(target.label()),
+            _ => None,
+        }
+    }
+
     fn run(
         &self,
-        path: &Path,
+        source: &Location,
         identity: Option<files::FileIdentity>,
         progress: &JobProgress,
     ) -> Result<bool, String> {
+        if let Self::NetworkCopy { target, directory } = self {
+            return network_copy::copy(source, identity, target, *directory, progress);
+        }
+        let path = source
+            .local_path()
+            .ok_or("Операция доступна только для локальных файлов.")?;
         if let Some(identity) = identity {
             identity.verify(path).map_err(|error| error.to_string())?;
         }
@@ -85,19 +107,19 @@ impl Job {
             Self::NewFolder { parent, name } => files::make_dir(parent, name)
                 .map(|()| true)
                 .map_err(|e| e.to_string()),
+            Self::NetworkCopy { .. } => unreachable!(),
         }
     }
 }
 
 struct Report {
     done: usize,
-    failed: usize,
-    errors: Vec<String>,
+    failures: Vec<(JobItem, String)>,
     skipped: usize,
     cancelled: bool,
 }
 
-type JobItem = (PathBuf, Option<files::FileIdentity>);
+type JobItem = (Location, Option<files::FileIdentity>);
 
 struct FileProgress {
     name: String,
@@ -106,16 +128,22 @@ struct FileProgress {
 }
 
 struct QueuedCopy {
-    target: PathBuf,
-    directory: files::DirectoryIdentity,
+    job: Job,
     items: Vec<JobItem>,
     label: String,
+}
+
+struct JobHistory {
+    description: String,
+    retries: Vec<(String, RefCell<Option<QueuedCopy>>)>,
 }
 
 #[derive(Default)]
 struct JobProgress {
     cancelled: AtomicBool,
+    cancellable: gio::Cancellable,
     finished: AtomicUsize,
+    staged_files: AtomicUsize,
     file: Mutex<Option<FileProgress>>,
     conflict: Mutex<
         Option<(
@@ -157,37 +185,33 @@ fn run_all(job: Job, items: Vec<JobItem>, progress: &JobProgress) -> Report {
     let total = items.len();
     let mut result = Report {
         done: 0,
-        failed: 0,
-        errors: Vec::new(),
+        failures: Vec::new(),
         skipped: 0,
         cancelled: false,
     };
     for (path, identity) in items {
         if progress.cancelled.load(Ordering::Relaxed) {
-            result.skipped = total - result.done - result.failed;
+            result.skipped = total - result.done - result.failures.len();
             result.cancelled = true;
             break;
         }
         *progress.file.lock().unwrap() = None;
+        progress.staged_files.store(0, Ordering::Relaxed);
         match job.run(&path, identity, progress) {
             Ok(true) => result.done += 1,
             Ok(false) => result.skipped += 1,
             Err(_) if progress.cancelled.load(Ordering::Relaxed) => {
-                result.skipped = total - result.done - result.failed;
+                result.skipped = total - result.done - result.failures.len();
                 result.cancelled = true;
                 break;
             }
             Err(error) => {
-                result.failed += 1;
-                if result.errors.len() < 5 {
-                    result
-                        .errors
-                        .push(format!("{}: {error}", path_label(&path)));
-                }
+                let message = format!("{}: {error}", path.label());
+                result.failures.push(((path, identity), message));
             }
         }
         progress.finished.store(
-            result.done + result.failed + result.skipped,
+            result.done + result.failures.len() + result.skipped,
             Ordering::Relaxed,
         );
     }
@@ -208,6 +232,7 @@ struct Commander {
     window: glib::WeakRef<gtk::ApplicationWindow>,
     panes: [Panel; 2],
     actions: [gtk::Button; 6],
+    bindings: RefCell<[shortcuts::Binding; shortcuts::COMMANDS.len()]>,
     places: [gtk::Button; 6],
     destinations: [Location; 6],
     status: gtk::Label,
@@ -224,7 +249,7 @@ struct Commander {
     copying: Cell<bool>,
     copy_queue: RefCell<VecDeque<QueuedCopy>>,
     copy_policy: Arc<Mutex<Option<files::CopyChoice>>>,
-    job_history: RefCell<VecDeque<String>>,
+    job_history: RefCell<VecDeque<Rc<JobHistory>>>,
     preferences: preferences::Preferences,
     system_actions: system_actions::SystemActions,
     clipboard_transfer: RefCell<Option<context_menu::Transfer>>,
@@ -352,6 +377,7 @@ pub fn build(app: &gtk::Application) {
     footer.append(&status);
     content.append(&footer);
     let preferences = preferences::Preferences::new(&content, &split, &strip, &rail, &panes);
+    let bindings = RefCell::new(shortcuts::load(&preferences.settings));
     preferences.restore_layout(&window, &panes);
     window.set_child(Some(&content));
 
@@ -359,6 +385,7 @@ pub fn build(app: &gtk::Application) {
         window: window.downgrade(),
         panes,
         actions,
+        bindings,
         places,
         destinations,
         status,
@@ -391,6 +418,7 @@ pub fn build(app: &gtk::Application) {
     }
     content.prepend(&system_actions::menu(&state, &window));
     state.connect(&window);
+    shortcuts::refresh(&state);
     preferences::connect(&state);
     let initial = std::env::current_dir().unwrap_or_else(|_| state.home.clone());
     let [left, right] = state
@@ -444,6 +472,8 @@ fn places_rail(window: &gtk::Widget) -> (gtk::Box, [gtk::Button; 6]) {
 fn action_button(key: &str, caption: &str) -> gtk::Button {
     let keycap = gtk::Label::new(Some(key));
     keycap.add_css_class("action-key");
+    keycap.set_ellipsize(pango::EllipsizeMode::End);
+    keycap.set_max_width_chars(12);
     let contents = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     contents.set_halign(gtk::Align::Center);
     contents.append(&keycap);
@@ -580,6 +610,9 @@ impl Commander {
         let relevant = modifiers
             & (M::CONTROL_MASK | M::SHIFT_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK);
         let i = self.active.get();
+        if shortcuts::activate(self, (key, relevant)) {
+            return glib::Propagation::Stop;
+        }
         if context_menu::key(self, key, relevant) {
             return glib::Propagation::Stop;
         }
@@ -613,7 +646,6 @@ impl Commander {
                     self.open_row(i, row);
                 }
             }
-            (K::F7, M::ALT_MASK) => search_dialog::open(self),
             (K::q | K::Q, M::CONTROL_MASK) => {
                 if let Some(window) = self.window.upgrade() {
                     window.close();
@@ -638,12 +670,6 @@ impl Commander {
             (K::_4, M::ALT_MASK) => self.open_place(3),
             (K::_5, M::ALT_MASK) => self.open_place(4),
             (K::_6, M::ALT_MASK) => self.open_place(5),
-            (K::F3, mask) if mask.is_empty() => self.action(Action::View),
-            (K::F4, mask) if mask.is_empty() => self.action(Action::Edit),
-            (K::F5, mask) if mask.is_empty() => self.action(Action::Copy),
-            (K::F6, mask) if mask.is_empty() => self.action(Action::Move),
-            (K::F7, mask) if mask.is_empty() => self.action(Action::NewFolder),
-            (K::F8, mask) if mask.is_empty() => self.action(Action::Trash),
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
@@ -683,7 +709,12 @@ impl Commander {
         for (button, enabled) in self.actions.iter().zip([
             file,
             idle && file,
-            transfer,
+            transfer
+                || (can_navigate
+                    && !panel.loading.get()
+                    && !peer.loading.get()
+                    && !panel.selection.selection().is_empty()
+                    && accepts_network_copy(current.as_ref(), other.as_ref())),
             idle && transfer,
             idle && ready,
             idle && selected,
@@ -978,6 +1009,15 @@ impl Commander {
         if here.loading.get() {
             return;
         }
+        if action == Action::Copy {
+            let current = here.location.borrow().clone();
+            let peer = &self.panes[1 - i];
+            let target = peer.location.borrow().clone();
+            if accepts_network_copy(current.as_ref(), target.as_ref()) && !peer.loading.get() {
+                self.confirm_network_copy(here, current.unwrap(), target.unwrap());
+                return;
+            }
+        }
         let Some(parent) = here.local_dir() else {
             self.set_status("Файловые операции доступны только в локальных каталогах.");
             return;
@@ -1069,10 +1109,10 @@ impl Commander {
                 if let Some(state) = weak.upgrade() {
                     let items = paths
                         .iter()
-                        .map(|(path, identity)| (path.clone(), Some(*identity)))
+                        .map(|(path, identity)| (Location::Local(path.clone()), Some(*identity)))
                         .collect();
-                    if let Job::Copy { target, directory } = &job {
-                        state.enqueue_copy(target.clone(), *directory, items, &name);
+                    if action == Action::Copy {
+                        state.enqueue_copy(job.clone(), items, &name);
                     } else {
                         state.start_job(job.clone(), items);
                     }
@@ -1153,19 +1193,17 @@ impl Commander {
         Some(dialog)
     }
 
-    fn enqueue_copy(
-        self: &Rc<Self>,
-        target: PathBuf,
-        directory: files::DirectoryIdentity,
-        items: Vec<JobItem>,
-        name: &str,
-    ) {
-        self.copy_queue.borrow_mut().push_back(QueuedCopy {
-            label: format!("{name} → {}", path_label(&target)),
-            target,
-            directory,
+    fn enqueue_copy(self: &Rc<Self>, job: Job, items: Vec<JobItem>, name: &str) {
+        let target = job.copy_destination().expect("copy job");
+        self.push_copy(QueuedCopy {
+            label: format!("{name} → {target}"),
+            job,
             items,
         });
+    }
+
+    fn push_copy(self: &Rc<Self>, copy: QueuedCopy) {
+        self.copy_queue.borrow_mut().push_back(copy);
         self.update_queue();
         self.start_next_copy();
     }
@@ -1215,18 +1253,78 @@ impl Commander {
             show.connect_clicked(move |_| {
                 if let Some(state) = weak.upgrade() {
                     state.queue_button.popdown();
-                    let text = state
-                        .job_history
-                        .borrow()
-                        .iter()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    file_menu::show_report(&state, "Журнал операций", &text);
+                    state.show_job_history();
                 }
             });
             self.queue_rows.append(&show);
         }
+    }
+
+    fn show_job_history(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let dialog = gtk::Dialog::builder()
+            .title("Журнал операций")
+            .transient_for(&window)
+            .modal(true)
+            .default_width(720)
+            .default_height(420)
+            .build();
+        let rows = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        rows.set_margin_top(12);
+        rows.set_margin_bottom(12);
+        rows.set_margin_start(12);
+        rows.set_margin_end(12);
+        for entry in self.job_history.borrow().iter() {
+            let label = gtk::Label::builder()
+                .label(&entry.description)
+                .wrap(true)
+                .selectable(true)
+                .xalign(0.0)
+                .build();
+            rows.append(&label);
+            for (index, (error, task)) in entry.retries.iter().enumerate() {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let label = gtk::Label::builder()
+                    .label(error)
+                    .wrap(true)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .selectable(true)
+                    .build();
+                let retry = gtk::Button::with_label("Повторить");
+                retry.set_valign(gtk::Align::Center);
+                retry.set_sensitive(task.borrow().is_some());
+                let entry = Rc::clone(entry);
+                let state = Rc::downgrade(self);
+                let window = dialog.downgrade();
+                retry.connect_clicked(move |_| {
+                    if let Some(state) = state.upgrade() {
+                        if let Some(task) = entry.retries[index].1.take() {
+                            if let Some(window) = window.upgrade() {
+                                window.close();
+                            }
+                            state.push_copy(task);
+                        }
+                    }
+                });
+                row.append(&label);
+                row.append(&retry);
+                rows.append(&row);
+            }
+            rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        dialog.content_area().append(
+            &gtk::ScrolledWindow::builder()
+                .vexpand(true)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&rows)
+                .build(),
+        );
+        dialog.add_button("Закрыть", gtk::ResponseType::Close);
+        dialog.connect_response(|dialog, _| dialog.close());
+        dialog.present();
     }
 
     fn start_next_copy(self: &Rc<Self>) -> bool {
@@ -1236,13 +1334,7 @@ impl Commander {
         let next = self.copy_queue.borrow_mut().pop_front();
         self.update_queue();
         if let Some(copy) = next {
-            self.start_job(
-                Job::Copy {
-                    target: copy.target,
-                    directory: copy.directory,
-                },
-                copy.items,
-            );
+            self.start_job(copy.job, copy.items);
             return true;
         }
         false
@@ -1303,7 +1395,7 @@ impl Commander {
                         parent: parent.clone(),
                         name,
                     },
-                    vec![(path, None)],
+                    vec![(Location::Local(path), None)],
                 );
             }
         });
@@ -1315,17 +1407,18 @@ impl Commander {
         if self.busy.replace(true) {
             return;
         }
-        let copying = matches!(job, Job::Copy { .. });
+        let copying = job.copy_destination().is_some();
         self.copying.set(copying);
         let count = items.len();
         let files = items
             .iter()
             .take(6)
-            .map(|(path, _)| path_label(path))
+            .map(|(path, _)| path.label())
             .collect::<Vec<_>>()
             .join("\n");
         let operation = match &job {
             Job::Copy { target, .. } => format!("Копирование в {}", path_label(target)),
+            Job::NetworkCopy { target, .. } => format!("Копирование в {}", target.label()),
             Job::Move { target } => format!("Перемещение в {}", path_label(target)),
             Job::Trash => "В корзину".into(),
             Job::NewFolder { .. } => "Создание папки".into(),
@@ -1351,6 +1444,7 @@ impl Commander {
         let weak = Rc::downgrade(self);
         let cancel_handler = self.cancel.connect_clicked(move |button| {
             cancellation.cancelled.store(true, Ordering::Relaxed);
+            cancellation.cancellable.cancel();
             button.set_sensitive(false);
             if let Some(state) = weak.upgrade() {
                 state.set_status(if copying {
@@ -1370,12 +1464,15 @@ impl Commander {
                 state.confirm_copy_conflict(conflict, sender);
             }
             let finished = updates.finished.load(Ordering::Relaxed);
+            let staged_files = updates.staged_files.load(Ordering::Relaxed);
             state
                 .progress
                 .set_fraction(finished as f64 / count.max(1) as f64);
-            state
-                .progress
-                .set_text(Some(&format!("Задание: {finished} / {count} объектов")));
+            let mut summary = format!("Задание: {finished} / {count} объектов");
+            if staged_files > 0 {
+                summary.push_str(&format!(" · Файлов в текущем объекте: {staged_files}"));
+            }
+            state.progress.set_text(Some(&summary));
             let file = updates.file.lock().unwrap();
             if let Some(file) = &*file {
                 let fraction = if file.total == 0 {
@@ -1392,6 +1489,7 @@ impl Commander {
             glib::ControlFlow::Continue
         });
         let weak = Rc::downgrade(self);
+        let retry_job = copying.then(|| job.clone());
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || run_all(job, items, &progress)).await;
             let Some(state) = weak.upgrade() else {
@@ -1408,17 +1506,18 @@ impl Commander {
             state.update_buttons();
             match result {
                 Ok(report) => {
+                    let failed = report.failures.len();
                     let text = if report.cancelled {
                         format!(
                             "Отменено. Завершено: {}. Ошибок: {}. Пропущено: {}.",
-                            report.done, report.failed, report.skipped
+                            report.done, failed, report.skipped
                         )
-                    } else if report.failed == 0 && report.skipped == 0 {
+                    } else if failed == 0 && report.skipped == 0 {
                         format!("Готово. Обработано объектов: {}.", report.done)
                     } else {
                         format!(
                             "Завершено: {}. Ошибок: {}. Пропущено: {}.",
-                            report.done, report.failed, report.skipped
+                            report.done, failed, report.skipped
                         )
                     };
                     state.set_status(&text);
@@ -1426,18 +1525,51 @@ impl Commander {
                         let time = glib::DateTime::now_local()
                             .and_then(|time| time.format("%H:%M:%S"))
                             .unwrap_or_default();
-                        let errors = report.errors.join("\n");
-                        let mut history = state.job_history.borrow_mut();
-                        history
-                            .push_front(format!("{time} {operation}\n{text}\n{files}\n{errors}"));
-                        history.truncate(20);
-                    }
-                    if report.failed > 0 {
-                        let mut detail = report.errors.join("\n\n");
-                        if report.failed > report.errors.len() {
-                            detail.push_str("\n\nПоказаны первые пять ошибок.");
+                        let errors = report
+                            .failures
+                            .iter()
+                            .take(5)
+                            .map(|(_, error)| error.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        let mut description = format!("{time} {operation}\n{text}\n{files}");
+                        if retry_job.is_none() && !errors.is_empty() {
+                            description.push('\n');
+                            description.push_str(&errors);
                         }
-                        state.show_error(&text, &detail, !copying);
+                        if failed > 0 {
+                            let mut detail = errors;
+                            if failed > 5 {
+                                detail.push_str("\n\nПоказаны первые пять ошибок.");
+                            }
+                            state.show_error(&text, &detail, !copying);
+                        }
+                        let retries = if let Some(job) = retry_job {
+                            let target = job.copy_destination().expect("copy job");
+                            report
+                                .failures
+                                .into_iter()
+                                .map(|(item, error)| {
+                                    let label = format!("{} → {target}", item.0.label());
+                                    (
+                                        error,
+                                        RefCell::new(Some(QueuedCopy {
+                                            items: vec![item],
+                                            job: job.clone(),
+                                            label,
+                                        })),
+                                    )
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let mut history = state.job_history.borrow_mut();
+                        history.push_front(Rc::new(JobHistory {
+                            description,
+                            retries,
+                        }));
+                        history.truncate(20);
                     }
                 }
                 Err(_) => {
@@ -1454,8 +1586,12 @@ impl Commander {
                 state.copy_policy.lock().unwrap().take();
                 for (i, pane) in state.panes.iter().enumerate() {
                     if !pane.loading.get() {
-                        if let Some(path) = pane.local_dir() {
-                            state.load(i, Location::Local(path));
+                        let location = pane.location.borrow().clone();
+                        if let Some(location) = location.filter(|location| {
+                            location.local_path().is_some()
+                                || (copying && location.is_transfer_remote())
+                        }) {
+                            state.load(i, location);
                         }
                     }
                 }
