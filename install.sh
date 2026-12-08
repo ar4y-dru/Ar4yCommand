@@ -5,11 +5,86 @@ repo=https://github.com/ar4y-dru/Ar4yCommand
 method=auto
 download_only=false
 print_plan=false
+from_build=false
 tag=
 installed_version=
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
+
+user_data_dir() {
+    case "${XDG_DATA_HOME:-}" in
+        /*) printf '%s\n' "$XDG_DATA_HOME" ;;
+        *) printf '%s\n' "$HOME/.local/share" ;;
+    esac
+}
+
+refresh_user_menu() {
+    if has update-desktop-database; then
+        update-desktop-database "$1" ||
+            printf '%s\n' 'Ярлык установлен. Не удалось обновить кэш приложений.' >&2
+    fi
+}
+
+link_flatpak_launcher() {
+    data_dir=$(user_data_dir)
+    export_dir="${FLATPAK_USER_DIR:-"$data_dir/flatpak"}/exports/share"
+    for relative in applications/com.ar4y.Ar4yCommander.desktop +        icons/hicolor/128x128/apps/com.ar4y.Ar4yCommander.png; do
+        source="$export_dir/$relative"
+        target="$data_dir/$relative"
+        [ -f "$source" ] || continue
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            continue
+        fi
+        if ! mkdir -p -- "$(dirname -- "$target")" || ! ln -s -- "$source" "$target"; then
+            printf 'Не удалось добавить ссылку в меню: %s\n' "$target" >&2
+        fi
+    done
+    if [ -f "$data_dir/applications/com.ar4y.Ar4yCommander.desktop" ]; then
+        refresh_user_menu "$data_dir/applications"
+    fi
+}
+
+install_from_build() {
+    [ "$(id -u)" -ne 0 ] || fail 'Для установки в свой профиль запустите скрипт без sudo.'
+    [ -n "${HOME:-}" ] || fail 'Переменная HOME не задана.'
+    has make || fail 'Для установки из сборки нужен make.'
+    source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+    binary="$HOME/.local/bin/ar4ycommander"
+    case "$binary" in /*) ;; *) fail 'HOME должен быть абсолютным путём.' ;; esac
+    data_dir=$(user_data_dir)
+    [ -x "$source_dir/target/release/ar4ycommander" ] ||
+        fail 'Сначала выполните make build в каталоге исходников.'
+    exec_path=$(AR4Y_EXEC_PATH="$binary" awk 'BEGIN {
+        path = ENVIRON["AR4Y_EXEC_PATH"]
+        if (path ~ /[[:cntrl:]]/) exit 1
+        printf "\""
+        for (i = 1; i <= length(path); i++) {
+            c = substr(path, i, 1)
+            if (c == "\\") printf "%s", "\\\\\\\\"
+            else if (c == "\"" || c == "$" || c == "`") printf "%s%s", "\\\\", c
+            else if (c == "%") printf "%%%%"
+            else printf "%s", c
+        }
+        printf "\""
+    }') || fail 'Путь к приложению содержит управляющие символы.'
+
+    make -C "$source_dir" install PREFIX="$HOME/.local" BINDIR="$HOME/.local/bin" DATADIR="$data_dir" DESTDIR= RELEASE_BIN=target/release/ar4ycommander
+    desktop="$data_dir/applications/com.ar4y.Ar4yCommander.desktop"
+    launcher=$(mktemp "$data_dir/applications/.ar4ycommander.XXXXXX")
+    trap 'rm -f -- "$launcher"' EXIT
+    trap 'exit 1' HUP INT TERM
+    while IFS= read -r line; do
+        case "$line" in
+            Exec=*) printf 'Exec=%s\n' "$exec_path" ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done < "$desktop" > "$launcher"
+    chmod 644 "$launcher"
+    mv -fT -- "$launcher" "$desktop"
+    refresh_user_menu "$data_dir/applications"
+    printf 'Ярлык ar4yCommander установлен: %s\nЗапуск из терминала: %s\n' "$desktop" "$binary"
+}
 
 prepare_flatpak() {
     has flatpak && return
@@ -46,9 +121,11 @@ while [ "$#" -gt 0 ]; do
         --flatpak) method=flatpak ;;
         --download-only) download_only=true ;;
         --print-plan) print_plan=true ;;
+        --from-build) from_build=true ;;
         --installed-version) [ "$#" -ge 2 ] || fail 'Укажите установленную версию.'; installed_version=$2; shift ;;
         -h|--help)
             printf '%s\n' 'Использование: sh install.sh [--version vX.Y.Z] [--native | --flatpak] [--download-only | --print-plan] [--installed-version X.Y.Z]'
+            printf '%s\n' 'Установка локальной сборки: sh install.sh --from-build'
             exit 0 ;;
         *) fail "Неизвестный параметр: $1" ;;
     esac
@@ -56,6 +133,14 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ "$(uname -s)" = Linux ] || fail 'Установщик предназначен для Linux.'
+if [ "$from_build" = true ]; then
+    if [ "$method" != auto ] || [ -n "$tag$installed_version" ] ||
+        [ "$download_only" = true ] || [ "$print_plan" = true ]; then
+        fail 'Используйте --from-build отдельно от параметров загрузки.'
+    fi
+    install_from_build
+    exit 0
+fi
 [ "$(uname -m)" = x86_64 ] || fail "Готовые сборки доступны для x86-64. Сборка из исходников: $repo#сборка-и-нативная-установка-из-исходников"
 
 ID=
@@ -153,6 +238,7 @@ case "$kind" in
     flatpak)
         prepare_flatpak
         flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-        flatpak install --user --or-update --bundle "$stage/$asset" ;;
+        flatpak install --user --or-update --bundle "$stage/$asset"
+        link_flatpak_launcher ;;
 esac
 printf '%s\n' 'ar4yCommander установлен.'
