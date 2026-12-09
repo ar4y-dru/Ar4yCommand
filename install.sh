@@ -211,7 +211,7 @@ if [ "$method" != flatpak ]; then
                 asset="ar4ycommander_${version}_debian12_amd64.deb"
                 if [ "$tag" = v0.2.2 ]; then manifest=SHA256SUMS-debian12; fi
             fi ;;
-        ubuntu:24.04)
+        ubuntu:24.04|linuxmint:22|linuxmint:22.*)
             if has apt-get; then kind=deb; asset="ar4ycommander_${version}_amd64.deb"; fi ;;
         fedora:44)
             if has dnf; then kind=rpm; asset="ar4ycommander-${version}-1.fc44.x86_64.rpm"; fi ;;

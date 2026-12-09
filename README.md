@@ -23,7 +23,7 @@ sh install.sh
 
 | Дистрибутив x86‑64 | Пакет по умолчанию | Проверка перед релизом |
 | --- | --- | --- |
-| Ubuntu 24.04 | DEB | Установка пакета, проверка ярлыка, запуск на X11 и Wayland |
+| Ubuntu 24.04, Linux Mint 22.x | DEB для Ubuntu 24.04 | Для Ubuntu проверяются установка, ярлык и запуск на X11 и Wayland |
 | Debian 12 | DEB для Debian 12 | Установка пакета, проверка ярлыка, запуск на X11 |
 | Fedora 44 | RPM | Установка пакета, проверка ярлыка, запуск на X11 и Wayland |
 | Arch Linux | Нативный пакет pacman, начиная с v0.2.6 | Сборка пакета, установка, проверка ярлыка, запуск на X11 и Wayland |
@@ -36,7 +36,7 @@ sh install.sh
 
 ### Debian и Ubuntu: пакет `.deb`
 
-Для Ubuntu 24.04 x86-64 возьмите пакет `ar4ycommander_0.2.7_amd64.deb` из релиза. Для Debian 12 x86-64 используется вариант `ar4ycommander_0.2.7_debian12_amd64.deb`. Запустите установку с именем скачанного пакета.
+Для Ubuntu 24.04 и Linux Mint 22.x x86-64 возьмите пакет `ar4ycommander_0.2.7_amd64.deb` из релиза. Для Debian 12 x86-64 используется вариант `ar4ycommander_0.2.7_debian12_amd64.deb`. Запустите установку с именем скачанного пакета.
 
 ```sh
 sudo apt install ./ar4ycommander_0.2.7_amd64.deb
