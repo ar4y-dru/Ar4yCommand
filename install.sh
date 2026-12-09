@@ -55,7 +55,8 @@ prefer_arch_package_launcher() {
 link_flatpak_launcher() {
     data_dir=$(user_data_dir)
     export_dir="${FLATPAK_USER_DIR:-"$data_dir/flatpak"}/exports/share"
-    for relative in applications/com.ar4y.Ar4yCommander.desktop +        icons/hicolor/128x128/apps/com.ar4y.Ar4yCommander.png; do
+    for relative in applications/com.ar4y.Ar4yCommander.desktop \
+        icons/hicolor/128x128/apps/com.ar4y.Ar4yCommander.png; do
         source="$export_dir/$relative"
         target="$data_dir/$relative"
         [ -f "$source" ] || continue
@@ -263,6 +264,20 @@ as_root() {
     fi
 }
 
+warn_native_launchers() {
+    for binary in /usr/local/bin/ar4ycommander "$HOME/.local/bin/ar4ycommander"; do
+        if [ -x "$binary" ]; then
+            printf 'Внимание: %s может перекрывать /usr/bin/ar4ycommander.\n' "$binary" >&2
+        fi
+    done
+    relative=applications/com.ar4y.Ar4yCommander.desktop
+    for launcher in "$(user_data_dir)/$relative" "/usr/local/share/$relative"; do
+        if [ -f "$launcher" ] && ! grep -Fxq 'Exec=/usr/bin/ar4ycommander' "$launcher"; then
+            printf 'Внимание: ярлык %s может перекрывать ярлык пакета. Проверьте строку Exec=.\n' "$launcher" >&2
+        fi
+    done
+}
+
 case "$kind" in
     deb) as_root apt-get install "$stage/$asset" ;;
     rpm) as_root dnf install "$stage/$asset" ;;
@@ -276,4 +291,7 @@ case "$kind" in
         flatpak install --user --or-update --bundle "$stage/$asset"
         link_flatpak_launcher ;;
 esac
+if [ "$kind" != flatpak ]; then
+    warn_native_launchers
+fi
 printf '%s\n' 'ar4yCommander установлен.'

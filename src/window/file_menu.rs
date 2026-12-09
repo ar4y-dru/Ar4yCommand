@@ -122,6 +122,15 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
     });
     window.add_action(&search);
     menu.append(Some("Поиск файлов…"), Some("win.search-files"));
+    let compare = gio::SimpleAction::new("compare-directories", None);
+    let weak = Rc::downgrade(state);
+    compare.connect_activate(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            super::compare_dirs::open(&state);
+        }
+    });
+    window.add_action(&compare);
+    menu.append(Some("Сравнить папки…"), Some("win.compare-directories"));
     for group in GROUPS {
         let section = gio::Menu::new();
         for &(command, id, label, accelerator) in *group {

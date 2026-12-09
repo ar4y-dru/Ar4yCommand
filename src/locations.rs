@@ -72,6 +72,10 @@ const NETWORK_URI: &str = "network:///";
 pub struct RemoteUri(String);
 
 impl RemoteUri {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     pub fn network() -> Self {
         Self(NETWORK_URI.into())
     }

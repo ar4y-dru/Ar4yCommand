@@ -1,0 +1,52 @@
+use super::*;
+
+pub(super) fn open(state: &Rc<Commander>) {
+    let Some(window) = state.window.upgrade() else {
+        return;
+    };
+    let dialog = gtk::Dialog::builder()
+        .title("О программе")
+        .transient_for(&window)
+        .default_width(550)
+        .modal(true)
+        .build();
+    dialog.add_button("Скопировать сведения", gtk::ResponseType::Apply);
+    dialog.add_button("Закрыть", gtk::ResponseType::Close);
+    let executable = std::env::current_exe().map_or_else(|_| "—".into(), |path| path_label(&path));
+    let os = glib::os_info("PRETTY_NAME").map_or_else(|| "Linux".into(), |name| name.to_string());
+    let gdk = gdk::Display::default()
+        .map_or_else(|| "—".into(), |display| display.type_().name().to_string());
+    let flatpak = if Path::new("/.flatpak-info").is_file() {
+        "Flatpak"
+    } else {
+        "Нативный запуск"
+    };
+    let text = format!(
+        "ar4yCommander {}\n{os} · {}\n{flatpak}\nБинарник: {executable}\nGTK {}.{}.{} · {gdk}\nМасштаб GTK: {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        gtk::major_version(),
+        gtk::minor_version(),
+        gtk::micro_version(),
+        window.scale_factor()
+    );
+    let label = gtk::Label::builder()
+        .label(&text)
+        .xalign(0.0)
+        .wrap(true)
+        .selectable(true)
+        .margin_top(16)
+        .margin_bottom(16)
+        .margin_start(16)
+        .margin_end(16)
+        .build();
+    dialog.content_area().append(&label);
+    dialog.connect_response(move |dialog, response| {
+        if response == gtk::ResponseType::Apply {
+            dialog.clipboard().set_text(&text);
+        } else {
+            dialog.close();
+        }
+    });
+    dialog.present();
+}

@@ -1,6 +1,13 @@
 use std::{fs, io, path::PathBuf};
 
+use crate::locations::{Location, RemoteUri};
 use gtk::{gio, glib};
+
+pub struct NetworkFavorite {
+    pub name: String,
+    pub root: RemoteUri,
+    pub last: RemoteUri,
+}
 
 pub const VIEW: &str = "Вид окна";
 pub const BEHAVIOR: &str = "Основные функции";
@@ -393,6 +400,55 @@ impl Settings {
 
     pub fn favorites(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.path_list("Favorites", 40)
+    }
+
+    pub fn network_favorites(&self) -> Vec<NetworkFavorite> {
+        (0..40)
+            .filter_map(|index| {
+                let group = format!("Network favorite {index}");
+                let name = self.data.string(&group, "name").ok()?.to_string();
+                let root = RemoteUri::parse(&self.data.string(&group, "root").ok()?)?;
+                if name.trim().is_empty() || !Location::Remote(root.clone()).is_transfer_remote() {
+                    return None;
+                }
+                use gio::prelude::FileExt;
+                let last = self
+                    .data
+                    .string(&group, "last")
+                    .ok()
+                    .and_then(|value| RemoteUri::parse(&value))
+                    .filter(|uri| uri == &root || uri.file().has_prefix(&root.file()))
+                    .unwrap_or_else(|| root.clone());
+                Some(NetworkFavorite { name, root, last })
+            })
+            .collect()
+    }
+
+    pub fn set_network_favorites(&self, favorites: &[NetworkFavorite]) {
+        for index in 0..40 {
+            let group = format!("Network favorite {index}");
+            if let Some(item) = favorites.get(index) {
+                self.data.set_string(&group, "name", &item.name);
+                self.data.set_string(&group, "root", item.root.as_str());
+                self.data.set_string(&group, "last", item.last.as_str());
+            } else {
+                let _ = self.data.remove_group(&group);
+            }
+        }
+    }
+
+    pub fn wdx_plugins(&self) -> Vec<String> {
+        (0..32)
+            .filter_map(|index| self.data.string("WDX", &index.to_string()).ok())
+            .map(|value| value.to_string())
+            .collect()
+    }
+
+    pub fn set_wdx_plugins(&self, paths: &[String]) {
+        let _ = self.data.remove_group("WDX");
+        for (index, path) in paths.iter().take(32).enumerate() {
+            self.data.set_string("WDX", &index.to_string(), path);
+        }
     }
 
     pub fn set_favorites<'a>(&self, paths: impl IntoIterator<Item = &'a std::path::Path>) {

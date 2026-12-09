@@ -13,6 +13,10 @@ use gtk::{gdk, gio, glib, prelude::*};
 const APP_ID: &str = "com.ar4y.Ar4yCommander";
 
 fn main() -> glib::ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("ar4yCommander {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
     if wdx::maybe_run_worker() {
         return glib::ExitCode::SUCCESS;
     }

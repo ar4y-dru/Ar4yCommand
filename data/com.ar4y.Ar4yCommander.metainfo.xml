@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.8" date="2026-12-09">
+      <description>
+        <p>Compare local folders by date and size or by SHA-256, bookmark SMB and SFTP locations, select WDX search fields, and copy version and display details from the About dialog.</p>
+        <p xml:lang="ru">Сравнивайте локальные папки по дате и размеру или SHA-256, сохраняйте адреса SMB и SFTP, выбирайте поля поиска WDX и копируйте сведения о программе.</p>
+      </description>
+    </release>
     <release version="0.2.7" date="2026-12-08">
       <description>
         <p>Copy files and folders over SMB and SFTP, retry failed items, configure keyboard shortcuts, and filter search results using Linux WDX plugins.</p>

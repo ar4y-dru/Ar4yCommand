@@ -276,6 +276,24 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
         }
     });
     window.add_action(&action);
+    for (id, label, open) in [
+        (
+            "network-favorites",
+            "Избранные подключения…",
+            super::network_favorites::open as fn(&Rc<Commander>),
+        ),
+        ("about", "О программе…", super::diagnostics::open),
+    ] {
+        let action = gio::SimpleAction::new(id, None);
+        let weak = Rc::downgrade(state);
+        action.connect_activate(move |_, _| {
+            if let Some(state) = weak.upgrade() {
+                open(&state);
+            }
+        });
+        window.add_action(&action);
+        menu.append(Some(label), Some(&format!("win.{id}")));
+    }
     update.append(
         Some("Загрузить и применить обновление…"),
         Some("win.install-update"),
@@ -787,6 +805,10 @@ pub(super) fn location_changed(state: &Rc<Commander>, i: usize) {
         return;
     };
     let p = &state.preferences;
+    let updated_favorites = match &location {
+        Location::Remote(uri) => super::network_favorites::remember(&p.settings, uri),
+        Location::Local(_) => false,
+    };
     let nav = &p.pane[i];
     let mut history = nav.history.borrow_mut();
     history.retain(|entry| *entry != location);
@@ -804,6 +826,15 @@ pub(super) fn location_changed(state: &Rc<Commander>, i: usize) {
         pane.complete_address(p.settings.get(CompleteNames));
     }
     sync_navigation(state, i);
+    if updated_favorites {
+        sync_navigation(state, 1 - i);
+    }
+}
+
+pub(super) fn refresh_navigation(state: &Rc<Commander>) {
+    for i in 0..2 {
+        sync_navigation(state, i);
+    }
 }
 
 fn sync_navigation(state: &Rc<Commander>, i: usize) {
@@ -828,6 +859,12 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
                     let location = Location::Local(path);
                     (format!("★ {}", location.label()), location)
                 }))
+                .chain(
+                    p.settings
+                        .network_favorites()
+                        .into_iter()
+                        .map(|item| (format!("★ {}", item.name), Location::Remote(item.last))),
+                )
                 .chain(
                     history
                         .iter()

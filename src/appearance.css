@@ -40,14 +40,17 @@ window entry selection, window textview text selection {
 .file-list row:focus-visible { outline-color: @ac_accent; }
 .places-rail button.current-place { background: @ac_selection; }
 .file-list .file-name-cell.right-selection { box-shadow: inset 2px 0 @ac_accent; }
-window button, window spinbutton > button, window notebook > header,
+window button:not(.minimize):not(.maximize):not(.close),
+window spinbutton > button, window notebook > header,
 popover button {
   color: @ac_text;
   background: @ac_chrome;
   border-color: @ac_border;
   box-shadow: none;
 }
-window button:hover, popover button:hover { background: @ac_selection; }
+window button:not(.minimize):not(.maximize):not(.close):hover,
+popover button:hover { background: @ac_selection; }
+headerbar windowcontrols button { color: @ac_text; }
 window button:disabled { opacity: 0.55; }
 window button.suggested-action { background: @ac_selection; border-color: @ac_accent; }
 window check, window radio, window entry, window spinbutton { border-color: @ac_border; }

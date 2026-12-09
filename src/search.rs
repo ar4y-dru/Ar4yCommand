@@ -311,7 +311,7 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
                 continue;
             }
             match plugin.read(Some(&path), cancel) {
-                Ok(value) if value.to_lowercase().contains(&plugin.value) => {}
+                Ok(value) if plugin.matches(&value) => {}
                 Ok(_) => continue,
                 Err(_) if cancel.load(Ordering::Relaxed) => {
                     report.cancelled = true;
@@ -361,7 +361,7 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
     Ok(report)
 }
 
-fn hash(path: &std::path::Path, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
+pub(crate) fn hash(path: &std::path::Path, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
     let mut file = crate::file_commands::regular(path)?;
     let mut checksum = glib::Checksum::new(glib::ChecksumType::Sha256).expect("SHA256");
     let mut buffer = [0; 65536];

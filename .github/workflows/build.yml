@@ -26,9 +26,13 @@ jobs:
           desktop-file-validate data/com.ar4y.Ar4yCommander.desktop
       - run: |
           sh packaging/build-deb.sh
+          version=$(cargo pkgid --locked)
+          version=${version##*#}
+          version=${version##*@}
           install -m755 target/release/ar4ycommander dist/ar4ycommander-linux-x86_64
           tar -czf dist/ar4ycommander-linux-x86_64.tar.gz -C dist ar4ycommander-linux-x86_64 -C .. LICENSE
           sudo apt-get install -y ./dist/*.deb
+          test "$(/usr/bin/ar4ycommander --version)" = "ar4yCommander $version"
           sh packaging/verify-launcher.sh /usr/share/applications/com.ar4y.Ar4yCommander.desktop
           xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
           dbus-run-session sh packaging/verify-wayland.sh /usr/bin/ar4ycommander
@@ -66,6 +70,7 @@ jobs:
             ldd -r target/release/ar4ycommander > /tmp/ar4y-link-check
             if grep -E "not found|undefined symbol" /tmp/ar4y-link-check; then exit 1; fi
             apt-get install -y --no-install-recommends xvfb xauth xdotool dbus-daemon fonts-dejavu-core desktop-file-utils "./$DIST_DIR/ar4ycommander_${version}_debian12_amd64.deb"
+            test "$(/usr/bin/ar4ycommander --version)" = "ar4yCommander $version"
             sh packaging/verify-launcher.sh /usr/share/applications/com.ar4y.Ar4yCommander.desktop
             xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
             sh install.sh --version v0.2.3 --print-plan | grep -Fx "deb ar4ycommander_0.2.3_debian12_amd64.deb"

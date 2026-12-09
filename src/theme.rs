@@ -25,7 +25,7 @@ pub fn appearance_css(appearance: u32) -> String {
             [
                 "#f3f0ed", "#fdfcfb", "#eae6e1", "#22262e", "#cfc8c1", "#225fae", "#e0eafa",
             ],
-            "headerbar button, .action-strip button, entry { border-radius: 10px; }
+            "headerbar button:not(.minimize):not(.maximize):not(.close), .action-strip button, entry { border-radius: 10px; }
              headerbar { padding: 5px 8px; }
              .file-list:not(.compact-list) row { min-height: 28px; }",
         ),
@@ -33,7 +33,7 @@ pub fn appearance_css(appearance: u32) -> String {
             [
                 "#eef2f8", "#ffffff", "#e7edf7", "#202a38", "#bfcbe0", "#245a9c", "#e2edfa",
             ],
-            "headerbar button, .action-strip button, entry { border-radius: 5px; }
+            "headerbar button:not(.minimize):not(.maximize):not(.close), .action-strip button, entry { border-radius: 5px; }
              .action-key { background-color: #e3ebf7; border-color: #b7c8df; }
              .file-list header button { font-weight: 600; }",
         ),
@@ -41,7 +41,7 @@ pub fn appearance_css(appearance: u32) -> String {
             [
                 "#181a21", "#20232d", "#252936", "#e5e8f0", "#424b5c", "#69d8d0", "#294447",
             ],
-            "headerbar button, .action-strip button, entry { border-radius: 3px; }
+            "headerbar button:not(.minimize):not(.maximize):not(.close), .action-strip button, entry { border-radius: 3px; }
              .action-key { color: @ac_accent; border-color: #426d70; }
              .pane-indicator { color: @ac_accent; opacity: 1; }
              progressbar progress { background-color: @ac_accent; border-color: #4aaba4; }

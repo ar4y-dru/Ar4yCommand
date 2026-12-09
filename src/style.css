@@ -32,6 +32,11 @@ popover.window-menu > contents,
   font-weight: 700;
 }
 .app-status { padding: 4px 10px 7px; }
+.diff-label { border-radius: 4px; padding: 4px 8px; }
+.diff-left { background-color: alpha(@theme_selected_bg_color, 0.20); }
+.diff-right { background-color: alpha(@success_color, 0.18); }
+.diff-changed { background-color: alpha(@warning_color, 0.20); }
+.diff-unreadable { background-color: alpha(@error_color, 0.18); }
 
 .places-rail {
   padding: 8px 3px;
@@ -52,8 +57,22 @@ popover.window-menu > contents,
 .file-list .file-name-cell.right-selection {
   box-shadow: inset 2px 0 alpha(@theme_selected_fg_color, 0.85);
 }
-headerbar windowcontrols button.close,
-headerbar windowcontrols button.close > image {
+headerbar windowcontrols button,
+headerbar windowcontrols button > image {
   border-radius: 999px;
+  background-image: none;
+  background-color: transparent;
+  border-color: transparent;
   box-shadow: none;
+  outline-style: none;
+}
+headerbar windowcontrols button:hover {
+  background-color: alpha(currentColor, 0.12);
+}
+headerbar windowcontrols button:active {
+  background-color: alpha(currentColor, 0.22);
+}
+headerbar windowcontrols button:focus-visible {
+  outline: 1px solid alpha(currentColor, 0.72);
+  outline-offset: -2px;
 }

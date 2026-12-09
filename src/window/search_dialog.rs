@@ -47,7 +47,14 @@ struct Form {
     encoding: gtk::DropDown,
     kind: gtk::DropDown,
     duplicates: gtk::DropDown,
-    plugin: [gtk::Entry; 3],
+    plugin_path: gtk::Entry,
+    plugin_field: gtk::ComboBoxText,
+    plugin_operator: gtk::DropDown,
+    plugin_value: gtk::Entry,
+}
+
+fn selected_wdx_kind(fields: &gtk::ComboBoxText) -> Option<u8> {
+    fields.active_id()?.split_once('-')?.0.parse().ok()
 }
 
 fn row(label: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
@@ -87,7 +94,15 @@ impl Form {
         Self {
             fields,
             flags,
-            plugin: std::array::from_fn(|_| gtk::Entry::new()),
+            plugin_path: gtk::Entry::new(),
+            plugin_field: gtk::ComboBoxText::new(),
+            plugin_operator: gtk::DropDown::from_strings(&[
+                "Содержит",
+                "= (число)",
+                "≥ (число)",
+                "≤ (число)",
+            ]),
+            plugin_value: gtk::Entry::new(),
             encoding: gtk::DropDown::from_strings(&[
                 "UTF-8",
                 "UTF-16",
@@ -189,9 +204,13 @@ impl Form {
                 0
             },
             plugin: crate::wdx::Filter::new(
-                &self.plugin[0].text(),
-                &self.plugin[1].text(),
-                &self.plugin[2].text(),
+                &self.plugin_path.text(),
+                self.plugin_field
+                    .active_text()
+                    .as_deref()
+                    .zip(selected_wdx_kind(&self.plugin_field)),
+                &self.plugin_value.text(),
+                self.plugin_operator.selected(),
             )?,
         })
     }
@@ -217,9 +236,8 @@ impl Form {
     }
 
     fn set_values(&self, values: &[String]) {
-        for field in &self.plugin {
-            field.set_text("");
-        }
+        self.plugin_path.set_text("");
+        self.plugin_value.set_text("");
         let mut values = values.iter();
         for field in &self.fields {
             if let Some(value) = values.next() {
@@ -295,20 +313,10 @@ pub(super) fn open(state: &Rc<Commander>) {
         &page(&advanced),
         Some(&gtk::Label::new(Some("Дополнительно"))),
     );
-    let plugins = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    for (label, entry) in ["Путь к модулю WDX", "Имя поля", "Поле содержит"]
-        .into_iter()
-        .zip(&form.plugin)
-    {
-        plugins.append(&row(label, entry));
-    }
-    form.plugin[0].set_placeholder_text(Some("/home/user/plugins/exif.wdx"));
-    form.plugin[1].set_placeholder_text(Some("Model"));
-    let hint = gtk::Label::builder().xalign(0.0).wrap(true)
-        .label("Выбирайте плагины из доверенных источников. Плагин выполняется с правами текущего пользователя.")
-        .build();
-    plugins.append(&hint);
-    notebook.append_page(&page(&plugins), Some(&gtk::Label::new(Some("Плагины"))));
+    notebook.append_page(
+        &page(&plugins(state, &form)),
+        Some(&gtk::Label::new(Some("Плагины"))),
+    );
     let status = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
@@ -516,6 +524,140 @@ pub(super) fn open(state: &Rc<Commander>) {
         });
     });
     dialog.present();
+}
+
+fn plugins(state: &Rc<Commander>, form: &Rc<Form>) -> gtk::Box {
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let saved = gtk::ComboBoxText::new();
+    let path = form.plugin_path.clone();
+    let fields = form.plugin_field.clone();
+    let operator = form.plugin_operator.clone();
+    let status = gtk::Label::builder().xalign(0.0).wrap(true).build();
+    for plugin in state.preferences.settings.wdx_plugins() {
+        saved.append(Some(&plugin), &plugin);
+    }
+    let selected_path = path.clone();
+    saved.connect_changed(move |saved| {
+        if let Some(plugin) = saved.active_id() {
+            selected_path.set_text(&plugin);
+        }
+    });
+    path.set_placeholder_text(Some("/home/user/plugins/exif.wdx"));
+    let list = fields.clone();
+    path.connect_changed(move |_| list.remove_all());
+    operator.set_sensitive(false);
+    let comparison = operator.clone();
+    fields.connect_changed(move |fields| {
+        let numeric = selected_wdx_kind(fields).is_some_and(crate::wdx::is_numeric);
+        comparison.set_sensitive(numeric);
+        if !numeric {
+            comparison.set_selected(0);
+        }
+    });
+    let load = gtk::Button::with_label("Загрузить поля");
+    let remove = gtk::Button::with_label("Забыть плагин");
+    let saved_plugins = saved.clone();
+    let feedback = status.clone();
+    let weak = Rc::downgrade(state);
+    remove.connect_clicked(move |_| {
+        let (Some(state), Some(plugin)) = (weak.upgrade(), saved_plugins.active_id()) else {
+            return;
+        };
+        let settings = &state.preferences.settings;
+        let mut plugins = settings.wdx_plugins();
+        plugins.retain(|path| path != plugin.as_str());
+        settings.set_wdx_plugins(&plugins);
+        if let Err(error) = settings.save() {
+            feedback.set_text(&error.to_string());
+        }
+        saved_plugins.remove_all();
+        for plugin in plugins {
+            saved_plugins.append(Some(&plugin), &plugin);
+        }
+    });
+    let feedback = status.clone();
+    let combo = saved.clone();
+    let path_for_read = path.clone();
+    let list = fields.clone();
+    let weak = Rc::downgrade(state);
+    load.connect_clicked(move |button| {
+        let plugin = path_for_read.text().trim().to_owned();
+        feedback.set_text("Читаю поля…");
+        button.set_sensitive(false);
+        let (button, list, path, status, saved, state) = (
+            button.downgrade(),
+            list.downgrade(),
+            path_for_read.downgrade(),
+            feedback.downgrade(),
+            combo.downgrade(),
+            weak.clone(),
+        );
+        glib::spawn_future_local(async move {
+            let source = plugin.clone();
+            let result =
+                gio::spawn_blocking(move || crate::wdx::fields(&source, &AtomicBool::new(false)))
+                    .await;
+            let (Some(button), Some(list), Some(path), Some(status), Some(saved), Some(state)) = (
+                button.upgrade(),
+                list.upgrade(),
+                path.upgrade(),
+                status.upgrade(),
+                saved.upgrade(),
+                state.upgrade(),
+            ) else {
+                return;
+            };
+            button.set_sensitive(true);
+            if path.text().trim() != plugin {
+                status.set_text("");
+                return;
+            }
+            let fields = match result {
+                Ok(Ok(fields)) => fields,
+                Ok(Err(error)) => {
+                    status.set_text(&error);
+                    return;
+                }
+                Err(_) => {
+                    status.set_text("Не удалось прочитать список полей.");
+                    return;
+                }
+            };
+            list.remove_all();
+            for (index, field) in fields.iter().enumerate() {
+                list.append(Some(&format!("{}-{index}", field.kind)), &field.name);
+            }
+            list.set_active(Some(0));
+            let settings = &state.preferences.settings;
+            let mut plugins = settings.wdx_plugins();
+            status.set_text("");
+            if !plugins.contains(&plugin) && plugins.len() < 32 {
+                plugins.push(plugin.clone());
+                settings.set_wdx_plugins(&plugins);
+                saved.append(Some(&plugin), &plugin);
+                if let Err(error) = settings.save() {
+                    status.set_text(&error.to_string());
+                }
+            }
+        });
+    });
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    buttons.append(&load);
+    buttons.append(&remove);
+    panel.append(&row("Сохранённые плагины", &saved));
+    panel.append(&row("Путь к модулю WDX", &path));
+    panel.append(&buttons);
+    panel.append(&row("Поле", &fields));
+    panel.append(&row("Сравнение", &operator));
+    panel.append(&row("Значение", &form.plugin_value));
+    panel.append(&status);
+    let hint = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .label("Загружайте только доверенные плагины. Они выполняются с вашими правами.")
+        .build();
+    panel.append(&hint);
+    panel
 }
 
 fn templates(state: &Rc<Commander>, form: &Rc<Form>, status: &gtk::Label) -> gtk::Box {

@@ -19,9 +19,12 @@ use crate::{
     panel::Panel,
 };
 
+mod compare_dirs;
 mod context_menu;
+mod diagnostics;
 mod file_menu;
 mod network_copy;
+mod network_favorites;
 mod preferences;
 mod search_dialog;
 mod shortcuts;
