@@ -265,6 +265,8 @@ pub struct Settings {
     data: glib::KeyFile,
 }
 
+const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
+
 impl Settings {
     fn path() -> PathBuf {
         glib::user_config_dir().join("ar4yCommander/settings.ini")
@@ -274,7 +276,7 @@ impl Settings {
         let data = glib::KeyFile::new();
         let path = Self::path();
         if std::fs::metadata(&path)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() < 1024 * 1024)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() < MAX_SETTINGS_BYTES as u64)
         {
             let _ = data.load_from_file(path, glib::KeyFileFlags::NONE);
         }
@@ -303,6 +305,42 @@ impl Settings {
 
     pub fn set_shortcut(&self, id: &str, value: &str) {
         self.data.set_string("Shortcuts", id, value);
+    }
+
+    pub fn pinned_commands(&self) -> Option<glib::GString> {
+        self.data.string("Command palette", "pinned").ok()
+    }
+
+    pub fn set_pinned_commands(&self, value: Option<&str>) {
+        if let Some(value) = value {
+            self.data.set_string("Command palette", "pinned", value);
+        } else {
+            let _ = self.data.remove_group("Command palette");
+        }
+    }
+
+    pub fn workspaces(&self) -> Vec<crate::workspace::Workspace> {
+        self.data
+            .string("Workspaces", "sets-v1")
+            .ok()
+            .map_or_else(Vec::new, |value| crate::workspace::decode(&value))
+    }
+
+    pub fn save_workspaces(&self, sets: &[crate::workspace::Workspace]) -> io::Result<()> {
+        let group = "Workspaces";
+        let key = "sets-v1";
+        let previous = self.data.string(group, key).ok();
+        self.data
+            .set_string(group, key, &crate::workspace::encode(sets));
+        if let Err(error) = self.save() {
+            if let Some(previous) = previous {
+                self.data.set_string(group, key, &previous);
+            } else {
+                let _ = self.data.remove_key(group, key);
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn directory(&self, side: usize) -> Option<PathBuf> {
@@ -456,13 +494,16 @@ impl Settings {
     }
 
     pub fn tabs(&self, side: usize) -> impl Iterator<Item = PathBuf> + '_ {
-        self.path_list(if side == 0 { "Left tabs" } else { "Right tabs" }, 32)
+        self.path_list(
+            if side == 0 { "Left tabs" } else { "Right tabs" },
+            crate::workspace::MAX_TABS,
+        )
     }
 
     pub fn set_tabs<'a>(&self, side: usize, paths: impl IntoIterator<Item = &'a std::path::Path>) {
         self.set_path_list(
             if side == 0 { "Left tabs" } else { "Right tabs" },
-            32,
+            crate::workspace::MAX_TABS,
             paths,
         );
     }
@@ -520,11 +561,15 @@ impl Settings {
 
     pub fn save(&self) -> io::Result<()> {
         use std::io::Write;
+        let data = self.data.to_data();
+        if data.len() >= MAX_SETTINGS_BYTES {
+            return Err(io::Error::other("Размер настроек превышает допустимый."));
+        }
         let path = Self::path();
         let parent = path.parent().expect("settings directory");
         fs::create_dir_all(parent)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        temp.write_all(self.data.to_data().as_bytes())?;
+        temp.write_all(data.as_bytes())?;
         temp.persist(path)?;
         Ok(())
     }

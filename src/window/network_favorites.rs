@@ -78,7 +78,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                 let Some(root) = RemoteUri::parse(address.text().trim())
                     .filter(|uri| Location::Remote(uri.clone()).is_transfer_remote())
                 else {
-                    feedback.set_text("Укажите адрес SMB или SFTP без логина и пароля.");
+                    feedback.set_text("Укажите адрес SMB или SFTP без пароля. Для SFTP можно указать имя пользователя.");
                     return;
                 };
                 if name.is_empty()
@@ -111,7 +111,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                     if !state.can_navigate() || state.panes[i].loading.get() {
                         return;
                     }
-                    state.load(i, Location::Remote(favorites[index].last.clone()));
+                    state.navigate(i, Location::Remote(favorites[index].last.clone()));
                     if let Some(dialog) = dialog.upgrade() {
                         dialog.close();
                     }

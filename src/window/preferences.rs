@@ -7,12 +7,13 @@ use std::{
     rc::Rc,
 };
 
-use super::Commander;
+use super::{Commander, LoadIntent, workspaces};
 use crate::{
     files,
     locations::{Location, Place},
     panel::Panel,
     settings::{self, OptionId::*, Settings},
+    workspace::{MAX_TABS, SavedPane},
 };
 use gtk::{gdk, gio, glib, pango, prelude::*};
 
@@ -333,7 +334,7 @@ fn confirm_reset(state: &Rc<Commander>) {
         .transient_for(&window)
         .modal(true)
         .text("Вернуть настройки по умолчанию?")
-        .secondary_text("Тема, шрифт, вид панелей, сочетания клавиш и параметры поведения будут сброшены. Избранное, сохранённая история и шаблоны поиска сохранятся.")
+        .secondary_text("Тема, шрифт, вид панелей, сочетания клавиш и параметры поведения будут сброшены. Избранное, закреплённые команды, сохранённая история и шаблоны поиска сохранятся.")
         .build();
     dialog.add_button("Отмена", gtk::ResponseType::Cancel);
     dialog
@@ -795,7 +796,7 @@ fn open_mount(state: &Rc<Commander>, i: usize, root: Location) {
                 .cloned()
         })
         .flatten();
-    state.load(i, remembered.unwrap_or(root));
+    state.navigate(i, remembered.unwrap_or(root));
     state.focus_pane(i);
 }
 
@@ -807,7 +808,7 @@ pub(super) fn location_changed(state: &Rc<Commander>, i: usize) {
     let p = &state.preferences;
     let updated_favorites = match &location {
         Location::Remote(uri) => super::network_favorites::remember(&p.settings, uri),
-        Location::Local(_) => false,
+        _ => false,
     };
     let nav = &p.pane[i];
     let mut history = nav.history.borrow_mut();
@@ -843,7 +844,7 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
     let weak = Rc::downgrade(state);
     let navigate = move |location| {
         if let Some(state) = weak.upgrade() {
-            state.load(i, location);
+            state.navigate(i, location);
             state.focus_pane(i);
         }
     };
@@ -908,7 +909,7 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
         let weak = Rc::downgrade(state);
         item.connect_clicked(move |_| {
             if let Some(state) = weak.upgrade() {
-                switch_tab(&state, i, index);
+                switch_tab(&state, i, index, false);
             }
         });
         tab_list.append(&item);
@@ -919,7 +920,7 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
     ] {
         let item = button(label, tip);
         item.set_sensitive(if add {
-            nav.paths.borrow().len() < 32
+            nav.paths.borrow().len() < MAX_TABS
         } else {
             nav.paths.borrow().len() > 1
         });
@@ -933,18 +934,55 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
     }
 }
 
-fn switch_tab(state: &Rc<Commander>, i: usize, tab: usize) {
+fn switch_tab(state: &Rc<Commander>, i: usize, tab: usize, close_previous: bool) {
     let nav = &state.preferences.pane[i];
     if !state.can_navigate() || state.panes[i].loading.get() {
         return;
     }
     let location = nav.paths.borrow().get(tab).cloned();
     if let Some(location) = location {
-        nav.tab.set(tab);
-        state.load(i, location);
+        if nav.tab.get() != tab {
+            workspaces::unlink_for_tab(state);
+        }
+        state.load_with(
+            i,
+            location,
+            LoadIntent::Tab {
+                select: tab,
+                close_previous,
+            },
+        );
         state.focus_pane(i);
-        sync_navigation(state, i);
     }
+}
+
+pub(super) fn select_loaded_tab(
+    state: &Rc<Commander>,
+    i: usize,
+    index: usize,
+    close_previous: bool,
+) {
+    let nav = &state.preferences.pane[i];
+    let index = if close_previous {
+        let old = nav.tab.get();
+        nav.paths.borrow_mut().remove(old);
+        index - usize::from(old < index)
+    } else {
+        index
+    };
+    nav.tab.set(index);
+}
+
+pub(super) fn capture_tabs(state: &Commander, i: usize) -> Option<SavedPane> {
+    let nav = &state.preferences.pane[i];
+    SavedPane::capture(&nav.paths.borrow(), nav.tab.get())
+}
+
+pub(super) fn restore_tabs(state: &Commander, i: usize, pane: SavedPane) {
+    let nav = &state.preferences.pane[i];
+    nav.paths
+        .replace(pane.tabs.iter().map(|folder| folder.location()).collect());
+    nav.tab.set(pane.selected);
 }
 
 pub(super) fn open_in_tab(state: &Rc<Commander>, i: usize, location: Location) -> bool {
@@ -953,8 +991,8 @@ pub(super) fn open_in_tab(state: &Rc<Commander>, i: usize, location: Location) -
         return false;
     }
     let mut tabs = p.pane[i].paths.borrow_mut();
-    if tabs.len() >= 32 {
-        state.set_status("Открыто 32 вкладки в этой панели.");
+    if tabs.len() >= MAX_TABS {
+        state.set_status(&format!("Открыто {MAX_TABS} вкладки в этой панели."));
         return false;
     }
     let tab = tabs.len();
@@ -962,7 +1000,7 @@ pub(super) fn open_in_tab(state: &Rc<Commander>, i: usize, location: Location) -
     drop(tabs);
     p.settings.set(Tabs, true);
     apply(state);
-    switch_tab(state, i, tab);
+    switch_tab(state, i, tab, false);
     true
 }
 
@@ -973,7 +1011,7 @@ fn change_tabs(state: &Rc<Commander>, i: usize, add: bool) {
     }
     let mut tabs = nav.paths.borrow_mut();
     let index = if add {
-        if tabs.len() >= 32 {
+        if tabs.len() >= MAX_TABS {
             return;
         }
         let Some(location) = state.panes[i].location.borrow().clone() else {
@@ -987,11 +1025,14 @@ fn change_tabs(state: &Rc<Commander>, i: usize, add: bool) {
             return;
         }
         let index = nav.tab.get();
-        tabs.remove(index);
-        index.min(tabs.len() - 1)
+        if index + 1 < tabs.len() {
+            index + 1
+        } else {
+            index - 1
+        }
     };
     drop(tabs);
-    switch_tab(state, i, index);
+    switch_tab(state, i, index, !add);
 }
 
 pub(super) fn key(state: &Rc<Commander>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {

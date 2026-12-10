@@ -10,6 +10,7 @@ BuildRequires:  gcc
 BuildRequires:  gtk4-devel
 BuildRequires:  make
 BuildRequires:  pkgconf-pkg-config
+Requires:       libarchive
 Recommends:     gvfs
 Recommends:     curl
 Recommends:     bsdtar

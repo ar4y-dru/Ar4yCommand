@@ -11,14 +11,20 @@ permissions:
 
 jobs:
   deb:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libx11-dev dpkg-dev xvfb xauth xdotool desktop-file-utils python3-gi weston
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libx11-dev libarchive13t64 dpkg-dev xvfb xauth xdotool desktop-file-utils python3-gi weston at-spi2-core gir1.2-atspi-2.0 libxtst6
           rustup update stable
           cargo fmt --check
           cargo test --locked
@@ -29,8 +35,9 @@ jobs:
           version=$(cargo pkgid --locked)
           version=${version##*#}
           version=${version##*@}
-          install -m755 target/release/ar4ycommander dist/ar4ycommander-linux-x86_64
-          tar -czf dist/ar4ycommander-linux-x86_64.tar.gz -C dist ar4ycommander-linux-x86_64 -C .. LICENSE
+          binary="ar4ycommander-linux-$(uname -m)"
+          install -m755 target/release/ar4ycommander "dist/$binary"
+          tar -czf "dist/$binary.tar.gz" -C dist "$binary" -C .. LICENSE
           sudo apt-get install -y ./dist/*.deb
           test "$(/usr/bin/ar4ycommander --version)" = "ar4yCommander $version"
           sh packaging/verify-launcher.sh /usr/share/applications/com.ar4y.Ar4yCommander.desktop
@@ -38,18 +45,37 @@ jobs:
           dbus-run-session sh packaging/verify-wayland.sh /usr/bin/ar4ycommander
           xvfb-run -a dbus-run-session /usr/bin/python3 packaging/verify-network-ui.py /usr/bin/ar4ycommander
 
+      - name: Verify GTK file flows
+        run: |
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export XDG_RUNTIME_DIR
+          trap 'rmdir -- "$XDG_RUNTIME_DIR" 2>/dev/null || true' EXIT
+          # Keep the X server available between application restarts in the tests.
+          xvfb-run -a -s '-screen 0 1280x900x24 -noreset' dbus-run-session -- \
+            /usr/bin/python3 packaging/verify-file-flows.py /usr/bin/ar4ycommander
+
       - run: |
-          sh -n install.sh
-          sh install.sh --version v0.2.3 --print-plan | grep -Fx 'deb ar4ycommander_0.2.3_amd64.deb'
+          sh packaging/verify-install-plan.sh
+          version=$(cargo pkgid --locked)
+          version=${version##*#}
+          version=${version##*@}
+          arch=$(dpkg --print-architecture)
+          sh install.sh --version "v$version" --print-plan | grep -Fx "deb ar4ycommander_${version}_${arch}.deb"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: deb-and-linux-binary
+          name: deb-and-linux-binary-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
 
   debian12:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -64,26 +90,34 @@ jobs:
             version=$(cargo pkgid --locked)
             version=${version##*#}
             version=${version##*@}
-            mv "$DIST_DIR/ar4ycommander_${version}_amd64.deb" "$DIST_DIR/ar4ycommander_${version}_debian12_amd64.deb"
-            tar -czf "$DIST_DIR/ar4ycommander-debian12-x86_64.tar.gz" -C target/release ar4ycommander -C ../.. LICENSE
-            dpkg-deb --info "$DIST_DIR/ar4ycommander_${version}_debian12_amd64.deb"
+            arch=$(dpkg --print-architecture)
+            package="ar4ycommander_${version}_debian12_${arch}.deb"
+            mv "$DIST_DIR/ar4ycommander_${version}_${arch}.deb" "$DIST_DIR/$package"
+            tar -czf "$DIST_DIR/ar4ycommander-debian12-$(uname -m).tar.gz" -C target/release ar4ycommander -C ../.. LICENSE
+            dpkg-deb --info "$DIST_DIR/$package"
             ldd -r target/release/ar4ycommander > /tmp/ar4y-link-check
             if grep -E "not found|undefined symbol" /tmp/ar4y-link-check; then exit 1; fi
-            apt-get install -y --no-install-recommends xvfb xauth xdotool dbus-daemon fonts-dejavu-core desktop-file-utils "./$DIST_DIR/ar4ycommander_${version}_debian12_amd64.deb"
+            apt-get install -y --no-install-recommends xvfb xauth xdotool dbus-daemon fonts-dejavu-core desktop-file-utils "./$DIST_DIR/$package"
             test "$(/usr/bin/ar4ycommander --version)" = "ar4yCommander $version"
             sh packaging/verify-launcher.sh /usr/share/applications/com.ar4y.Ar4yCommander.desktop
             xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
-            sh install.sh --version v0.2.3 --print-plan | grep -Fx "deb ar4ycommander_0.2.3_debian12_amd64.deb"
+            sh install.sh --version "v$version" --print-plan | grep -Fx "deb $package"
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: debian12
+          name: debian12-${{ matrix.arch }}
           path: dist-bookworm/
           if-no-files-found: error
 
   rpm:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -102,17 +136,23 @@ jobs:
             sh packaging/verify-launcher.sh /usr/share/applications/com.ar4y.Ar4yCommander.desktop
             xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander
             dbus-run-session sh packaging/verify-wayland.sh /usr/bin/ar4ycommander
-            sh install.sh --version v0.2.3 --print-plan | grep -Fx "rpm ar4ycommander-0.2.3-1.fc44.x86_64.rpm"
+            sh install.sh --version "v$RELEASE_VERSION" --print-plan | grep -Fx "rpm ar4ycommander-$RELEASE_VERSION-1.fc44.$(uname -m).rpm"
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: rpm
+          name: rpm-${{ matrix.arch }}
           path: rpm/output/*.rpm
           if-no-files-found: error
 
   flatpak:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -125,12 +165,13 @@ jobs:
           sh packaging/build-flatpak.sh
           flatpak install --user -y --bundle dist/*.flatpak
           flatpak run --user --command=luajit com.ar4y.Ar4yCommander -e "assert(require('ffi').load('libmediainfo.so.0'))"
+          flatpak run --user --command=luajit com.ar4y.Ar4yCommander -e "assert(require('ffi').load('libarchive.so.13'))"
           sh packaging/verify-launcher.sh "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share/applications/com.ar4y.Ar4yCommander.desktop" flatpak
           AR4Y_SMOKE_SEARCH_ONLY=1 xvfb-run -a dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/flatpak run --nosocket=wayland --socket=x11 --env=GDK_BACKEND=x11 --env=GTK_A11Y=none --env=XDG_CONFIG_HOME=/tmp/ar4y-smoke-config com.ar4y.Ar4yCommander
           dbus-run-session sh packaging/verify-wayland.sh /usr/bin/flatpak run --nosocket=x11 --socket=wayland --env=GDK_BACKEND=wayland --env=GTK_A11Y=none --env=GSK_RENDERER=cairo --env=WAYLAND_DEBUG=client --env=XDG_CONFIG_HOME=/tmp/ar4y-smoke-config com.ar4y.Ar4yCommander
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: flatpak
+          name: flatpak-${{ matrix.arch }}
           path: dist/*.flatpak
           if-no-files-found: error
 

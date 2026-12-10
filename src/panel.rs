@@ -19,7 +19,7 @@ pub struct Panel {
     pub view: gtk::ColumnView,
     detail_columns: [gtk::ColumnViewColumn; 2],
     pub selection: gtk::MultiSelection,
-    cursor: Rc<Cell<Option<u32>>>,
+    cursor: Rc<RowCursor>,
     mouse: Rc<MouseSelection>,
     pub location: RefCell<Option<Location>>,
     pub pending: RefCell<Option<glib::JoinHandle<()>>>,
@@ -33,6 +33,26 @@ pub struct Panel {
     filter_query: Rc<RefCell<String>>,
     info: gtk::Label,
     indicator: gtk::Label,
+}
+
+#[derive(Default)]
+struct RowCursor {
+    position: Cell<Option<u32>>,
+    changed: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+impl RowCursor {
+    fn get(&self) -> Option<u32> {
+        self.position.get()
+    }
+
+    fn set(&self, position: Option<u32>) {
+        if self.position.replace(position) != position {
+            if let Some(changed) = self.changed.borrow().as_ref() {
+                changed();
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -96,7 +116,7 @@ impl Panel {
         });
         let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
         let selection = gtk::MultiSelection::new(Some(filtered.clone()));
-        let cursor = Rc::new(Cell::new(None));
+        let cursor = Rc::new(RowCursor::default());
         let cursor_on_selection = cursor.clone();
         selection.connect_selection_changed(move |selection, first, count| {
             if let Some(position) = (first..first.saturating_add(count))
@@ -243,8 +263,22 @@ impl Panel {
     }
 
     pub fn set_listing(&self, listing: Listing) {
-        self.mouse.insert_mode.set(false);
         let same = self.location.borrow().as_ref() == Some(&listing.location);
+        // An explicit refresh and a monitor event may read the same directory.
+        // Avoid discarding the focused row if neither its path nor metadata changed.
+        if same
+            && matches!(listing.location, Location::Local(_))
+            && self.store.n_items() as usize == listing.entries.len()
+            && listing.entries.iter().enumerate().all(|(row, entry)| {
+                self.store
+                    .item(row as u32)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|current| *current.borrow::<Entry>() == *entry)
+            })
+        {
+            return;
+        }
+        self.mouse.insert_mode.set(false);
         let adjustment = self.scroller.vadjustment();
         let scroll = if same { adjustment.value() } else { 0.0 };
         if !same {
@@ -300,7 +334,9 @@ impl Panel {
                 }
             }
         }
-        self.address.set_text(&listing.location.label());
+        if !same {
+            self.address.set_text(&listing.location.label());
+        }
         *self.location.borrow_mut() = Some(listing.location);
         let rows: Vec<_> = listing
             .entries
@@ -418,6 +454,10 @@ impl Panel {
         self.cursor.get()
     }
 
+    pub fn connect_cursor_changed(&self, changed: impl Fn() + 'static) {
+        self.cursor.changed.replace(Some(Box::new(changed)));
+    }
+
     pub fn file_list_has_focus(&self) -> bool {
         self.view
             .root()
@@ -527,14 +567,16 @@ impl Panel {
     }
 
     pub fn document_target(&self) -> Option<(PathBuf, crate::files::FileIdentity)> {
+        let entry = self.document_entry()?;
+        Some((entry.location.local_path()?.to_path_buf(), entry.identity?))
+    }
+
+    pub fn document_entry(&self) -> Option<Entry> {
         let index = self.cursor_index().or_else(|| {
             gtk::BitsetIter::init_first(&self.selection.selection()).map(|(_, first)| first)
         })?;
         let entry = self.item(index)?;
-        if entry.kind != Kind::File {
-            return None;
-        }
-        Some((entry.location.local_path()?.to_path_buf(), entry.identity?))
+        (entry.kind == Kind::File).then_some(entry)
     }
 
     pub fn file_at_cursor(&self) -> Option<(PathBuf, crate::files::FileIdentity)> {
@@ -595,7 +637,7 @@ fn row_context(
     item: &gtk::ListItem,
     cell: &impl IsA<gtk::Widget>,
     selection: &glib::WeakRef<gtk::MultiSelection>,
-    cursor: &Rc<Cell<Option<u32>>>,
+    cursor: &Rc<RowCursor>,
     mouse: &Rc<MouseSelection>,
 ) {
     let paint = paint_row;
@@ -691,7 +733,7 @@ fn row_context(
 
 fn name_factory(
     selection: &gtk::MultiSelection,
-    cursor: &Rc<Cell<Option<u32>>>,
+    cursor: &Rc<RowCursor>,
     mouse: &Rc<MouseSelection>,
 ) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
@@ -714,6 +756,41 @@ fn name_factory(
         item.set_child(Some(&cell));
 
         row_context(item, &cell, &selection, &cursor, &setup_mouse);
+        let drag = gtk::DragSource::builder()
+            .actions(gdk::DragAction::COPY)
+            .build();
+        let source = selection.clone();
+        let row = item.downgrade();
+        drag.connect_prepare(move |_, _, _| {
+            let selection = source.upgrade()?;
+            let position = row.upgrade()?.position();
+            if position == gtk::INVALID_LIST_POSITION {
+                return None;
+            }
+            let selected = if selection.is_selected(position) {
+                selection.selection()
+            } else {
+                gtk::Bitset::new_range(position, 1)
+            };
+            if selected.size() > 1024 {
+                return None;
+            }
+            let (rest, first) = gtk::BitsetIter::init_first(&selected)?;
+            let uris: Option<Vec<_>> = std::iter::once(first)
+                .chain(rest)
+                .map(|row| {
+                    let object = selection.item(row).and_downcast::<glib::BoxedAnyObject>()?;
+                    let entry = object.borrow::<Entry>();
+                    Some(gio::File::for_path(entry.location.local_path()?).uri())
+                })
+                .collect();
+            let list = uris?.join("\r\n") + "\r\n";
+            Some(gdk::ContentProvider::for_bytes(
+                "text/uri-list",
+                &glib::Bytes::from_owned(list),
+            ))
+        });
+        cell.add_controller(drag);
         let icon = gtk::GestureClick::builder()
             .button(1)
             .propagation_phase(gtk::PropagationPhase::Capture)
@@ -770,7 +847,7 @@ fn name_factory(
 fn text_factory(
     align: f32,
     selection: &gtk::MultiSelection,
-    cursor: &Rc<Cell<Option<u32>>>,
+    cursor: &Rc<RowCursor>,
     mouse: &Rc<MouseSelection>,
     format: impl Fn(&Entry) -> String + 'static,
 ) -> gtk::SignalListItemFactory {

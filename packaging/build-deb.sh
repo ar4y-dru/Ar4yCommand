@@ -49,7 +49,7 @@ Section: utils
 Priority: optional
 Installed-Size: $installed_size
 Maintainer: $maintainer
-Depends: $depends
+Depends: $depends, libarchive13t64 | libarchive13
 Recommends: curl, gvfs-backends, libarchive-tools, uudeview, cups-client
 Description: Two-panel file manager for Linux
  Native GTK file manager with quick access to common folders and a view

@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.9" date="2026-12-10">
+      <description>
+        <p>Save named workspaces, link panel navigation, preview files, pin commands, and browse archives in a panel. Local copy jobs can be recovered after a restart. ARM64 packages are available for Ubuntu, Debian 12, Fedora, and Flatpak.</p>
+        <p xml:lang="ru">Сохраняйте рабочие наборы, связывайте навигацию панелей, просматривайте файлы и архивы и закрепляйте команды. Локальную очередь копирования можно восстановить после перезапуска. Доступны пакеты ARM64 для Ubuntu, Debian 12, Fedora и Flatpak.</p>
+      </description>
+    </release>
     <release version="0.2.8" date="2026-12-09">
       <description>
         <p>Compare local folders by date and size or by SHA-256, bookmark SMB and SFTP locations, select WDX search fields, and copy version and display details from the About dialog.</p>

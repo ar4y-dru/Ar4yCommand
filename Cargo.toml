@@ -1,14 +1,19 @@
 [package]
 name = "ar4ycommander"
-version = "0.2.8"
+version = "0.2.9"
 edition = "2024"
 rust-version = "1.85"
 description = "Native two-panel file manager for Linux"
 license = "MIT"
 
 [dependencies]
+flate2 = "1"
 gtk = { package = "gtk4", version = "0.10" }
+image = { version = "0.25.9", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+libloading = "0.8"
+regex = "1"
 rustix = { version = "1", features = ["fs"] }
+serde_json = "1"
 tempfile = "3"
 
 [profile.release]

@@ -45,7 +45,8 @@ fn available((key, modifiers): Binding) -> bool {
     {
         return false;
     }
-    if file_menu::shortcut(key, modifiers).is_some() {
+    if (key, modifiers) == command_palette::BINDING || file_menu::shortcut(key, modifiers).is_some()
+    {
         return false;
     }
     if modifiers == M::CONTROL_MASK
@@ -58,6 +59,7 @@ fn available((key, modifiers): Binding) -> bool {
                 | K::f
                 | K::h
                 | K::l
+                | K::p
                 | K::q
                 | K::r
                 | K::t
@@ -279,6 +281,8 @@ mod tests {
         assert!(!available((K::F1, M::CONTROL_MASK)));
         assert!(!available((K::F5, M::ALT_MASK)));
         assert!(!available((K::q, M::CONTROL_MASK)));
+        assert!(!available((K::p, M::CONTROL_MASK)));
+        assert!(!available(command_palette::BINDING));
         assert!(available(normalized((
             K::K,
             M::CONTROL_MASK | M::SHIFT_MASK

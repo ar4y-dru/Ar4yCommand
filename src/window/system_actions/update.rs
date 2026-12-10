@@ -6,7 +6,7 @@ const REPO: &str = "https://github.com/ar4y-dru/Ar4yCommand";
 const LATEST: &str = "https://github.com/ar4y-dru/Ar4yCommand/releases/latest";
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Channel {
     Deb,
     Rpm,
@@ -20,19 +20,29 @@ impl Channel {
         if in_flatpak() {
             return Self::Flatpak;
         }
-        let packaged = std::env::consts::ARCH == "x86_64"
-            && std::env::current_exe()
-                .is_ok_and(|path| path == Path::new("/usr/bin/ar4ycommander"));
+        let packaged =
+            std::env::current_exe().is_ok_and(|path| path == Path::new("/usr/bin/ar4ycommander"));
         if !packaged {
             return Self::Source;
         }
-        match (
+        Self::native(
+            std::env::consts::ARCH,
             glib::os_info("ID").as_deref(),
             glib::os_info("VERSION_ID").as_deref(),
-        ) {
-            (Some("debian"), Some("12")) | (Some("ubuntu"), Some("24.04")) => Self::Deb,
+        )
+    }
+
+    fn native(arch: &str, id: Option<&str>, release: Option<&str>) -> Self {
+        if !matches!(arch, "x86_64" | "aarch64") {
+            return Self::Source;
+        }
+        match (id, release) {
+            (Some("debian"), Some("12"))
+            | (Some("ubuntu"), Some("24.04"))
+            | (Some("linuxmint"), Some("22")) => Self::Deb,
+            (Some("linuxmint"), Some(release)) if release.starts_with("22.") => Self::Deb,
             (Some("fedora"), Some("44")) => Self::Rpm,
-            (Some("arch"), _) => Self::Arch,
+            (Some("arch"), _) if arch == "x86_64" => Self::Arch,
             _ => Self::Source,
         }
     }
@@ -277,5 +287,32 @@ mod tests {
             assert!(release_tag(&format!("{REPO}/releases/tag/{value}")).is_none());
         }
         assert!(release_tag("https://example.com/releases/tag/v0.2.4").is_none());
+    }
+
+    #[test]
+    fn native_channels_follow_installer_availability() {
+        for arch in ["x86_64", "aarch64"] {
+            assert_eq!(
+                Channel::native(arch, Some("linuxmint"), Some("22.3")),
+                Channel::Deb
+            );
+            assert_eq!(
+                Channel::native(arch, Some("debian"), Some("12")),
+                Channel::Deb
+            );
+            assert_eq!(
+                Channel::native(arch, Some("fedora"), Some("44")),
+                Channel::Rpm
+            );
+        }
+        assert_eq!(Channel::native("x86_64", Some("arch"), None), Channel::Arch);
+        assert_eq!(
+            Channel::native("aarch64", Some("arch"), None),
+            Channel::Source
+        );
+        assert_eq!(
+            Channel::native("riscv64", Some("ubuntu"), Some("24.04")),
+            Channel::Source
+        );
     }
 }

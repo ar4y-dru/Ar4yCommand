@@ -168,7 +168,12 @@ if [ "$from_build" = true ]; then
     install_from_build
     exit 0
 fi
-[ "$(uname -m)" = x86_64 ] || fail "Готовые сборки доступны для x86-64. Сборка из исходников: $repo#сборка-и-нативная-установка-из-исходников"
+arch=$(uname -m)
+case "$arch" in
+    x86_64) deb_arch=amd64 ;;
+    aarch64) deb_arch=arm64 ;;
+    *) fail "Нет готовых сборок для $arch. Сборка из исходников: $repo#сборка-и-нативная-установка-из-исходников" ;;
+esac
 
 ID=
 ID_LIKE=
@@ -202,6 +207,11 @@ if [ -n "$installed_version" ]; then
     fi
 fi
 
+# Releases through v0.2.8 were published only for x86-64.
+if [ "$arch" = aarch64 ] && [ "$(printf '%s\n' "$version" 0.2.8 | sort -V | tail -n 1)" = 0.2.8 ]; then
+    fail "Для $tag нет сборок ARM64. Выберите более новый релиз или соберите приложение из исходников."
+fi
+
 kind=
 manifest=SHA256SUMS
 if [ "$method" != flatpak ]; then
@@ -209,15 +219,15 @@ if [ "$method" != flatpak ]; then
         debian:12)
             if has apt-get; then
                 kind=deb
-                asset="ar4ycommander_${version}_debian12_amd64.deb"
+                asset="ar4ycommander_${version}_debian12_${deb_arch}.deb"
                 if [ "$tag" = v0.2.2 ]; then manifest=SHA256SUMS-debian12; fi
             fi ;;
         ubuntu:24.04|linuxmint:22|linuxmint:22.*)
-            if has apt-get; then kind=deb; asset="ar4ycommander_${version}_amd64.deb"; fi ;;
+            if has apt-get; then kind=deb; asset="ar4ycommander_${version}_${deb_arch}.deb"; fi ;;
         fedora:44)
-            if has dnf; then kind=rpm; asset="ar4ycommander-${version}-1.fc44.x86_64.rpm"; fi ;;
+            if has dnf; then kind=rpm; asset="ar4ycommander-${version}-1.fc44.${arch}.rpm"; fi ;;
         arch:*)
-            if has pacman && [ "$(printf '%s\n' 0.2.6 "$version" | sort -V | head -n 1)" = 0.2.6 ]; then
+            if [ "$arch" = x86_64 ] && has pacman && [ "$(printf '%s\n' 0.2.6 "$version" | sort -V | head -n 1)" = 0.2.6 ]; then
                 kind=arch
                 asset="ar4ycommander-${version}-1-x86_64.pkg.tar.zst"
             fi ;;
@@ -226,7 +236,7 @@ fi
 if [ -z "$kind" ]; then
     [ "$method" != native ] || fail "Нативный пакет для ${ID:-неизвестного дистрибутива} ${VERSION_ID:-} не предусмотрен."
     kind=flatpak
-    asset=com.ar4y.Ar4yCommander-x86_64.flatpak
+    asset="com.ar4y.Ar4yCommander-$arch.flatpak"
 fi
 
 if [ "$print_plan" = true ]; then

@@ -333,6 +333,7 @@ pub(super) fn open(state: &Rc<Commander>) {
     results.set_activate_on_single_click(false);
     let weak = Rc::downgrade(state);
     let paths = Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
+    let results_root = Rc::new(std::cell::RefCell::new(folder));
     let entries = paths.clone();
     let window = dialog.downgrade();
     let reveal = Rc::new(move |row: i32, new_tab| {
@@ -354,7 +355,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                 return;
             }
         } else {
-            state.load(i, location);
+            state.navigate(i, location);
         }
         window.close();
         state.focus_pane(i);
@@ -416,6 +417,30 @@ pub(super) fn open(state: &Rc<Commander>) {
         }
     });
     toolbar.append(&copy);
+    let feed = gtk::Button::with_label("Все результаты в панель");
+    feed.set_sensitive(false);
+    let weak_state = Rc::downgrade(state);
+    let window = dialog.downgrade();
+    let feed_paths = paths.clone();
+    let feed_root = results_root.clone();
+    feed.connect_clicked(move |_| {
+        let (Some(state), Some(window)) = (weak_state.upgrade(), window.upgrade()) else {
+            return;
+        };
+        let paths = feed_paths.borrow().clone();
+        if paths.is_empty() {
+            return;
+        }
+        let location = Location::Results(Arc::new(crate::locations::SearchResults {
+            root: feed_root.borrow().clone(),
+            paths,
+        }));
+        if super::preferences::open_in_tab(&state, i, location) {
+            window.close();
+            state.focus_pane(i);
+        }
+    });
+    toolbar.append(&feed);
     let list = gtk::ScrolledWindow::builder()
         .min_content_height(140)
         .vexpand(true)
@@ -464,12 +489,20 @@ pub(super) fn open(state: &Rc<Commander>) {
             results.remove(&child);
         }
         paths.borrow_mut().clear();
+        if let Some(root) = query.roots.first() {
+            results_root.replace(if root.is_dir() {
+                root.clone()
+            } else {
+                root.parent().unwrap_or(root).to_owned()
+            });
+        }
+        feed.set_sensitive(false);
         start.set_sensitive(false);
         stop.set_sensitive(true);
         status.set_text("Ищу файлы…");
         let cancel = Arc::new(AtomicBool::new(false));
         running.replace(Some(cancel.clone()));
-        let (weak_dialog, status, results, paths, running, start, stop) = (
+        let (weak_dialog, status, results, paths, running, start, stop, feed) = (
             weak_dialog.clone(),
             status.clone(),
             results.clone(),
@@ -477,6 +510,7 @@ pub(super) fn open(state: &Rc<Commander>) {
             running.clone(),
             start.clone(),
             stop.clone(),
+            feed.clone(),
         );
         glib::spawn_future_local(async move {
             let report = gio::spawn_blocking(move || search::run(query, &cancel)).await;
@@ -516,6 +550,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                             .build();
                         results.append(&label);
                     }
+                    feed.set_sensitive(!report.paths.is_empty());
                     paths.replace(report.paths);
                 }
                 Ok(Err(error)) => status.set_text(&error),

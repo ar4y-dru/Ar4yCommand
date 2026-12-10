@@ -1,12 +1,15 @@
+mod archive;
 mod file_commands;
 mod files;
 mod locations;
 mod panel;
+mod preview;
 mod search;
 mod settings;
 mod theme;
 mod wdx;
 mod window;
+mod workspace;
 
 use gtk::{gdk, gio, glib, prelude::*};
 

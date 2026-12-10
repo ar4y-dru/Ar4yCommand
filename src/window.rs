@@ -1,11 +1,11 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
-    fs,
+    collections::{HashMap, VecDeque},
+    fs, io,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -17,18 +17,30 @@ use crate::{
     files,
     locations::{self, Kind, Location, Place, RemoteUri},
     panel::Panel,
+    workspace::Folder,
 };
 
+mod archive_panel;
+mod batch_rename;
+mod command_palette;
+mod comments;
 mod compare_dirs;
 mod context_menu;
+mod copy_queue;
 mod diagnostics;
 mod file_menu;
+mod inline_preview;
+mod live_panels;
 mod network_copy;
+mod network_download;
 mod network_favorites;
 mod preferences;
+mod recovery;
+mod remote_actions;
 mod search_dialog;
 mod shortcuts;
 mod system_actions;
+mod workspaces;
 
 use network_copy::accepts_network_copy;
 
@@ -39,15 +51,24 @@ enum Job {
     Copy {
         target: PathBuf,
         directory: files::DirectoryIdentity,
+        intent: files::CopyIntent,
     },
     NetworkCopy {
         target: Location,
         directory: Option<files::DirectoryIdentity>,
+        snapshots: Arc<HashMap<RemoteUri, locations::RemoteIdentity>>,
+        resume: Option<Arc<Mutex<Option<network_download::Partial>>>>,
+    },
+    ArchiveCopy {
+        target: PathBuf,
+        directory: files::DirectoryIdentity,
     },
     Move {
         target: PathBuf,
+        directory: files::DirectoryIdentity,
     },
     Trash,
+    Remote(remote_actions::Operation),
     NewFolder {
         parent: PathBuf,
         name: String,
@@ -57,7 +78,9 @@ enum Job {
 impl Job {
     fn copy_destination(&self) -> Option<String> {
         match self {
-            Self::Copy { target, .. } => Some(path_label(target)),
+            Self::Copy { target, .. } | Self::ArchiveCopy { target, .. } => {
+                Some(path_label(target))
+            }
             Self::NetworkCopy { target, .. } => Some(target.label()),
             _ => None,
         }
@@ -68,58 +91,121 @@ impl Job {
         source: &Location,
         identity: Option<files::FileIdentity>,
         progress: &JobProgress,
-    ) -> Result<bool, String> {
-        if let Self::NetworkCopy { target, directory } = self {
-            return network_copy::copy(source, identity, target, *directory, progress);
+    ) -> Result<bool, JobError> {
+        if let Self::NetworkCopy {
+            target,
+            directory,
+            snapshots,
+            resume,
+        } = self
+        {
+            let partial = resume.as_ref().and_then(|slot| slot.lock().unwrap().take());
+            let snapshot = match source {
+                Location::Remote(uri) => snapshots.get(uri),
+                _ => None,
+            };
+            return network_copy::copy(
+                source, identity, snapshot, target, *directory, partial, progress,
+            )
+            .map_err(JobError::Other);
         }
-        let path = source
-            .local_path()
-            .ok_or("Операция доступна только для локальных файлов.")?;
+        if let Self::ArchiveCopy { target, directory } = self {
+            return archive_panel::copy(source, target, *directory, progress)
+                .map_err(|error| JobError::Other(error.to_string()));
+        }
+        if let Self::Remote(action) = self {
+            return action
+                .run(source, &progress.cancellable)
+                .map_err(JobError::Other);
+        }
+        let path = source.local_path().ok_or_else(|| {
+            JobError::Other("Операция доступна только для локальных файлов.".into())
+        })?;
         if let Some(identity) = identity {
-            identity.verify(path).map_err(|error| error.to_string())?;
+            identity
+                .verify(path)
+                .map_err(|error| JobError::Other(error.to_string()))?;
         }
+        let mut update = |name: &std::ffi::OsStr, copied, total| {
+            let mut current = progress.file.lock().unwrap();
+            if copied == 0 {
+                *current = Some(FileProgress {
+                    name: files::display(name),
+                    copied,
+                    total,
+                });
+            } else if let Some(file) = current.as_mut() {
+                file.copied = copied;
+            }
+        };
+        let record_stage =
+            |path: &Path| progress.record_stage(recovery::Stage::Local(path.to_owned()));
+        let mut control = files::TransferControl {
+            progress: &mut Some(&mut update),
+            cancelled: &|| progress.interrupted(),
+            record_stage: Some(&record_stage),
+        };
         match self {
-            Self::Copy { target, directory } => {
-                let mut update = |name: &std::ffi::OsStr, copied, total| {
-                    let mut current = progress.file.lock().unwrap();
-                    if copied == 0 {
-                        *current = Some(FileProgress {
-                            name: files::display(name),
-                            copied,
-                            total,
-                        });
-                    } else if let Some(file) = current.as_mut() {
-                        file.copied = copied;
-                    }
-                };
-                files::copy_with_conflicts(
-                    path,
-                    target,
-                    *directory,
-                    &mut Some(&mut update),
-                    &|| progress.cancelled.load(Ordering::Relaxed),
-                    &mut |conflict| progress.resolve_conflict(conflict),
-                )
-                .map_err(|error| error.to_string())
-            }
-            Self::Move { target } => {
+            Self::Copy {
+                target,
+                directory,
+                intent,
+            } => files::copy_with_conflicts(
+                (path, identity.expect("copy requires a selected file")),
+                (target, *directory),
+                *intent,
+                &mut control,
+                &mut |conflict| progress.resolve_conflict(conflict),
+            )
+            .map_err(|error| JobError::Other(error.to_string())),
+            Self::Move { target, directory } => {
                 let identity = identity.expect("move requires a selected file");
-                files::move_selected(path, target, identity).map(|()| true)
+                files::move_selected(path, identity, target, *directory, &mut control)
+                    .map(|()| true)
+                    .map_err(JobError::Move)
             }
-            Self::Trash => files::trash(path).map(|()| true).map_err(|e| e.to_string()),
+            Self::Trash => files::trash(path)
+                .map(|()| true)
+                .map_err(|error| JobError::Other(error.to_string())),
             Self::NewFolder { parent, name } => files::make_dir(parent, name)
                 .map(|()| true)
-                .map_err(|e| e.to_string()),
-            Self::NetworkCopy { .. } => unreachable!(),
+                .map_err(|error| JobError::Other(error.to_string())),
+            Self::NetworkCopy { .. } | Self::ArchiveCopy { .. } | Self::Remote(_) => unreachable!(),
+        }
+    }
+}
+
+enum JobError {
+    Move(std::io::Error),
+    Other(String),
+}
+
+impl JobError {
+    fn report_on_cancel(&self) -> bool {
+        // After publication a cancelled cross-volume move leaves both copies.
+        matches!(self, Self::Move(error) if error.kind() != std::io::ErrorKind::Interrupted)
+    }
+
+    fn message(self) -> String {
+        match self {
+            Self::Move(error) => error.to_string(),
+            Self::Other(message) => message,
         }
     }
 }
 
 struct Report {
     done: usize,
-    failures: Vec<(JobItem, String)>,
+    failures: Vec<Failure>,
     skipped: usize,
     cancelled: bool,
+    journal_error: Option<String>,
+}
+
+struct Failure {
+    item: JobItem,
+    message: String,
+    partial: Option<network_download::Partial>,
 }
 
 type JobItem = (Location, Option<files::FileIdentity>);
@@ -144,9 +230,15 @@ struct JobHistory {
 #[derive(Default)]
 struct JobProgress {
     cancelled: AtomicBool,
+    pause: Mutex<bool>,
+    pause_changed: Condvar,
     cancellable: gio::Cancellable,
     finished: AtomicUsize,
     staged_files: AtomicUsize,
+    partial_download: Mutex<Option<network_download::Partial>>,
+    recovery: Option<recovery::Live>,
+    defer_recovery_finish: bool,
+    remote_cleanup_failed: AtomicBool,
     file: Mutex<Option<FileProgress>>,
     conflict: Mutex<
         Option<(
@@ -158,11 +250,47 @@ struct JobProgress {
 }
 
 impl JobProgress {
+    fn record_stage(&self, stage: recovery::Stage) -> io::Result<()> {
+        if let Some(recovery) = &self.recovery {
+            recovery.stage(stage).map_err(|error| {
+                io::Error::other(format!(
+                    "Не удалось записать временный объект в журнал: {error}"
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn set_paused(&self, paused: bool) {
+        *self.pause.lock().unwrap() = paused;
+        self.pause_changed.notify_all();
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.set_paused(false);
+        self.cancellable.cancel();
+    }
+
+    // Only call this at a checkpoint on a worker thread, never from GTK.
+    fn interrupted(&self) -> bool {
+        let paused = self.pause.lock().unwrap();
+        let _paused = self
+            .pause_changed
+            .wait_while(paused, |paused| {
+                *paused && !self.cancelled.load(Ordering::Relaxed)
+            })
+            .unwrap();
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
     fn resolve_conflict(&self, conflict: files::CopyConflict) -> files::CopyChoice {
         use files::CopyChoice;
-        if let Some(choice) = *self.policy.lock().unwrap() {
-            if !matches!(choice, CopyChoice::Replace) || conflict.can_replace {
-                return choice;
+        if conflict.remember {
+            if let Some(choice) = *self.policy.lock().unwrap() {
+                if !matches!(choice, CopyChoice::Replace) || conflict.can_replace {
+                    return choice;
+                }
             }
         }
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -178,7 +306,7 @@ impl JobProgress {
             }
         };
         if matches!(choice, CopyChoice::Cancel) {
-            self.cancelled.store(true, Ordering::Relaxed);
+            self.cancel();
         }
         choice
     }
@@ -191,32 +319,73 @@ fn run_all(job: Job, items: Vec<JobItem>, progress: &JobProgress) -> Report {
         failures: Vec::new(),
         skipped: 0,
         cancelled: false,
+        journal_error: None,
     };
-    for (path, identity) in items {
-        if progress.cancelled.load(Ordering::Relaxed) {
-            result.skipped = total - result.done - result.failures.len();
+    for (index, (path, identity)) in items.into_iter().enumerate() {
+        if progress.interrupted() {
+            result.skipped += total - index;
             result.cancelled = true;
             break;
         }
-        *progress.file.lock().unwrap() = None;
-        progress.staged_files.store(0, Ordering::Relaxed);
-        match job.run(&path, identity, progress) {
-            Ok(true) => result.done += 1,
-            Ok(false) => result.skipped += 1,
-            Err(_) if progress.cancelled.load(Ordering::Relaxed) => {
-                result.skipped = total - result.done - result.failures.len();
-                result.cancelled = true;
+        if let Some(journal) = &progress.recovery {
+            if let Err(error) = journal.before_item(path.label()) {
+                result.skipped += total - index;
+                result.journal_error = Some(error.to_string());
                 break;
             }
+        }
+        *progress.file.lock().unwrap() = None;
+        progress.staged_files.store(0, Ordering::Relaxed);
+        progress
+            .remote_cleanup_failed
+            .store(false, Ordering::Relaxed);
+        let outcome = job.run(&path, identity, progress);
+        let partial = progress.partial_download.lock().unwrap().take();
+        let cancelled = progress.cancelled.load(Ordering::Relaxed);
+        let partial = if cancelled { None } else { partial };
+        let cleanup_failed = progress.remote_cleanup_failed.load(Ordering::Relaxed);
+        if let Some(journal) = &progress.recovery {
+            journal.after_item(matches!(outcome, Ok(true)), cleanup_failed);
+        }
+        match outcome {
+            Ok(true) => result.done += 1,
+            Ok(false) => result.skipped += 1,
             Err(error) => {
-                let message = format!("{}: {error}", path.label());
-                result.failures.push(((path, identity), message));
+                let report_error = !cancelled || error.report_on_cancel() || cleanup_failed;
+                if report_error {
+                    let mut message = format!("{}: {}", path.label(), error.message());
+                    if cleanup_failed {
+                        message.push_str(
+                            "\nМог остаться временный каталог. Проверьте журнал операций.",
+                        );
+                    }
+                    result.failures.push(Failure {
+                        item: (path, identity),
+                        message,
+                        partial,
+                    });
+                }
+                if cancelled {
+                    result.skipped += total - index - usize::from(report_error);
+                    result.cancelled = true;
+                    break;
+                }
             }
         }
-        progress.finished.store(
-            result.done + result.failures.len() + result.skipped,
-            Ordering::Relaxed,
-        );
+        progress.finished.store(index + 1, Ordering::Relaxed);
+    }
+    if let Some(journal) = progress
+        .recovery
+        .as_ref()
+        .filter(|_| !progress.defer_recovery_finish)
+    {
+        if let Err(error) = journal.finish() {
+            let message = result.journal_error.get_or_insert_with(String::new);
+            if !message.is_empty() {
+                message.push('\n');
+            }
+            message.push_str(&error.to_string());
+        }
     }
     result
 }
@@ -229,6 +398,13 @@ enum Action {
     Move,
     NewFolder,
     Trash,
+}
+
+enum LoadIntent {
+    Independent,
+    Navigate(u64),
+    Tab { select: usize, close_previous: bool },
+    Linked(Folder),
 }
 
 struct Commander {
@@ -244,18 +420,28 @@ struct Commander {
     file_progress: gtk::ProgressBar,
     queue_button: gtk::MenuButton,
     queue_rows: gtk::Box,
+    pause: gtk::Button,
     cancel: gtk::Button,
     active: Cell<usize>,
+    preview: inline_preview::InlinePreview,
     hidden: gtk::ToggleButton,
     refresh: gtk::Button,
     busy: Cell<bool>,
     copying: Cell<bool>,
+    paused: Cell<bool>,
+    active_copy: RefCell<Option<Arc<JobProgress>>>,
     copy_queue: RefCell<VecDeque<QueuedCopy>>,
+    queue_store: Option<copy_queue::Store>,
+    confirmed_close: Cell<bool>,
     copy_policy: Arc<Mutex<Option<files::CopyChoice>>>,
     job_history: RefCell<VecDeque<Rc<JobHistory>>>,
+    recovery_notes: RefCell<Vec<recovery::Note>>,
+    recovery_warning: RefCell<Option<String>>,
     preferences: preferences::Preferences,
+    workspaces: workspaces::Controls,
     system_actions: system_actions::SystemActions,
     clipboard_transfer: RefCell<Option<context_menu::Transfer>>,
+    directory_watches: [RefCell<Option<live_panels::Watch>>; 2],
     reveal: [RefCell<Option<PathBuf>>; 2],
     home: PathBuf,
 }
@@ -315,7 +501,9 @@ pub fn build(app: &gtk::Application) {
         }
         glib::ControlFlow::Break
     });
-    content.append(&split);
+    let preview = inline_preview::InlinePreview::new(&split);
+    header.pack_end(&preview.toggle);
+    content.append(&preview.layout);
 
     let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     strip.set_homogeneous(true);
@@ -348,6 +536,8 @@ pub fn build(app: &gtk::Application) {
     current_copy.set_ellipsize(pango::EllipsizeMode::Middle);
     current_copy.set_visible(false);
     let queue_button = gtk::MenuButton::builder().visible(false).build();
+    let pause = gtk::Button::with_label("Пауза");
+    pause.set_visible(false);
     let queue_rows = gtk::Box::new(gtk::Orientation::Vertical, 6);
     queue_rows.set_margin_top(8);
     queue_rows.set_margin_bottom(8);
@@ -364,6 +554,7 @@ pub fn build(app: &gtk::Application) {
     let transfer_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     transfer_bar.append(&progress);
     transfer_bar.append(&queue_button);
+    transfer_bar.append(&pause);
     transfer_bar.append(&cancel);
     let operation = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let file_progress = gtk::ProgressBar::builder()
@@ -380,10 +571,22 @@ pub fn build(app: &gtk::Application) {
     footer.append(&status);
     content.append(&footer);
     let preferences = preferences::Preferences::new(&content, &split, &strip, &rail, &panes);
+    let workspaces = workspaces::Controls::new(&preferences.settings);
     let bindings = RefCell::new(shortcuts::load(&preferences.settings));
     preferences.restore_layout(&window, &panes);
     window.set_child(Some(&content));
 
+    let (queue_store, queue, queue_warning) = match copy_queue::Store::open() {
+        Ok((store, queue)) => (Some(store), queue, None),
+        Err(error) => (
+            None,
+            VecDeque::new(),
+            Some(format!(
+                "Не удалось открыть очередь и журнал восстановления: {error}. Задания доступны только в этом окне."
+            )),
+        ),
+    };
+    let restored = queue.len();
     let state = Rc::new(Commander {
         window: window.downgrade(),
         panes,
@@ -397,30 +600,54 @@ pub fn build(app: &gtk::Application) {
         file_progress,
         queue_button,
         queue_rows,
+        pause,
         cancel,
         active: Cell::new(0),
+        preview,
         hidden,
         refresh,
         busy: Cell::new(false),
         copying: Cell::new(false),
-        copy_queue: RefCell::new(VecDeque::new()),
+        paused: Cell::new(restored != 0),
+        active_copy: RefCell::new(None),
+        copy_queue: RefCell::new(queue),
+        queue_store,
+        confirmed_close: Cell::new(false),
         copy_policy: Default::default(),
         job_history: RefCell::new(VecDeque::new()),
+        recovery_notes: Default::default(),
+        recovery_warning: RefCell::new(queue_warning.clone()),
         preferences,
+        workspaces,
         system_actions: Default::default(),
         clipboard_transfer: RefCell::new(None),
+        directory_watches: Default::default(),
         reveal: Default::default(),
         home,
     });
     for button in [
         file_menu::build(&state, &window),
+        workspaces::menu(&state, &window),
         preferences::menu(&state, &window),
     ] {
         style_menu(&button);
         header.pack_start(&button);
     }
+    rail.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    rail.append(&workspaces::link_toggle());
     content.prepend(&system_actions::menu(&state, &window));
     state.connect(&window);
+    state.refresh_recovery();
+    state.update_queue();
+    if let Some(warning) = queue_warning {
+        state.set_status(&warning);
+    } else if state.has_recovery() {
+        state.set_status("В журнале операций есть записи для проверки.");
+    } else if restored != 0 {
+        state.set_status(&format!(
+            "Сохранённые задания: {restored}. Нажмите «Продолжить», чтобы запустить очередь."
+        ));
+    }
     shortcuts::refresh(&state);
     preferences::connect(&state);
     let initial = std::env::current_dir().unwrap_or_else(|_| state.home.clone());
@@ -495,8 +722,47 @@ fn path_label(path: &Path) -> String {
     files::display(path.as_os_str())
 }
 
+async fn read_location(
+    location: Location,
+    hidden: bool,
+    window: glib::WeakRef<gtk::ApplicationWindow>,
+    linked: Option<Folder>,
+) -> Result<locations::Listing, String> {
+    match location {
+        Location::Local(path) => gio::spawn_blocking(move || match linked {
+            Some(Folder::Local(root)) => files::scan_within(&path, hidden, Some(&root)),
+            _ => files::scan(&path, hidden),
+        })
+        .await
+        .map_err(|_| "Сбой фонового чтения каталога.".to_owned())?
+        .map_err(|error| error.to_string()),
+        Location::Results(results) => gio::spawn_blocking(move || files::scan_results(results))
+            .await
+            .map_err(|_| "Не удалось открыть результаты поиска.".into()),
+        Location::Archive(index, folder) => {
+            gio::spawn_blocking(move || index.listing(folder, hidden))
+                .await
+                .map_err(|_| "Не удалось прочитать папку внутри архива.".to_owned())?
+                .map_err(|error| error.to_string())
+        }
+        Location::Remote(uri) => {
+            locations::scan_remote(uri, hidden, linked.is_none().then_some(window))
+                .await
+                .map_err(|error| {
+                    if error.matches(gio::IOErrorEnum::NotSupported) {
+                        "Сетевой протокол недоступен. Проверьте, что установлены модули GVfs."
+                            .into()
+                    } else {
+                        error.to_string()
+                    }
+                })
+        }
+    }
+}
+
 impl Commander {
     fn connect(self: &Rc<Self>, window: &gtk::ApplicationWindow) {
+        inline_preview::connect(self);
         // The window owns this handler and thereby keeps the controller alive. All other handlers use weak refs.
         let state = self.clone();
         window.connect_close_request(move |window| {
@@ -509,11 +775,48 @@ impl Commander {
                 );
                 glib::Propagation::Stop
             } else {
+                let transient = state.transient_queued();
+                if transient != 0 && !state.confirmed_close.get() {
+                    let weak_window = window.downgrade();
+                    let weak = Rc::downgrade(&state);
+                    state.confirm(
+                        "Закрыть окно с незавершённой очередью?",
+                        &format!(
+                            "Заданий, которые не сохранятся до следующего запуска: {transient}."
+                        ),
+                        "Закрыть",
+                        true,
+                        false,
+                        move || {
+                            if let (Some(state), Some(window)) =
+                                (weak.upgrade(), weak_window.upgrade())
+                            {
+                                state.confirmed_close.set(true);
+                                window.close();
+                            }
+                        },
+                    );
+                    return glib::Propagation::Stop;
+                }
                 state.preferences.save_session(&state, window);
                 glib::Propagation::Proceed
             }
         });
+        let weak = Rc::downgrade(self);
+        self.pause.connect_clicked(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state.set_pause(!state.paused.get());
+                if state.paused.get() {
+                    state.set_status(
+                        "Копирование на паузе. Нажмите «Продолжить», чтобы возобновить.",
+                    );
+                } else if !state.start_next_copy() && state.copying.get() {
+                    state.set_status("Продолжаю копирование…");
+                }
+            }
+        });
         for (i, pane) in self.panes.iter().enumerate() {
+            context_menu::drop_target(self, i);
             let focus = gtk::EventControllerFocus::new();
             let weak = Rc::downgrade(self);
             focus.connect_enter(move |_| {
@@ -613,6 +916,13 @@ impl Commander {
         let relevant = modifiers
             & (M::CONTROL_MASK | M::SHIFT_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK);
         let i = self.active.get();
+        if key == K::Escape && relevant.is_empty() && workspaces::cancel_restore(self) {
+            return glib::Propagation::Stop;
+        }
+        if (key.to_lower(), relevant) == command_palette::BINDING {
+            command_palette::open(self);
+            return glib::Propagation::Stop;
+        }
         if shortcuts::activate(self, (key, relevant)) {
             return glib::Propagation::Stop;
         }
@@ -661,10 +971,11 @@ impl Commander {
                 self.panes[i].address.select_region(0, -1);
             }
             (K::r | K::R, M::CONTROL_MASK) => self.refresh(),
+            (K::p | K::P, M::CONTROL_MASK) => self.toggle_inline_preview(),
             (K::h | K::H, M::CONTROL_MASK)
                 if self.can_navigate() && self.panes.iter().all(|pane| !pane.loading.get()) =>
             {
-                self.hidden.set_active(!self.hidden.is_active())
+                self.toggle_hidden()
             }
             (K::Up, M::ALT_MASK) => self.go_up(i),
             (K::_1, M::ALT_MASK) => self.open_place(0),
@@ -678,15 +989,17 @@ impl Commander {
         glib::Propagation::Stop
     }
 
-    fn set_active(&self, i: usize) {
-        self.active.set(i);
+    fn set_active(self: &Rc<Self>, i: usize) {
+        if self.active.replace(i) != i {
+            inline_preview::schedule(self, i);
+        }
         for (index, panel) in self.panes.iter().enumerate() {
             panel.set_active(i == index);
         }
         self.update_buttons();
     }
 
-    fn focus_pane(&self, i: usize) {
+    fn focus_pane(self: &Rc<Self>, i: usize) {
         self.set_active(i);
         self.panes[i].view.grab_focus();
     }
@@ -694,6 +1007,15 @@ impl Commander {
     fn set_status(&self, text: &str) {
         self.status.set_text(text);
         self.status.set_tooltip_text(Some(text));
+    }
+
+    fn toggle_inline_preview(&self) {
+        let toggle = &self.preview.toggle;
+        toggle.set_active(!toggle.is_active());
+    }
+
+    fn toggle_hidden(&self) {
+        self.hidden.set_active(!self.hidden.is_active());
     }
 
     fn update_buttons(&self) {
@@ -705,35 +1027,46 @@ impl Commander {
         let other = peer.location.borrow();
         let local = |loc: &Option<Location>| matches!(loc, Some(Location::Local(_)));
         let can_navigate = self.can_navigate();
-        let ready = can_navigate && !panel.loading.get() && local(&current);
+        let ready = can_navigate
+            && !panel.loading.get()
+            && current.as_ref().is_some_and(Location::is_local_source);
         let selected = ready && !panel.selection.selection().is_empty();
         let transfer = selected && !peer.loading.get() && local(&other) && *current != *other;
         let file = !panel.loading.get() && panel.document_target().is_some();
+        let archive = !panel.loading.get() && matches!(*current, Some(Location::Archive(..)));
+        let remote =
+            !panel.loading.get() && current.as_ref().is_some_and(Location::is_transfer_remote);
+        let remote_selection = remote && !panel.selection.selection().is_empty();
         for (button, enabled) in self.actions.iter().zip([
-            file,
+            file || archive && panel.document_entry().is_some(),
             idle && file,
             transfer
+                || can_navigate
+                    && archive
+                    && !peer.loading.get()
+                    && local(&other)
+                    && !panel.selection.selection().is_empty()
                 || (can_navigate
                     && !panel.loading.get()
                     && !peer.loading.get()
                     && !panel.selection.selection().is_empty()
                     && accepts_network_copy(current.as_ref(), other.as_ref())),
-            idle && transfer,
-            idle && ready,
-            idle && selected,
+            idle && (transfer
+                || remote_selection
+                    && !peer.loading.get()
+                    && remote_actions::can_move(current.as_ref(), other.as_ref())),
+            idle && (!panel.loading.get() && local(&current) || remote),
+            idle && (selected || remote_selection),
         ]) {
             button.set_sensitive(enabled);
         }
         for p in &self.panes {
-            let has_parent = match p.location.borrow().as_ref() {
-                Some(Location::Local(path)) => path.parent().is_some(),
-                Some(Location::Remote(_)) => !p
-                    .location
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(Location::is_network_root),
-                None => false,
-            };
+            let has_parent = p
+                .location
+                .borrow()
+                .as_ref()
+                .and_then(Location::parent)
+                .is_some();
             p.up.set_sensitive(can_navigate && !p.loading.get() && has_parent);
         }
         for (button, destination) in self.places.iter().zip(&self.destinations) {
@@ -747,10 +1080,16 @@ impl Commander {
         self.refresh
             .set_sensitive(can_navigate && self.panes.iter().all(|p| !p.loading.get()));
         self.hidden.set_sensitive(self.refresh.is_sensitive());
+        workspaces::update_buttons(self);
     }
 
     fn can_navigate(&self) -> bool {
-        !self.busy.get() || self.copying.get()
+        (!self.busy.get() || self.copying.get()) && !self.workspaces.is_restoring()
+    }
+
+    fn set_loading(self: &Rc<Self>, i: usize, loading: bool) {
+        self.panes[i].loading.set(loading);
+        inline_preview::schedule(self, i);
     }
 
     fn open_place(self: &Rc<Self>, index: usize) {
@@ -759,21 +1098,39 @@ impl Commander {
         }
         let i = self.active.get();
         self.set_status(NAV_HINT);
-        self.load(i, self.destinations[index].clone());
+        self.navigate(i, self.destinations[index].clone());
         self.focus_pane(i);
     }
 
     fn load(self: &Rc<Self>, i: usize, location: Location) {
+        self.load_with(i, location, LoadIntent::Independent);
+    }
+
+    fn navigate(self: &Rc<Self>, i: usize, location: Location) {
         if !self.can_navigate() {
             return;
         }
+        let serial = workspaces::navigation_started(self);
+        self.load_with(i, location, LoadIntent::Navigate(serial));
+    }
+
+    fn invalidate_load(self: &Rc<Self>, i: usize) -> u64 {
         let pane = &self.panes[i];
         if let Some(task) = pane.pending.borrow_mut().take() {
             task.abort();
         }
         let request = pane.request.get().wrapping_add(1);
         pane.request.set(request);
-        pane.loading.set(true);
+        request
+    }
+
+    fn load_with(self: &Rc<Self>, i: usize, location: Location, intent: LoadIntent) -> Option<u64> {
+        if !self.can_navigate() {
+            return None;
+        }
+        let pane = &self.panes[i];
+        let request = self.invalidate_load(i);
+        self.set_loading(i, true);
         pane.update_info();
         self.update_buttons();
         let hidden = self.hidden.is_active();
@@ -781,24 +1138,11 @@ impl Commander {
         let weak = Rc::downgrade(self);
         let window = self.window.clone();
         let task = glib::spawn_future_local(async move {
-            let result = match location {
-                Location::Local(path) => {
-                    match gio::spawn_blocking(move || files::scan(&path, hidden)).await {
-                        Ok(result) => result.map_err(|error| error.to_string()),
-                        Err(_) => Err("Сбой фонового чтения каталога.".into()),
-                    }
-                }
-                Location::Remote(uri) => locations::scan_remote(uri, hidden, window).await.map_err(
-                    |error| {
-                        if error.matches(gio::IOErrorEnum::NotSupported) {
-                            "Сетевой протокол недоступен. Проверьте, что установлены модули GVfs."
-                                .into()
-                        } else {
-                            error.to_string()
-                        }
-                    },
-                ),
+            let linked = match &intent {
+                LoadIntent::Linked(root) => Some(root.clone()),
+                _ => None,
             };
+            let result = read_location(location, hidden, window, linked).await;
             let Some(state) = weak.upgrade() else {
                 return;
             };
@@ -806,33 +1150,61 @@ impl Commander {
             if pane.request.get() != request {
                 return;
             }
-            pane.loading.set(false);
+            if matches!(intent, LoadIntent::Linked(_)) {
+                workspaces::mirror_finished(&state, i, request);
+            }
+            state.set_loading(i, false);
             match result {
                 Ok(listing) => {
-                    if listing.vanished != 0 {
-                        state.set_status("Во время чтения каталог изменился. Ctrl+R — обновить.");
+                    if let LoadIntent::Tab {
+                        select,
+                        close_previous,
+                    } = intent
+                    {
+                        preferences::select_loaded_tab(&state, i, select, close_previous);
                     }
-                    pane.set_listing(listing);
-                    if let Some(path) = state.reveal[i].borrow_mut().take() {
-                        pane.select_path(&path);
-                    }
-                    preferences::location_changed(&state, i);
+                    state.install_listing(i, listing);
                 }
                 Err(error) => {
                     state.reveal[i].borrow_mut().take();
-                    state.set_status(&format!(
-                        "{}: не удалось открыть {label}: {error}",
-                        pane.name
-                    ));
+                    let prefix = if matches!(intent, LoadIntent::Linked(_)) {
+                        "не удалось открыть парную папку"
+                    } else {
+                        "не удалось открыть"
+                    };
+                    state.set_status(&format!("{}: {prefix} {label}: {error}", pane.name));
                     if let Some(current) = pane.location.borrow().as_ref() {
                         pane.address.set_text(&current.label());
                     }
+                    pane.update_info();
+                    state.update_buttons();
+                    return;
                 }
             }
             pane.update_info();
             state.update_buttons();
+            if let LoadIntent::Navigate(serial) = intent {
+                workspaces::follow(&state, i, serial);
+            }
         });
         *pane.pending.borrow_mut() = Some(task);
+        Some(request)
+    }
+
+    fn install_listing(self: &Rc<Self>, i: usize, listing: locations::Listing) {
+        let pane = &self.panes[i];
+        if listing.vanished != 0 {
+            self.set_status("Во время чтения каталог изменился. Ctrl+R — обновить.");
+        }
+        // A refresh may return early without rebuilding the panel, but an
+        // explicit navigation must replace any address the user just typed.
+        pane.address.set_text(&listing.location.label());
+        pane.set_listing(listing);
+        live_panels::watch(self, i);
+        if let Some(path) = self.reveal[i].borrow_mut().take() {
+            pane.select_path(&path);
+        }
+        preferences::location_changed(self, i);
     }
 
     fn refresh(self: &Rc<Self>) {
@@ -904,7 +1276,7 @@ impl Commander {
                         if matches!(is_file, Ok(true)) {
                             state.launch_file(gio::File::for_path(&path), path_label(&path));
                         } else {
-                            state.load(i, Location::Local(path));
+                            state.navigate(i, Location::Local(path));
                         }
                         state.focus_pane(i);
                     }
@@ -912,7 +1284,7 @@ impl Commander {
                 return;
             }
         }
-        self.load(i, dest);
+        self.navigate(i, dest);
         self.focus_pane(i);
     }
 
@@ -923,7 +1295,7 @@ impl Commander {
             .as_ref()
             .and_then(Location::parent);
         if let Some(parent) = parent {
-            self.load(i, parent);
+            self.navigate(i, parent);
             self.focus_pane(i);
         }
     }
@@ -936,15 +1308,33 @@ impl Commander {
             return;
         };
         let path = match entry.location {
+            Location::Archive(index, path) => {
+                match entry.kind {
+                    Kind::Directory => self.navigate(i, Location::Archive(index, path)),
+                    Kind::File => archive_panel::preview(self, index, path),
+                    _ => self.set_status("Этот объект архива нельзя открыть."),
+                }
+                return;
+            }
             Location::Remote(uri) => {
                 match entry.kind {
-                    Kind::Directory | Kind::Network => self.load(i, Location::Remote(uri)),
+                    Kind::Directory | Kind::Network => self.navigate(i, Location::Remote(uri)),
                     Kind::File => self.launch_file(uri.file(), Location::Remote(uri).label()),
                     _ => self.set_status("Этот сетевой объект нельзя открыть."),
                 }
                 return;
             }
-            Location::Local(path) => path,
+            Location::Local(path) => {
+                if let Some(identity) = entry
+                    .identity
+                    .filter(|_| entry.kind == Kind::File && crate::archive::supported(&path))
+                {
+                    archive_panel::open(self, i, path, identity);
+                    return;
+                }
+                path
+            }
+            Location::Results(_) => return,
         };
         let request = self.panes[i].request.get();
         let weak = Rc::downgrade(self);
@@ -958,7 +1348,7 @@ impl Commander {
                 return;
             }
             match result {
-                Ok(Ok(metadata)) if metadata.is_dir() => state.load(i, Location::Local(path)),
+                Ok(Ok(metadata)) if metadata.is_dir() => state.navigate(i, Location::Local(path)),
                 Ok(Ok(metadata)) if metadata.is_file() => {
                     state.launch_file(gio::File::for_path(&path), path_label(&path))
                 }
@@ -998,6 +1388,10 @@ impl Commander {
             if !panel.loading.get() {
                 if let Some((path, identity)) = panel.document_target() {
                     context_menu::document(self, path, identity, action == Action::Edit);
+                } else if let (Action::View, Some(Location::Archive(index, path))) =
+                    (action, panel.document_entry().map(|entry| entry.location))
+                {
+                    archive_panel::preview(self, index, path);
                 } else {
                     self.set_status("Поставьте курсор на локальный файл.");
                 }
@@ -1014,6 +1408,10 @@ impl Commander {
         }
         if action == Action::Copy {
             let current = here.location.borrow().clone();
+            if let Some(current @ Location::Archive(..)) = current.as_ref() {
+                archive_panel::confirm_copy(self, i, current);
+                return;
+            }
             let peer = &self.panes[1 - i];
             let target = peer.location.borrow().clone();
             if accepts_network_copy(current.as_ref(), target.as_ref()) && !peer.loading.get() {
@@ -1021,12 +1419,22 @@ impl Commander {
                 return;
             }
         }
-        let Some(parent) = here.local_dir() else {
+        let current = here.location.borrow().clone();
+        if let Some(current) = current
+            .as_ref()
+            .filter(|location| location.is_transfer_remote())
+        {
+            remote_actions::start(self, i, current, action);
+            return;
+        }
+        let Some(current) = current.filter(|location| location.is_local_source()) else {
             self.set_status("Файловые операции доступны только в локальных каталогах.");
             return;
         };
         if matches!(action, Action::NewFolder) {
-            self.new_folder(parent);
+            if let Some(parent) = here.local_dir() {
+                self.new_folder(parent);
+            }
             return;
         }
         let paths = here.selected_files();
@@ -1045,30 +1453,39 @@ impl Commander {
                     self.set_status("Откройте локальный каталог назначения в соседней панели.");
                     return;
                 };
-                if parent == target {
+                if current.local_path() == Some(target.as_path()) {
                     self.set_status("Откройте другой каталог в соседней панели.");
                     return;
                 }
+                let directory = match files::DirectoryIdentity::from_path(&target) {
+                    Ok(directory) => directory,
+                    Err(error) => {
+                        self.set_status(&error.to_string());
+                        return;
+                    }
+                };
                 let mut details = format!("Куда: {}", path_label(&target));
                 if matches!(action, Action::Copy) {
                     details.push_str("\nПри совпадении имён появится выбор действия.");
-                    let directory = match files::DirectoryIdentity::from_path(&target) {
-                        Ok(directory) => directory,
-                        Err(error) => {
-                            self.set_status(&error.to_string());
-                            return;
-                        }
-                    };
                     (
-                        Job::Copy { target, directory },
+                        Job::Copy {
+                            target,
+                            directory,
+                            intent: files::CopyIntent::Ordinary,
+                        },
                         "Копировать",
                         details,
                         "Копировать",
                     )
                 } else {
                     details.push_str("\nСуществующие файлы не будут заменены.");
-                    details.push_str("\nЕсли обычное перемещение файла недоступно, программа попробует скопировать его и отправить оригинал в корзину.");
-                    (Job::Move { target }, "Переместить", details, "Переместить")
+                    details.push_str("\nМежду томами программа сначала создаст копию, затем попробует отправить неизменённый оригинал в корзину.");
+                    (
+                        Job::Move { target, directory },
+                        "Переместить",
+                        details,
+                        "Переместить",
+                    )
                 }
             }
             Action::Trash => (
@@ -1101,7 +1518,7 @@ impl Commander {
                 .map(|(path, _)| path.clone())
                 .collect::<Vec<_>>()
         });
-        let detail = format!("Откуда: {}\n{details}", path_label(&parent));
+        let detail = format!("Откуда: {}\n{details}", current.label());
         let dialog = self.confirm(
             &format!("{title} — {name}?"),
             &detail,
@@ -1206,24 +1623,84 @@ impl Commander {
     }
 
     fn push_copy(self: &Rc<Self>, copy: QueuedCopy) {
-        self.copy_queue.borrow_mut().push_back(copy);
+        let _ = self.push_copies(vec![copy]);
+    }
+
+    fn push_copies(self: &Rc<Self>, copies: Vec<QueuedCopy>) -> Result<(), Vec<QueuedCopy>> {
+        let start = self.copy_queue.borrow().len();
+        // An interrupted active batch may need to return to the waiting list.
+        let reserved = usize::from(
+            self.queue_store
+                .as_ref()
+                .is_some_and(copy_queue::Store::has_active),
+        );
+        if start + copies.len() + reserved > copy_queue::MAX_PENDING {
+            self.show_error(
+                "Недостаточно места в очереди",
+                "Выберите меньше объектов, уберите задания из очереди или дождитесь их завершения.",
+                true,
+            );
+            return Err(copies);
+        }
+        self.copy_queue.borrow_mut().extend(copies);
+        if let Err(error) = self.persist_queue() {
+            let copies = self.copy_queue.borrow_mut().drain(start..).collect();
+            self.show_error("Не удалось сохранить очередь", &error.to_string(), true);
+            return Err(copies);
+        }
         self.update_queue();
         self.start_next_copy();
+        Ok(())
+    }
+
+    fn set_pause(&self, paused: bool) {
+        self.paused.set(paused);
+        if let Some(active) = self.active_copy.borrow().as_ref() {
+            active.set_paused(paused);
+        }
+        self.update_pause();
+    }
+
+    fn update_pause(&self) {
+        let paused = self.paused.get();
+        self.pause.set_label(if paused {
+            "Продолжить"
+        } else {
+            "Пауза"
+        });
+        self.pause
+            .set_visible(self.copying.get() || paused && self.has_waiting_copy());
+    }
+
+    fn has_waiting_copy(&self) -> bool {
+        !self.copy_queue.borrow().is_empty()
+            || self
+                .queue_store
+                .as_ref()
+                .is_some_and(copy_queue::Store::has_active)
     }
 
     fn update_queue(self: &Rc<Self>) {
+        self.update_pause();
         while let Some(row) = self.queue_rows.first_child() {
             self.queue_rows.remove(&row);
         }
         let queue = self.copy_queue.borrow();
-        let history = self.job_history.borrow();
+        let has_history = !self.job_history.borrow().is_empty() || self.has_recovery();
         self.queue_button
-            .set_visible(!queue.is_empty() || !history.is_empty());
+            .set_visible(!queue.is_empty() || has_history);
         self.queue_button.set_label(&if queue.is_empty() {
             "Журнал операций".into()
         } else {
             format!("В очереди: {}", queue.len())
         });
+        let transient = self.transient_queued();
+        if transient != 0 {
+            let note = gtk::Label::new(Some(&format!("Только до закрытия окна: {transient}")));
+            note.set_xalign(0.0);
+            note.add_css_class("dim-label");
+            self.queue_rows.append(&note);
+        }
         for (index, copy) in queue.iter().enumerate() {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let label = gtk::Label::builder()
@@ -1243,14 +1720,23 @@ impl Commander {
             let weak = Rc::downgrade(self);
             remove.connect_clicked(move |_| {
                 if let Some(state) = weak.upgrade() {
-                    state.copy_queue.borrow_mut().remove(index);
+                    let removed = state.copy_queue.borrow_mut().remove(index);
+                    if let Err(error) = state.persist_queue() {
+                        if let Some(copy) = removed {
+                            state.copy_queue.borrow_mut().insert(index, copy);
+                        }
+                        state.show_error("Не удалось убрать задание", &error.to_string(), true);
+                    }
                     state.update_queue();
+                    if !state.has_waiting_copy() && !state.copying.get() {
+                        state.set_pause(false);
+                    }
                 }
             });
             row.append(&remove);
             self.queue_rows.append(&row);
         }
-        if !history.is_empty() {
+        if has_history {
             let show = gtk::Button::with_label("Открыть журнал операций");
             let weak = Rc::downgrade(self);
             show.connect_clicked(move |_| {
@@ -1279,6 +1765,7 @@ impl Commander {
         rows.set_margin_bottom(12);
         rows.set_margin_start(12);
         rows.set_margin_end(12);
+        self.append_recovery(&rows, &dialog);
         for entry in self.job_history.borrow().iter() {
             let label = gtk::Label::builder()
                 .label(&entry.description)
@@ -1296,7 +1783,20 @@ impl Commander {
                     .hexpand(true)
                     .selectable(true)
                     .build();
-                let retry = gtk::Button::with_label("Повторить");
+                let resumes = task.borrow().as_ref().is_some_and(|copy| {
+                    matches!(
+                        copy.job,
+                        Job::NetworkCopy {
+                            resume: Some(_),
+                            ..
+                        }
+                    )
+                });
+                let retry = gtk::Button::with_label(if resumes {
+                    "Докачать"
+                } else {
+                    "Повторить"
+                });
                 retry.set_valign(gtk::Align::Center);
                 retry.set_sensitive(task.borrow().is_some());
                 let entry = Rc::clone(entry);
@@ -1304,11 +1804,16 @@ impl Commander {
                 let window = dialog.downgrade();
                 retry.connect_clicked(move |_| {
                     if let Some(state) = state.upgrade() {
-                        if let Some(task) = entry.retries[index].1.take() {
+                        let slot = &entry.retries[index].1;
+                        let task = slot.take();
+                        if let Some(task) = task {
+                            if let Err(mut tasks) = state.push_copies(vec![task]) {
+                                slot.replace(tasks.pop());
+                                return;
+                            }
                             if let Some(window) = window.upgrade() {
                                 window.close();
                             }
-                            state.push_copy(task);
                         }
                     }
                 });
@@ -1317,6 +1822,12 @@ impl Commander {
                 rows.append(&row);
             }
             rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        if rows.first_child().is_none() {
+            let empty = gtk::Label::new(Some("Записей пока нет."));
+            empty.set_xalign(0.0);
+            empty.add_css_class("dim-label");
+            rows.append(&empty);
         }
         dialog.content_area().append(
             &gtk::ScrolledWindow::builder()
@@ -1331,13 +1842,36 @@ impl Commander {
     }
 
     fn start_next_copy(self: &Rc<Self>) -> bool {
-        if self.busy.get() {
+        if self.busy.get() || self.paused.get() {
             return false;
         }
+        if let Some(store) = self.queue_store.as_ref().filter(|store| store.has_active()) {
+            // Normally open() and the worker resolve this reference. If a
+            // checkpoint write failed, retry only from the explicit resume.
+            let result = store.restore_active(&mut self.copy_queue.borrow_mut());
+            if let Err(error) = result {
+                self.set_pause(true);
+                self.show_error("Не удалось восстановить очередь", &error.to_string(), true);
+                return false;
+            }
+            self.refresh_recovery();
+            self.update_queue();
+        }
         let next = self.copy_queue.borrow_mut().pop_front();
-        self.update_queue();
         if let Some(copy) = next {
-            self.start_job(copy.job, copy.items);
+            let active = match self.queue_store.as_ref().map_or(Ok(None), |store| {
+                store.begin(&copy, &self.copy_queue.borrow())
+            }) {
+                Ok(active) => active,
+                Err(error) => {
+                    self.copy_queue.borrow_mut().push_front(copy);
+                    self.set_pause(true);
+                    self.show_error("Не удалось сохранить очередь", &error.to_string(), true);
+                    return false;
+                }
+            };
+            self.update_queue();
+            self.start_job_with_active(copy.job, copy.items, active);
             return true;
         }
         false
@@ -1407,10 +1941,21 @@ impl Commander {
     }
 
     fn start_job(self: &Rc<Self>, job: Job, items: Vec<JobItem>) {
+        self.start_job_with_active(job, items, None);
+    }
+
+    fn start_job_with_active(
+        self: &Rc<Self>,
+        job: Job,
+        items: Vec<JobItem>,
+        active: Option<String>,
+    ) {
         if self.busy.replace(true) {
             return;
         }
         let copying = job.copy_destination().is_some();
+        let transferring = copying || matches!(&job, Job::Move { .. });
+        let remote_changed = copying || matches!(&job, Job::Remote(_));
         self.copying.set(copying);
         let count = items.len();
         let files = items
@@ -1422,36 +1967,50 @@ impl Commander {
         let operation = match &job {
             Job::Copy { target, .. } => format!("Копирование в {}", path_label(target)),
             Job::NetworkCopy { target, .. } => format!("Копирование в {}", target.label()),
-            Job::Move { target } => format!("Перемещение в {}", path_label(target)),
+            Job::ArchiveCopy { target, .. } => format!("Извлечение в {}", path_label(target)),
+            Job::Remote(action) => action.description(),
+            Job::Move { target, .. } => format!("Перемещение в {}", path_label(target)),
             Job::Trash => "В корзину".into(),
             Job::NewFolder { .. } => "Создание папки".into(),
         };
         self.set_status(&format!("Выполняю операцию, объектов: {count}…"));
         self.update_buttons();
+        let durable = active.is_some();
         let progress = Arc::new(JobProgress {
             policy: Arc::clone(&self.copy_policy),
+            recovery: self.queue_store.as_ref().map(|store| {
+                let journal = store.recovery();
+                match active {
+                    Some(id) => journal.start_with_id(id, operation.clone(), count),
+                    None => journal.start(operation.clone(), count),
+                }
+            }),
+            defer_recovery_finish: durable,
             ..JobProgress::default()
         });
+        if copying {
+            *self.active_copy.borrow_mut() = Some(Arc::clone(&progress));
+        }
+        self.update_pause();
         self.progress.set_fraction(0.0);
         self.progress
             .set_text(Some(&format!("Задание: 0 / {count} объектов")));
         self.progress.set_visible(true);
-        self.current_copy.set_text("Подготовка копирования…");
-        self.current_copy.set_visible(copying);
+        self.current_copy.set_text("Подготовка операции…");
+        self.current_copy.set_visible(transferring);
         self.file_progress.set_fraction(0.0);
         self.file_progress.set_text(Some("Текущий файл: 0%"));
-        self.file_progress.set_visible(copying);
+        self.file_progress.set_visible(transferring);
         self.cancel.set_sensitive(true);
         self.cancel.set_visible(true);
         let cancellation = progress.clone();
         let weak = Rc::downgrade(self);
         let cancel_handler = self.cancel.connect_clicked(move |button| {
-            cancellation.cancelled.store(true, Ordering::Relaxed);
-            cancellation.cancellable.cancel();
+            cancellation.cancel();
             button.set_sensitive(false);
             if let Some(state) = weak.upgrade() {
-                state.set_status(if copying {
-                    "Останавливаю копирование…"
+                state.set_status(if transferring {
+                    "Останавливаю операцию…"
                 } else {
                     "Отмена после завершения текущего объекта…"
                 });
@@ -1494,11 +2053,55 @@ impl Commander {
         let weak = Rc::downgrade(self);
         let retry_job = copying.then(|| job.clone());
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || run_all(job, items, &progress)).await;
+            let worker = Arc::clone(&progress);
+            let mut result = gio::spawn_blocking(move || run_all(job, items, &worker)).await;
             let Some(state) = weak.upgrade() else {
                 return;
             };
             timer.remove();
+            if durable {
+                let store = state.queue_store.as_ref().expect("durable copy store");
+                let journal = progress.recovery.as_ref().expect("durable copy journal");
+                match &mut result {
+                    Ok(report) if report.journal_error.is_none() => {
+                        // This report is final, even if the user cancelled its tail.
+                        store.settle_prefix(count);
+                        let finished = store
+                            .clear_active(&state.copy_queue.borrow())
+                            .and_then(|()| journal.finish());
+                        if let Err(error) = finished {
+                            report.journal_error = Some(error.to_string());
+                            if store.has_active() {
+                                state.set_pause(true);
+                            }
+                        }
+                    }
+                    incomplete => {
+                        if incomplete.is_ok() {
+                            // No side effect occurred for the item whose checkpoint
+                            // failed. A rename may already have made it visible on disk.
+                            store.settle_prefix(journal.checked());
+                        }
+                        let restored = store
+                            .restore_active(&mut state.copy_queue.borrow_mut())
+                            .and_then(|()| {
+                                if incomplete.is_ok() {
+                                    journal.finish()
+                                } else {
+                                    Ok(())
+                                }
+                            });
+                        state.set_pause(true);
+                        if let Err(error) = restored {
+                            state.show_error(
+                                "Не удалось восстановить очередь",
+                                &error.to_string(),
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
             state.cancel.disconnect(cancel_handler);
             state.cancel.set_visible(false);
             state.progress.set_visible(false);
@@ -1506,11 +2109,16 @@ impl Commander {
             state.file_progress.set_visible(false);
             state.busy.set(false);
             state.copying.set(false);
+            state.active_copy.borrow_mut().take();
+            if !state.has_waiting_copy() {
+                state.set_pause(false);
+            }
             state.update_buttons();
+            state.refresh_recovery();
             match result {
                 Ok(report) => {
                     let failed = report.failures.len();
-                    let text = if report.cancelled {
+                    let mut text = if report.cancelled {
                         format!(
                             "Отменено. Завершено: {}. Ошибок: {}. Пропущено: {}.",
                             report.done, failed, report.skipped
@@ -1523,24 +2131,35 @@ impl Commander {
                             report.done, failed, report.skipped
                         )
                     };
+                    if report.journal_error.is_some() {
+                        text.push_str(" Не удалось сохранить журнал операций.");
+                    }
                     state.set_status(&text);
                     {
                         let time = glib::DateTime::now_local()
                             .and_then(|time| time.format("%H:%M:%S"))
                             .unwrap_or_default();
-                        let errors = report
+                        let mut errors = report
                             .failures
                             .iter()
                             .take(5)
-                            .map(|(_, error)| error.as_str())
+                            .map(|failure| failure.message.as_str())
                             .collect::<Vec<_>>()
                             .join("\n\n");
+                        if let Some(error) = &report.journal_error {
+                            if !errors.is_empty() {
+                                errors.push_str("\n\n");
+                            }
+                            errors.push_str(&format!("Журнал операций: {error}"));
+                        }
                         let mut description = format!("{time} {operation}\n{text}\n{files}");
-                        if retry_job.is_none() && !errors.is_empty() {
+                        if (retry_job.is_none() || report.journal_error.is_some())
+                            && !errors.is_empty()
+                        {
                             description.push('\n');
                             description.push_str(&errors);
                         }
-                        if failed > 0 {
+                        if failed > 0 || report.journal_error.is_some() {
                             let mut detail = errors;
                             if failed > 5 {
                                 detail.push_str("\n\nПоказаны первые пять ошибок.");
@@ -1552,17 +2171,28 @@ impl Commander {
                             report
                                 .failures
                                 .into_iter()
-                                .map(|(item, error)| {
-                                    let label = format!("{} → {target}", item.0.label());
-                                    (
-                                        error,
-                                        RefCell::new(Some(QueuedCopy {
-                                            items: vec![item],
-                                            job: job.clone(),
-                                            label,
-                                        })),
-                                    )
-                                })
+                                .map(
+                                    |Failure {
+                                         item,
+                                         message,
+                                         partial,
+                                     }| {
+                                        let label = format!("{} → {target}", item.0.label());
+                                        let mut job = job.clone();
+                                        if let Job::NetworkCopy { resume, .. } = &mut job {
+                                            *resume = partial
+                                                .map(|partial| Arc::new(Mutex::new(Some(partial))));
+                                        }
+                                        (
+                                            message,
+                                            RefCell::new(Some(QueuedCopy {
+                                                items: vec![item],
+                                                job,
+                                                label,
+                                            })),
+                                        )
+                                    },
+                                )
                                 .collect()
                         } else {
                             Vec::new()
@@ -1592,7 +2222,7 @@ impl Commander {
                         let location = pane.location.borrow().clone();
                         if let Some(location) = location.filter(|location| {
                             location.local_path().is_some()
-                                || (copying && location.is_transfer_remote())
+                                || (remote_changed && location.is_transfer_remote())
                         }) {
                             state.load(i, location);
                         }
@@ -1619,6 +2249,7 @@ impl Commander {
             .secondary_text(path_label(&conflict.destination))
             .build();
         let all = gtk::CheckButton::with_label("Применить к остальным конфликтам очереди");
+        all.set_visible(conflict.remember);
         all.set_margin_start(16);
         all.set_margin_end(16);
         all.set_margin_bottom(12);
@@ -1640,7 +2271,7 @@ impl Commander {
                 gtk::ResponseType::Other(1) => CopyChoice::Replace,
                 _ => CopyChoice::Cancel,
             };
-            if all.is_active() && !matches!(choice, CopyChoice::Cancel) {
+            if conflict.remember && all.is_active() && !matches!(choice, CopyChoice::Cancel) {
                 policy.lock().unwrap().replace(choice);
             }
             let _ = sender.try_send(choice);

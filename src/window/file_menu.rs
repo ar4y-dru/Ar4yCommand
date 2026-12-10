@@ -113,6 +113,7 @@ const GROUPS: &[&[MenuItem]] = &[
 
 pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gtk::MenuButton {
     let menu = gio::Menu::new();
+    menu.append_item(&super::command_palette::menu_item(state, window));
     let search = gio::SimpleAction::new("search-files", None);
     let weak = Rc::downgrade(state);
     search.connect_activate(move |_, _| {
@@ -188,10 +189,16 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
     if pane.loading.get() {
         return;
     }
-    let Some(parent) = pane.local_dir() else {
-        state.set_status("Команда доступна в локальном каталоге.");
+    if matches!(command, Rename | RenameOne)
+        && pane
+            .location
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::locations::Location::is_transfer_remote)
+    {
+        super::remote_actions::rename(state, active, command == RenameOne);
         return;
-    };
+    }
     let mut selected = pane.selected_files();
     let comparison = matches!(command, Compare | Diff);
     if comparison && selected.len() == 1 && !state.panes[1 - active].loading.get() {
@@ -230,6 +237,14 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         return;
     }
     let first = selected[0].0.clone();
+    let parent = if let Some(parent) = pane.local_dir() {
+        parent
+    } else if matches!(command, Pack | PackHere) {
+        state.set_status("Для упаковки откройте папку с файлами.");
+        return;
+    } else {
+        first.parent().unwrap_or(&first).to_owned()
+    };
     let label = files::display(first.file_name().unwrap_or_default());
     let peer = &state.panes[1 - active];
     let destination = if peer.loading.get() {
@@ -274,14 +289,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
             selected,
             |files, value| commands::rename(files, value, false),
         ),
-        BatchRename => prompt(
-            state,
-            "Групповое переименование",
-            "Префикс для имён (например, фото-001.jpg)",
-            "файл-",
-            selected,
-            |files, value| commands::rename(files, value, true),
-        ),
+        BatchRename => super::batch_rename::open(state, selected),
         Link => path_prompt(
             state,
             "Создать символическую ссылку",
@@ -298,7 +306,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
             };
             path_prompt(
                 state,
-                "Упаковать (tar.gz)",
+                "Упаковать: укажите имя с .tar.gz или .zip",
                 &format!("{label}.tar.gz"),
                 dest,
                 selected,
@@ -311,7 +319,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
             &format!("{label}.extracted"),
             destination,
             selected,
-            |files, path| commands::extract(&files[0].0, path),
+            |files, path| commands::extract(&files[0].0, files[0].1, path),
         ),
         Test => execute(state, "Проверка архивов", selected, commands::test_archives),
         Compare | Diff => execute(
@@ -495,7 +503,7 @@ fn prompt(
     entry.select_region(0, end);
 }
 
-fn execute(
+pub(super) fn execute(
     state: &Rc<Commander>,
     title: &str,
     selected: Vec<commands::Selected>,

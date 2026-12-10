@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+
+cd -- "$(dirname -- "$0")/.."
+sh -n install.sh
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# Point a disposable copy at a fixture, not the host's /etc/os-release.
+# shellcheck disable=SC2016
+sed 's| /etc/os-release| "$(dirname -- "$0")/os-release"|g' install.sh > "$stage/install.sh"
+cat > "$stage/uname" <<'EOF'
+#!/bin/sh
+case "$1" in
+    -s) echo Linux ;;
+    -m) echo "$TEST_ARCH" ;;
+    *) exit 1 ;;
+esac
+EOF
+printf '#!/bin/sh\nexit 1\n' > "$stage/apt-get"
+cp "$stage/apt-get" "$stage/dnf"
+cp "$stage/apt-get" "$stage/pacman"
+chmod +x "$stage/uname" "$stage/apt-get" "$stage/dnf" "$stage/pacman"
+export PATH="$stage:$PATH"
+
+plan() {
+    printf 'ID=%s\nVERSION_ID=%s\n' "$2" "$3" > "$stage/os-release"
+    TEST_ARCH=$1 sh "$stage/install.sh" --print-plan --version "$4" ${6:+"$6"} | grep -Fx -- "$5"
+}
+plan x86_64 linuxmint 22.3 v0.2.8 'deb ar4ycommander_0.2.8_amd64.deb'
+plan x86_64 debian 12 v0.2.2 'deb ar4ycommander_0.2.2_debian12_amd64.deb'
+plan x86_64 fedora 44 v0.2.8 'rpm ar4ycommander-0.2.8-1.fc44.x86_64.rpm'
+plan x86_64 arch '' v0.2.8 'arch ar4ycommander-0.2.8-1-x86_64.pkg.tar.zst'
+plan x86_64 arch '' v0.2.3 'flatpak com.ar4y.Ar4yCommander-x86_64.flatpak'
+plan x86_64 linuxmint 22.3 v0.2.9 'deb ar4ycommander_0.2.9_amd64.deb'
+plan x86_64 arch '' v0.2.9 'arch ar4ycommander-0.2.9-1-x86_64.pkg.tar.zst'
+plan aarch64 ubuntu 24.04 v0.2.9 'deb ar4ycommander_0.2.9_arm64.deb'
+plan aarch64 debian 12 v0.2.9 'deb ar4ycommander_0.2.9_debian12_arm64.deb'
+plan aarch64 fedora 44 v0.2.9 'rpm ar4ycommander-0.2.9-1.fc44.aarch64.rpm'
+plan aarch64 arch '' v0.2.9 'flatpak com.ar4y.Ar4yCommander-aarch64.flatpak'
+plan aarch64 ubuntu 24.04 v0.2.9 'flatpak com.ar4y.Ar4yCommander-aarch64.flatpak' --flatpak
+if TEST_ARCH=aarch64 sh "$stage/install.sh" --print-plan --version v0.2.8 > "$stage/error" 2>&1; then
+    echo 'A published x86-64-only release must not select an ARM64 asset.' >&2
+    exit 1
+fi
+grep -F 'нет сборок ARM64' "$stage/error"

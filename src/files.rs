@@ -1,19 +1,23 @@
 use gtk::{gio, prelude::*};
 use rustix::fs::{self as rx, AtFlags, Dir, Mode, OFlags, RenameFlags};
 use std::{
+    collections::HashMap,
     ffi::{CStr, OsStr, OsString},
     fs::{self, File, FileTimes, OpenOptions},
     io::{self, Read},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
+    os::{
+        fd::AsFd,
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
+        },
     },
     path::{Path, PathBuf},
 };
 
 use crate::locations::{Entry, Kind, Listing, Location};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileIdentity {
     device: u64,
     inode: u64,
@@ -24,12 +28,28 @@ pub struct FileIdentity {
 pub struct DirectoryIdentity(u64, u64);
 
 impl DirectoryIdentity {
+    pub(crate) fn record(self) -> (u64, u64) {
+        (self.0, self.1)
+    }
+
+    pub(crate) fn from_record((device, inode): (u64, u64)) -> Self {
+        Self(device, inode)
+    }
+
     pub fn from_path(path: &Path) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_dir() {
             return Err(io::Error::other("Папка назначения изменилась."));
         }
         Ok(Self(metadata.dev(), metadata.ino()))
+    }
+
+    fn verify_fd(self, fd: impl AsFd) -> io::Result<()> {
+        let stat = rx::fstat(fd)?;
+        if Self(stat.st_dev, stat.st_ino) != self {
+            return Err(io::Error::other("Папка назначения изменилась."));
+        }
+        Ok(())
     }
 
     pub fn verify(self, path: &Path) -> io::Result<()> {
@@ -41,7 +61,19 @@ impl DirectoryIdentity {
 }
 
 impl FileIdentity {
-    fn from_metadata(metadata: &fs::Metadata) -> Self {
+    pub(crate) fn record(self) -> (u64, u64, i64, i64) {
+        (self.device, self.inode, self.changed.0, self.changed.1)
+    }
+
+    pub(crate) fn from_record((device, inode, seconds, nanos): (u64, u64, i64, i64)) -> Self {
+        Self {
+            device,
+            inode,
+            changed: (seconds, nanos),
+        }
+    }
+
+    pub(crate) fn from_metadata(metadata: &fs::Metadata) -> Self {
         Self {
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -86,7 +118,14 @@ pub fn display(value: &OsStr) -> String {
 }
 
 pub fn scan(path: &Path, show_hidden: bool) -> io::Result<Listing> {
+    scan_within(path, show_hidden, None)
+}
+
+pub fn scan_within(path: &Path, show_hidden: bool, anchor: Option<&Path>) -> io::Result<Listing> {
     let path = path.canonicalize()?;
+    if anchor.is_some_and(|root| !path.starts_with(root)) {
+        return Err(io::Error::other("Ссылка ведёт за пределы связанной папки."));
+    }
     let mut rows = Vec::new();
     let mut vanished = 0;
     for item in fs::read_dir(&path)? {
@@ -124,6 +163,7 @@ pub fn scan(path: &Path, show_hidden: bool) -> io::Result<Listing> {
                 size: (kind == Kind::File).then_some(metadata.len()),
                 modified: metadata.modified().ok(),
                 identity: Some(FileIdentity::from_metadata(&metadata)),
+                remote_identity: None,
             },
         ));
     }
@@ -140,6 +180,40 @@ pub fn scan(path: &Path, show_hidden: bool) -> io::Result<Listing> {
     })
 }
 
+pub fn scan_results(results: std::sync::Arc<crate::locations::SearchResults>) -> Listing {
+    let mut entries = Vec::with_capacity(results.paths.len());
+    let mut vanished = 0;
+    for path in &results.paths {
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            vanished += 1;
+            continue;
+        };
+        let kind = if metadata.is_dir() {
+            Kind::Directory
+        } else if metadata.is_file() {
+            Kind::File
+        } else if metadata.is_symlink() {
+            Kind::Link
+        } else {
+            Kind::Other
+        };
+        entries.push(Entry {
+            location: Location::Local(path.clone()),
+            name: display(path.strip_prefix(&results.root).unwrap_or(path).as_os_str()),
+            kind,
+            size: (kind == Kind::File).then_some(metadata.len()),
+            modified: metadata.modified().ok(),
+            identity: Some(FileIdentity::from_metadata(&metadata)),
+            remote_identity: None,
+        });
+    }
+    Listing {
+        location: Location::Results(results),
+        entries,
+        vanished,
+    }
+}
+
 pub fn make_dir(parent: &Path, name: &str) -> io::Result<()> {
     if name.trim().is_empty() || matches!(name, "." | "..") || name.contains(['/', '\0']) {
         return Err(io::Error::new(
@@ -148,6 +222,66 @@ pub fn make_dir(parent: &Path, name: &str) -> io::Result<()> {
         ));
     }
     fs::create_dir(parent.join(name))
+}
+
+pub const COMMENT_LIMIT: usize = 4096;
+const COMMENT: &str = "user.ar4ycommander.comment";
+
+fn comment_file(path: &Path, identity: FileIdentity) -> io::Result<File> {
+    identity.verify(path)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(io::Error::other("Комментарии доступны для файлов и папок."));
+    }
+    let fd = rx::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let file = File::from(fd);
+    if FileIdentity::from_metadata(&file.metadata()?) != identity {
+        return Err(io::Error::other("Объект изменился. Выберите его заново."));
+    }
+    Ok(file)
+}
+
+pub fn read_comment(path: &Path, identity: FileIdentity) -> io::Result<String> {
+    let file = comment_file(path, identity)?;
+    let mut bytes = [0; COMMENT_LIMIT];
+    match rx::fgetxattr(file, COMMENT, &mut bytes[..]) {
+        Ok(size) => String::from_utf8(bytes[..size].to_vec()).map_err(io::Error::other),
+        Err(rustix::io::Errno::NODATA) => Ok(String::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn write_comment(path: &Path, identity: FileIdentity, text: &str) -> io::Result<()> {
+    if text.len() > COMMENT_LIMIT {
+        return Err(io::Error::other("Комментарий превышает 4096 байт."));
+    }
+    let file = comment_file(path, identity)?;
+    if text.is_empty() {
+        match rx::fremovexattr(file, COMMENT) {
+            Ok(()) | Err(rustix::io::Errno::NODATA) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    } else {
+        rx::fsetxattr(file, COMMENT, text.as_bytes(), rx::XattrFlags::empty())?;
+        Ok(())
+    }
+}
+
+fn copy_comment(source: impl AsFd, destination: impl AsFd) {
+    let mut bytes = [0; COMMENT_LIMIT];
+    if let Ok(size) = rx::fgetxattr(source, COMMENT, &mut bytes[..]) {
+        // Copy only our own attribute. Filesystems without xattrs can still copy the data.
+        let _ = rx::fsetxattr(
+            destination,
+            COMMENT,
+            &bytes[..size],
+            rx::XattrFlags::empty(),
+        );
+    }
 }
 
 pub(crate) fn publish(source: &Path, destination: &Path) -> io::Result<()> {
@@ -184,40 +318,122 @@ pub fn move_into(source: &Path, directory: &Path) -> io::Result<()> {
 
 pub fn move_selected(
     source: &Path,
-    directory: &Path,
     identity: FileIdentity,
-) -> Result<(), String> {
+    directory: &Path,
+    destination: DirectoryIdentity,
+    control: &mut TransferControl<'_, '_>,
+) -> io::Result<()> {
+    identity.verify(source)?;
+    destination.verify(directory)?;
+    check_cancel(control.cancelled)?;
     let error = match move_into(source, directory) {
         Ok(()) => return Ok(()),
         Err(error) => error,
     };
     if error.kind() != io::ErrorKind::CrossesDevices && !rename_unsupported(&error) {
-        return Err(error.to_string());
+        return Err(error);
     }
-    if !fs::symlink_metadata(source)
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err(
-            "Для этой папки или ссылки используйте копирование и отдельно проверьте результат."
-                .into(),
-        );
+    identity.verify(source)?;
+    let before = if fs::symlink_metadata(source)?.is_dir() {
+        Some(tree_snapshot(source, control.cancelled)?)
+    } else {
+        None
+    };
+    let copied = copy_staged(
+        (source, identity),
+        (directory, destination),
+        CopyIntent::Ordinary,
+        true,
+        control,
+        &mut |_| CopyChoice::Skip,
+    )?;
+    if !copied {
+        return Err(io::ErrorKind::AlreadyExists.into());
     }
-    identity.verify(source).map_err(|error| error.to_string())?;
-    copy_into(source, directory).map_err(|error| error.to_string())?;
-    identity
-        .verify(source)
-        .map_err(|error| format!("Копия создана. Исходный файл оставлен на месте: {error}"))?;
+    let source_kept = |error: io::Error| {
+        io::Error::other(format!(
+            "Копия создана. Исходный объект оставлен на месте: {error}"
+        ))
+    };
+    // Don't remove the source until the final name has been persisted.
+    let synced = (|| -> io::Result<()> {
+        destination.verify(directory)?;
+        let fd = rx::open(
+            directory,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        destination.verify_fd(&fd)?;
+        File::from(fd).sync_all()
+    })();
+    synced.map_err(source_kept)?;
+    identity.verify(source).map_err(source_kept)?;
+    if let Some(before) = before {
+        let after = tree_snapshot(source, control.cancelled).map_err(source_kept)?;
+        if before != after {
+            return Err(source_kept(source_changed()));
+        }
+    }
+    check_cancel(control.cancelled).map_err(source_kept)?;
+    identity.verify(source).map_err(source_kept)?;
     trash(source).map_err(|error| {
-        format!("Копия создана. Не удалось отправить исходный файл в корзину: {error}")
+        io::Error::other(format!(
+            "Копия создана. Не удалось отправить исходный объект в корзину: {error}"
+        ))
     })
 }
 
-pub fn copy_into(source: &Path, directory: &Path) -> io::Result<()> {
-    copy_with_progress(source, directory, &mut None)
+fn tree_snapshot(
+    root: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<std::collections::BTreeMap<PathBuf, FileIdentity>> {
+    let mut pending = vec![root.to_owned()];
+    let mut entries = std::collections::BTreeMap::new();
+    while let Some(path) = pending.pop() {
+        check_cancel(cancelled)?;
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.is_dir() {
+            for child in fs::read_dir(&path)? {
+                check_cancel(cancelled)?;
+                pending.push(child?.path());
+                if pending.len() + entries.len() > 100_000 {
+                    return Err(io::Error::other(
+                        "Слишком много объектов для проверки перемещения. Используйте F5.",
+                    ));
+                }
+            }
+        }
+        entries.insert(path, FileIdentity::from_metadata(&metadata));
+    }
+    Ok(entries)
 }
 
 pub type CopyProgress<'a> = dyn FnMut(&OsStr, u64, u64) + 'a;
+
+pub(crate) type StageRecorder<'a> = dyn Fn(&Path) -> io::Result<()> + 'a;
+
+pub(crate) fn staging_dir(
+    directory: &Path,
+    prefix: &str,
+    record_stage: Option<&StageRecorder<'_>>,
+) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    if let Some(record) = record_stage {
+        let name = format!("{prefix}{}", gtk::glib::uuid_string_random());
+        record(&directory.join(&name))?;
+        // The name is already random and recorded, and mkdir never overwrites.
+        builder.prefix(&name).rand_bytes(0).tempdir_in(directory)
+    } else {
+        builder.prefix(prefix).tempdir_in(directory)
+    }
+}
+
+pub(crate) struct TransferControl<'a, 'f> {
+    pub progress: &'a mut Option<&'f mut CopyProgress<'f>>,
+    pub cancelled: &'a dyn Fn() -> bool,
+    pub record_stage: Option<&'a StageRecorder<'a>>,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum CopyChoice {
@@ -230,59 +446,57 @@ pub(crate) enum CopyChoice {
 pub(crate) struct CopyConflict {
     pub destination: PathBuf,
     pub can_replace: bool,
+    pub remember: bool,
 }
 
-pub fn copy_with_progress(
-    source: &Path,
-    directory: &Path,
-    progress: &mut Option<&mut CopyProgress<'_>>,
-) -> io::Result<()> {
-    copy_interruptible(source, directory, progress, &|| false)
-}
-
-pub fn copy_interruptible(
-    source: &Path,
-    directory: &Path,
-    progress: &mut Option<&mut CopyProgress<'_>>,
-    cancelled: &dyn Fn() -> bool,
-) -> io::Result<()> {
-    let directory = directory.canonicalize()?;
-    let destination = destination_for(source, &directory)?;
-    // This check avoids unnecessary I/O; the final commit still enforces NOREPLACE atomically.
-    match fs::symlink_metadata(&destination) {
-        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        Err(error) => return Err(error),
-    }
-    let staging = stage_copy(source, &directory, progress, cancelled)?;
-    check_cancel(cancelled)?;
-    publish_copy(&staging.path().join("item"), &destination, publish)
+#[derive(Clone, Copy)]
+pub(crate) enum CopyIntent {
+    Ordinary,
+    // None means that the name was absent in the other panel.
+    Compared(Option<FileIdentity>),
 }
 
 pub(crate) fn copy_with_conflicts(
-    source: &Path,
-    directory: &Path,
-    identity: DirectoryIdentity,
-    progress: &mut Option<&mut CopyProgress<'_>>,
-    cancelled: &dyn Fn() -> bool,
+    source: (&Path, FileIdentity),
+    target: (&Path, DirectoryIdentity),
+    intent: CopyIntent,
+    control: &mut TransferControl<'_, '_>,
+    resolve: &mut dyn FnMut(CopyConflict) -> CopyChoice,
+) -> io::Result<bool> {
+    copy_staged(source, target, intent, false, control, resolve)
+}
+
+fn copy_staged(
+    (source, source_identity): (&Path, FileIdentity),
+    (directory, identity): (&Path, DirectoryIdentity),
+    intent: CopyIntent,
+    moving: bool,
+    control: &mut TransferControl<'_, '_>,
     resolve: &mut dyn FnMut(CopyConflict) -> CopyChoice,
 ) -> io::Result<bool> {
     identity.verify(directory)?;
     let directory = directory.canonicalize()?;
     identity.verify(&directory)?;
-    let source_identity = FileIdentity::from_path(source)?;
     let mut destination = destination_for(source, &directory)?;
     let mut staging = None;
     let mut copy_number = 1;
     let mut keep_both = false;
     loop {
-        check_cancel(cancelled)?;
+        check_cancel(control.cancelled)?;
         identity.verify(&directory)?;
         let destination_meta = match fs::symlink_metadata(&destination) {
             Ok(meta) => Some(meta),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
+        if let CopyIntent::Compared(expected) = intent {
+            if !keep_both && destination_meta.as_ref().map(FileIdentity::from_metadata) != expected
+            {
+                return Err(io::Error::other(
+                    "Назначение изменилось. Сравните папки заново.",
+                ));
+            }
+        }
         let mut replacement = None;
         if let Some(meta) = destination_meta {
             if !keep_both {
@@ -293,6 +507,7 @@ pub(crate) fn copy_with_conflicts(
                 match resolve(CopyConflict {
                     destination: destination.clone(),
                     can_replace,
+                    remember: matches!(intent, CopyIntent::Ordinary),
                 }) {
                     CopyChoice::Skip => return Ok(false),
                     CopyChoice::KeepBoth => keep_both = true,
@@ -317,13 +532,14 @@ pub(crate) fn copy_with_conflicts(
             Some(staging) => staging,
             None => {
                 source_identity.verify(source)?;
-                staging.insert(stage_copy(source, &directory, progress, cancelled)?)
+                staging.insert(stage_copy(source, &directory, moving, control)?)
             }
         }
         .path()
         .join("item");
-        check_cancel(cancelled)?;
+        check_cancel(control.cancelled)?;
         identity.verify(&directory)?;
+        source_identity.verify(source)?;
         if let Some(replacement) = replacement {
             if !fs::symlink_metadata(&staged)?.is_file() {
                 return Err(io::Error::other("Исходный файл изменился."));
@@ -340,7 +556,7 @@ pub(crate) fn copy_with_conflicts(
     }
 }
 
-fn copy_name(source: &Path, directory: &Path, number: usize) -> io::Result<PathBuf> {
+pub(crate) fn copy_name(source: &Path, directory: &Path, number: usize) -> io::Result<PathBuf> {
     let stem = source.file_stem().ok_or(io::ErrorKind::InvalidInput)?;
     let suffix = format!(" (копия {number})");
     let limit = rx::statvfs(directory)?.f_namemax as usize;
@@ -369,8 +585,8 @@ fn copy_name(source: &Path, directory: &Path, number: usize) -> io::Result<PathB
 fn stage_copy(
     source: &Path,
     directory: &Path,
-    progress: &mut Option<&mut CopyProgress<'_>>,
-    cancelled: &dyn Fn() -> bool,
+    moving: bool,
+    control: &mut TransferControl<'_, '_>,
 ) -> io::Result<tempfile::TempDir> {
     let source_parent = rx::open(
         source.parent().ok_or(io::ErrorKind::InvalidInput)?,
@@ -392,32 +608,33 @@ fn stage_copy(
     }
 
     // Keep incomplete trees hidden, and only expose a completed copy via atomic rename.
-    let staging = tempfile::Builder::new()
-        .prefix(".ar4y-copy-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(directory)?;
+    let staging = staging_dir(directory, ".ar4y-copy-", control.record_stage)?;
     let staged = staging.path().join("item");
     let stat = rx::stat(staging.path())?;
-    copy_entry(
-        &source_parent,
-        name,
-        &staged,
-        &mut vec![(stat.st_dev, stat.st_ino)],
-        progress,
-        cancelled,
-    )?;
+    let mut tree = CopyTree {
+        ancestors: vec![(stat.st_dev, stat.st_ino)],
+        hard_links: HashMap::new(),
+        moving,
+    };
+    copy_entry(&source_parent, name, &staged, &mut tree, control)?;
+    if moving {
+        File::open(staging.path())?.sync_all()?;
+    }
     Ok(staging)
 }
 
 fn check_cancel(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
     if cancelled() {
-        Err(io::Error::other("Копирование отменено."))
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Операция отменена.",
+        ))
     } else {
         Ok(())
     }
 }
 
-fn publish_copy(
+pub(crate) fn publish_copy(
     staged: &Path,
     destination: &Path,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
@@ -439,57 +656,154 @@ fn rename_unsupported(error: &io::Error) -> bool {
     )
 }
 
+struct CopyTree {
+    ancestors: Vec<(u64, u64)>,
+    hard_links: HashMap<(u64, u64), (PathBuf, rx::Stat)>,
+    moving: bool,
+}
+
+fn same_source(left: &rx::Stat, right: &rx::Stat) -> bool {
+    left.st_dev == right.st_dev
+        && left.st_ino == right.st_ino
+        && left.st_mode == right.st_mode
+        && left.st_size == right.st_size
+        && (left.st_mtime, left.st_mtime_nsec) == (right.st_mtime, right.st_mtime_nsec)
+        && (left.st_ctime, left.st_ctime_nsec) == (right.st_ctime, right.st_ctime_nsec)
+}
+
+fn source_changed() -> io::Error {
+    io::Error::other("Исходный объект изменился во время копирования.")
+}
+
+pub(crate) fn verify_copied_file(
+    mut input: &File,
+    before: &fs::Metadata,
+    copied: u64,
+) -> io::Result<()> {
+    // Reaching st_size doesn't imply EOF (e.g. procfs can report zero for a
+    // readable file). Never publish the prefix as though it were the whole file.
+    match input.read_exact(&mut [0]) {
+        Ok(()) => {
+            return Err(io::Error::other(
+                "Размер исходного файла не соответствует его содержимому.",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {}
+        Err(error) => return Err(error),
+    }
+    let after = input.metadata()?;
+    if copied != before.len()
+        || after.len() != before.len()
+        || FileIdentity::from_metadata(before) != FileIdentity::from_metadata(&after)
+        || (before.mtime(), before.mtime_nsec()) != (after.mtime(), after.mtime_nsec())
+    {
+        return Err(source_changed());
+    }
+    Ok(())
+}
+
 fn copy_entry(
-    parent: &rustix::fd::OwnedFd,
+    parent: impl AsFd,
     name: &OsStr,
     destination: &Path,
-    ancestors: &mut Vec<(u64, u64)>,
-    progress: &mut Option<&mut CopyProgress<'_>>,
-    cancelled: &dyn Fn() -> bool,
+    tree: &mut CopyTree,
+    control: &mut TransferControl<'_, '_>,
 ) -> io::Result<()> {
-    check_cancel(cancelled)?;
+    let parent = parent.as_fd();
+    check_cancel(control.cancelled)?;
     let stat = rx::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    match rx::FileType::from_raw_mode(stat.st_mode) {
+    let id = (stat.st_dev, stat.st_ino);
+    let ty = rx::FileType::from_raw_mode(stat.st_mode);
+    let remember_link = tree.moving
+        && stat.st_nlink > 1
+        && matches!(ty, rx::FileType::RegularFile | rx::FileType::Symlink);
+    if remember_link {
+        if let Some((first, before)) = tree.hard_links.get(&id) {
+            if !same_source(before, &stat) {
+                return Err(source_changed());
+            }
+            // Deliberately don't dereference a hard-linked symbolic link.
+            rx::linkat(rx::CWD, first, rx::CWD, destination, AtFlags::empty())?;
+            if !same_source(&stat, &rx::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?) {
+                return Err(source_changed());
+            }
+            return Ok(());
+        }
+    }
+    match ty {
         rx::FileType::Directory => {
-            let fd = rx::openat(
+            let input = File::from(rx::openat(
                 parent,
                 name,
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
-            )?;
-            let stat = rx::fstat(&fd)?;
-            let id = (stat.st_dev, stat.st_ino);
-            if ancestors.len() > 256 || ancestors.contains(&id) {
+            )?);
+            if !same_source(&stat, &rx::fstat(&input)?) {
+                return Err(source_changed());
+            }
+            let metadata = tree.moving.then(|| input.metadata()).transpose()?;
+            if tree.ancestors.len() > 256 || tree.ancestors.contains(&id) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Цикл или слишком глубокое дерево каталогов",
                 ));
             }
-            // Do not expose a private source directory through broader destination permissions.
+            // Populate with private permissions, then restore metadata for F6.
             fs::DirBuilder::new().mode(0o700).create(destination)?;
-            ancestors.push(id);
-            for item in Dir::read_from(&fd)? {
+            tree.ancestors.push(id);
+            for item in Dir::read_from(&input)? {
+                check_cancel(control.cancelled)?;
                 let item = item?;
                 let name: &CStr = item.file_name();
                 if matches!(name.to_bytes(), b"." | b"..") {
                     continue;
                 }
                 let name = OsStr::from_bytes(name.to_bytes());
-                copy_entry(
-                    &fd,
-                    name,
-                    &destination.join(name),
-                    ancestors,
-                    progress,
-                    cancelled,
-                )?;
+                copy_entry(&input, name, &destination.join(name), tree, control)?;
             }
-            ancestors.pop();
-            Ok(())
+            tree.ancestors.pop();
+            let output = File::from(rx::open(
+                destination,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?);
+            if let Some(metadata) = metadata {
+                preserve_move_metadata(&input, &output, &metadata)?;
+                output.sync_all()?;
+            } else {
+                copy_comment(&input, &output);
+            }
         }
         rx::FileType::Symlink => {
             let target = rx::readlinkat(parent, name, Vec::new())?;
-            symlink(OsStr::from_bytes(target.as_bytes()), destination)
+            symlink(OsStr::from_bytes(target.as_bytes()), destination)?;
+            if tree.moving {
+                let output = fs::symlink_metadata(destination)?;
+                if output.uid() != stat.st_uid || output.gid() != stat.st_gid {
+                    rx::chownat(
+                        rx::CWD,
+                        destination,
+                        Some(rx::Uid::from_raw(stat.st_uid)),
+                        Some(rx::Gid::from_raw(stat.st_gid)),
+                        AtFlags::SYMLINK_NOFOLLOW,
+                    )?;
+                }
+                rx::utimensat(
+                    rx::CWD,
+                    destination,
+                    &rx::Timestamps {
+                        last_access: rx::Timespec {
+                            tv_sec: stat.st_atime,
+                            tv_nsec: stat.st_atime_nsec as i64,
+                        },
+                        last_modification: rx::Timespec {
+                            tv_sec: stat.st_mtime,
+                            tv_nsec: stat.st_mtime_nsec as i64,
+                        },
+                    },
+                    AtFlags::SYMLINK_NOFOLLOW,
+                )?;
+            }
         }
         rx::FileType::RegularFile => {
             let fd = rx::openat(
@@ -498,54 +812,159 @@ fn copy_entry(
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
                 Mode::empty(),
             )?;
+            if !same_source(&stat, &rx::fstat(&fd)?) {
+                return Err(source_changed());
+            }
             let mut input = File::from(fd);
             let metadata = input.metadata()?;
-            if !metadata.is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Тип исходного файла изменился",
-                ));
-            }
-            // The destination umask applies; ownership and set-id bits don't transfer.
+            // F5 honors the umask. In the private F6 staging tree we restore the mode later.
             let mut output = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(metadata.permissions().mode() & 0o777)
+                .mode(if tree.moving {
+                    0o600
+                } else {
+                    metadata.mode() & 0o777
+                })
                 .open(destination)?;
-            if let Some(update) = progress {
-                let mut copied = 0;
-                let total = metadata.len();
+            let total = metadata.len();
+            let mut copied = 0;
+            if let Some(update) = control.progress.as_mut() {
                 update(name, copied, total);
-                loop {
-                    check_cancel(cancelled)?;
-                    let chunk = io::copy(&mut (&mut input).take(4 * 1024 * 1024), &mut output)?;
-                    if chunk == 0 {
-                        break;
-                    }
-                    copied += chunk;
+            }
+            while copied < total {
+                check_cancel(control.cancelled)?;
+                let chunk = io::copy(
+                    &mut (&mut input).take((total - copied).min(4 * 1024 * 1024)),
+                    &mut output,
+                )?;
+                if chunk == 0 {
+                    return Err(source_changed());
+                }
+                copied += chunk;
+                if let Some(update) = control.progress.as_mut() {
                     update(name, copied, total);
                 }
-            } else {
-                io::copy(&mut input, &mut output)?;
             }
-            if let Ok(modified) = metadata.modified() {
-                match output.set_times(FileTimes::new().set_modified(modified)) {
-                    // Some mounted volumes allow data writes but reject setting the timestamp.
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
-                        ) => {}
-                    result => result?,
+            check_cancel(control.cancelled)?;
+            verify_copied_file(&input, &metadata, copied)?;
+            if tree.moving {
+                preserve_move_metadata(&input, &output, &metadata)?;
+            } else {
+                copy_comment(&input, &output);
+                if let Ok(modified) = metadata.modified() {
+                    match output.set_times(FileTimes::new().set_modified(modified)) {
+                        // Some mounted volumes allow data writes but reject setting the timestamp.
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+                            ) => {}
+                        result => result?,
+                    }
                 }
             }
-            Ok(())
+            // Surface delayed write/space errors before replacing anything.
+            output.sync_all()?;
         }
-        _ => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Специальные файлы не копируются",
-        )),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Специальные файлы не копируются",
+            ));
+        }
     }
+    if !same_source(&stat, &rx::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?) {
+        return Err(source_changed());
+    }
+    if remember_link {
+        tree.hard_links.insert(id, (destination.to_owned(), stat));
+    }
+    Ok(())
+}
+
+fn xattr_names(file: &File) -> io::Result<Vec<u8>> {
+    match rx::flistxattr_query(file) {
+        Ok(0) | Err(rustix::io::Errno::OPNOTSUPP) => Ok(Vec::new()),
+        Ok(size) => {
+            let mut names = vec![0; size];
+            let used = rx::flistxattr(file, &mut names[..])?;
+            names.truncate(used);
+            Ok(names)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn posix_acl(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"system.posix_acl_access" | b"system.posix_acl_default"
+    )
+}
+
+fn preserve_move_metadata(source: &File, target: &File, metadata: &fs::Metadata) -> io::Result<()> {
+    let names = xattr_names(source)?;
+    let mode = metadata.mode() & 0o7777;
+    // Do not recreate privileged file capabilities or set-id executables in a
+    // different security context. Refuse F6 rather than silently dropping them.
+    if (!metadata.is_dir() && mode & 0o6000 != 0)
+        || names
+            .split(|&byte| byte == 0)
+            .any(|name| name == b"security.capability")
+    {
+        return Err(io::Error::other(
+            "Нельзя безопасно перенести файл с привилегиями между томами. Исходник не изменён.",
+        ));
+    }
+    let existing = target.metadata()?;
+    if existing.uid() != metadata.uid() || existing.gid() != metadata.gid() {
+        rx::fchown(
+            target,
+            Some(rx::Uid::from_raw(metadata.uid())),
+            Some(rx::Gid::from_raw(metadata.gid())),
+        )?;
+    }
+    if target.metadata()?.mode() & 0o7777 != mode {
+        rx::fchmod(target, Mode::from_bits_truncate(mode))?;
+    }
+    // Remove any default or access ACL inherited from the destination's parent.
+    let destination_names = xattr_names(target)?;
+    for name in destination_names
+        .split(|&byte| byte == 0)
+        .filter(|name| posix_acl(name))
+    {
+        if !names.split(|&byte| byte == 0).any(|source| source == name) {
+            rx::fremovexattr(target, OsStr::from_bytes(name))?;
+        }
+    }
+    for name in names
+        .split(|&byte| byte == 0)
+        .filter(|name| name.starts_with(b"user.") || posix_acl(name))
+    {
+        let name = OsStr::from_bytes(name);
+        let len = rx::fgetxattr_query(source, name)?;
+        let mut value = vec![0; len];
+        let used = rx::fgetxattr(source, name, &mut value[..])?;
+        if used != len {
+            return Err(source_changed());
+        }
+        rx::fsetxattr(target, name, &value, rx::XattrFlags::empty())?;
+    }
+    let actual = target.metadata()?;
+    if actual.mode() & 0o7777 != mode
+        || actual.uid() != metadata.uid()
+        || actual.gid() != metadata.gid()
+    {
+        return Err(io::Error::other(
+            "Том назначения не сохранил права или владельца. Исходник не изменён.",
+        ));
+    }
+    target.set_times(
+        FileTimes::new()
+            .set_accessed(metadata.accessed()?)
+            .set_modified(metadata.modified()?),
+    )
 }
 
 pub fn trash(path: &Path) -> Result<(), gtk::glib::Error> {

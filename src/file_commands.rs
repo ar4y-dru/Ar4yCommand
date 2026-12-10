@@ -1,7 +1,9 @@
 use std::{
+    collections::HashSet,
     ffi::OsString,
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    os::fd::AsFd,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -65,14 +67,193 @@ pub fn rename(selected: &[Selected], text: &str, batch: bool) -> io::Result<Stri
     Ok(format!("Переименовано: {}", changes.len()))
 }
 
+pub struct RenameRule {
+    pub mask: String,
+    pub find: String,
+    pub replacement: String,
+    pub regex: bool,
+    pub start: u32,
+    pub digits: usize,
+}
+
+fn render_name(rule: &RenameRule, path: &Path, number: u32) -> io::Result<String> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| invalid("Маски поддерживают только имена в UTF-8."))?;
+    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let counter = format!("{number:0width$}", width = rule.digits.min(10));
+    let mut rendered = String::new();
+    // Substitute only tokens in the mask, never tokens that were part of a file name.
+    let mut rest = rule.mask.as_str();
+    while let Some(index) = rest.find('[') {
+        rendered.push_str(&rest[..index]);
+        rest = &rest[index..];
+        if let Some(value) = rest.strip_prefix("[N]") {
+            rendered.push_str(stem);
+            rest = value;
+        } else if let Some(value) = rest.strip_prefix("[E]") {
+            if !extension.is_empty() {
+                rendered.push('.');
+                rendered.push_str(extension);
+            }
+            rest = value;
+        } else if let Some(value) = rest.strip_prefix("[C]") {
+            rendered.push_str(&counter);
+            rest = value;
+        } else {
+            rendered.push('[');
+            rest = &rest[1..];
+        }
+    }
+    rendered.push_str(rest);
+    Ok(rendered)
+}
+
+pub fn rename_plan(selected: &[Selected], rule: &RenameRule) -> io::Result<Vec<PathBuf>> {
+    let regex = if rule.regex && !rule.find.is_empty() {
+        Some(
+            regex::RegexBuilder::new(&rule.find)
+                .size_limit(1024 * 1024)
+                .build()
+                .map_err(|e| invalid(&format!("Некорректное регулярное выражение: {e}")))?,
+        )
+    } else {
+        None
+    };
+    let mut names = HashSet::new();
+    selected
+        .iter()
+        .enumerate()
+        .map(|(index, (source, identity))| {
+            let number = u32::try_from(index)
+                .ok()
+                .and_then(|index| rule.start.checked_add(index))
+                .ok_or_else(|| invalid("Слишком большой номер в счётчике."))?;
+            if filename(source).to_str().is_none() {
+                return Err(invalid("Маски поддерживают только имена в UTF-8."));
+            }
+            let rendered = render_name(rule, source, number)?;
+            // Reject exceptionally large expansions before allocating the replacement.
+            if rendered.len() > 4096 || rule.replacement.len() > 1024 {
+                return Err(invalid("Новое имя слишком длинное."));
+            }
+            let new_name = if let Some(regex) = &regex {
+                regex
+                    .replace_all(&rendered, rule.replacement.as_str())
+                    .into_owned()
+            } else if !rule.find.is_empty() {
+                rendered.replace(&rule.find, &rule.replacement)
+            } else {
+                rendered
+            };
+            name(&new_name)?;
+            if new_name.len() > 255 {
+                return Err(invalid("Новое имя длиннее 255 байт."));
+            }
+            let target = source.with_file_name(new_name);
+            if !names.insert(target.clone()) {
+                return Err(invalid(&format!(
+                    "Имена повторяются: {}",
+                    files::display(filename(&target))
+                )));
+            }
+            identity.verify(source)?;
+            if target != *source {
+                match fs::symlink_metadata(&target) {
+                    Ok(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            format!("Имя уже занято: {}", files::display(filename(&target))),
+                        ));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(target)
+        })
+        .collect()
+}
+
+pub fn apply_rename_plan(selected: &[Selected], rule: &RenameRule) -> io::Result<String> {
+    let targets = rename_plan(selected, rule)?;
+    let mut changed = 0;
+    for ((source, identity), target) in selected.iter().zip(targets) {
+        if *source != target {
+            identity
+                .verify(source)
+                .and_then(|()| files::publish(source, &target))
+                .map_err(|e| io::Error::other(format!("Переименовано {changed}: {e}")))?;
+            changed += 1;
+        }
+    }
+    Ok(format!("Переименовано: {changed}"))
+}
+
+#[cfg(test)]
+#[test]
+fn rename_masks_apply_regex_counter_and_recheck_the_preview() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (first, second) = (
+        root.path().join("IMG-12.jpg"),
+        root.path().join("IMG-14.png"),
+    );
+    fs::write(&first, b"one")?;
+    fs::write(&second, b"two")?;
+    let items = [(&first, b"one"), (&second, b"two")]
+        .map(|(path, _)| (path.clone(), files::FileIdentity::from_path(path).unwrap()));
+    let mut rule = RenameRule {
+        mask: "[C]-[N][E]".into(),
+        find: "IMG-([0-9]+)".into(),
+        replacement: "фото-$1".into(),
+        regex: true,
+        start: 3,
+        digits: 2,
+    };
+    let preview = rename_plan(&items, &rule)?;
+    assert_eq!(
+        preview,
+        [
+            root.path().join("03-фото-12.jpg"),
+            root.path().join("04-фото-14.png")
+        ]
+    );
+    fs::write(&preview[1], b"occupant")?;
+    assert!(apply_rename_plan(&items, &rule).is_err());
+    assert_eq!(fs::read(&first)?, b"one");
+    assert_eq!(fs::read(&second)?, b"two");
+    fs::remove_file(&preview[1])?;
+    apply_rename_plan(&items, &rule)?;
+    assert_eq!(fs::read(&preview[0])?, b"one");
+    assert_eq!(fs::read(&preview[1])?, b"two");
+    rule.mask = "../[N]".into();
+    assert!(
+        rename_plan(
+            &[(
+                preview[0].clone(),
+                files::FileIdentity::from_path(&preview[0])?
+            )],
+            &rule
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
 pub fn shortcut(source: &Path, target: &Path) -> io::Result<String> {
     std::os::unix::fs::symlink(source, target)?;
     Ok("Символическая ссылка создана.".into())
 }
 
 pub(crate) fn regular(path: &Path) -> io::Result<File> {
-    use rustix::fs::{Mode, OFlags, open};
-    let file = File::from(open(
+    regular_at(rustix::fs::CWD, path)
+}
+
+fn regular_at(dir: impl AsFd, path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let file = File::from(openat(
+        dir,
         path,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
@@ -122,8 +303,17 @@ fn run(command: &mut Command, program: &str, allow_one: bool) -> io::Result<bool
 use std::os::unix::ffi::OsStrExt;
 
 pub fn pack(parent: &Path, selected: &[Selected], target: &Path) -> io::Result<String> {
+    if target
+        .extension()
+        .is_some_and(|suffix| suffix.as_bytes().eq_ignore_ascii_case(b"zip"))
+    {
+        crate::archive::pack_zip(selected, target)?;
+        return Ok("ZIP-архив создан.".into());
+    }
     if !target.as_os_str().as_bytes().ends_with(b".tar.gz") {
-        return Err(invalid("Имя архива должно заканчиваться на .tar.gz."));
+        return Err(invalid(
+            "Имя архива должно заканчиваться на .tar.gz или .zip.",
+        ));
     }
     let dest = target
         .parent()
@@ -153,86 +343,14 @@ pub fn pack(parent: &Path, selected: &[Selected], target: &Path) -> io::Result<S
     Ok("Архив создан.".into())
 }
 
-pub fn extract(source: &Path, target: &Path) -> io::Result<String> {
-    let _file = regular(source)?;
-    let stage = private_dir(
-        target
-            .parent()
-            .ok_or_else(|| invalid("Укажите папку назначения."))?,
-    )?;
-    let contents = stage.path().join("contents");
-    fs::create_dir(&contents)?;
-    let program = archive_reader(source);
-    run(
-        Command::new(program)
-            .env_remove("TAR_OPTIONS")
-            .args(["-x", "-k", "--no-same-owner", "--no-same-permissions"])
-            .arg("--file")
-            .arg(source)
-            .arg("--directory")
-            .arg(&contents)
-            .stdout(Stdio::null()),
-        program,
-        false,
-    )?;
-    files::publish(&contents, target)?;
+pub fn extract(source: &Path, identity: files::FileIdentity, target: &Path) -> io::Result<String> {
+    crate::archive::extract(source, identity, target)?;
     Ok("Архив распакован в новую папку.".into())
 }
 
-fn archive_reader(source: &Path) -> &'static str {
-    let name = source.as_os_str().as_bytes();
-    if [
-        b".tar".as_slice(),
-        b".tar.gz",
-        b".tgz",
-        b".tar.bz2",
-        b".tbz2",
-        b".tar.xz",
-        b".txz",
-    ]
-    .iter()
-    .any(|extension| name.ends_with(extension))
-    {
-        "tar"
-    } else {
-        "bsdtar"
-    }
-}
-
 pub fn test_archives(selected: &[Selected]) -> io::Result<String> {
-    for (path, _) in selected {
-        let _file = regular(path)?;
-        let name = path.as_os_str().as_bytes();
-        if archive_reader(path) == "tar" {
-            if name.ends_with(b".gz") || name.ends_with(b".tgz") {
-                run(
-                    Command::new("gzip")
-                        .args(["-t", "--"])
-                        .arg(path)
-                        .stdout(Stdio::null()),
-                    "gzip",
-                    false,
-                )?;
-            }
-            run(
-                Command::new("tar")
-                    .env_remove("TAR_OPTIONS")
-                    .arg("-tf")
-                    .arg(path)
-                    .stdout(Stdio::null()),
-                "tar",
-                false,
-            )?;
-        } else {
-            run(
-                Command::new("bsdtar")
-                    .args(["-xOf"])
-                    .arg(path)
-                    .stdout(Stdio::null()),
-                "bsdtar",
-                false,
-            )?;
-        }
+    for (path, identity) in selected {
+        crate::archive::verify(path, *identity)?;
     }
     Ok(format!("Проверено архивов: {}", selected.len()))
 }
@@ -298,6 +416,38 @@ pub fn print(path: &Path) -> io::Result<String> {
     Ok("Файл отправлен на принтер по умолчанию.".into())
 }
 
+const PARTS_MANIFEST: &str = "manifest.json";
+const PARTS_VERSION: u32 = 1;
+const MAX_PARTS: u64 = 999_999;
+const MAX_MANIFEST_BYTES: u64 = 512;
+
+// Version, nominal part size, original size, SHA-256 of the complete stream.
+type PartManifest = (u32, u64, u64, String);
+
+fn part_count(total: u64, size: u64) -> Option<u64> {
+    (size != 0)
+        .then(|| total.div_ceil(size).max(1))
+        .filter(|&count| count <= MAX_PARTS)
+}
+
+fn stream_part(
+    input: &mut File,
+    output: &mut File,
+    mut size: u64,
+    buffer: &mut [u8],
+    hash: &mut Checksum,
+) -> io::Result<()> {
+    while size != 0 {
+        let chunk = size.min(buffer.len() as u64) as usize;
+        let bytes = &mut buffer[..chunk];
+        input.read_exact(bytes)?;
+        output.write_all(bytes)?;
+        hash.update(bytes);
+        size -= chunk as u64;
+    }
+    Ok(())
+}
+
 pub fn split(path: &Path, directory: &Path, mib: &str) -> io::Result<String> {
     let size = mib
         .parse::<u64>()
@@ -306,54 +456,120 @@ pub fn split(path: &Path, directory: &Path, mib: &str) -> io::Result<String> {
         .filter(|&value| value > 0)
         .ok_or_else(|| invalid("Введите целый размер части в МиБ."))?;
     let mut input = regular(path)?;
-    let original_len = input.metadata()?.len();
-    let parts = original_len.div_ceil(size).max(1);
-    if parts > 999_999 {
-        return Err(invalid("Выберите больший размер части."));
-    }
+    let before = input.metadata()?;
+    let original_len = before.len();
+    let parts =
+        part_count(original_len, size).ok_or_else(|| invalid("Выберите больший размер части."))?;
+    let destination = files::DirectoryIdentity::from_path(directory)?;
     let mut basename = filename(path).to_os_string();
     basename.push(".parts");
     let stage = private_dir(directory)?;
     let contents = stage.path().join("parts");
     fs::create_dir(&contents)?;
-    let mut copied = 0;
+    let mut remaining = original_len;
+    let mut buffer = vec![0; 256 * 1024];
+    let mut hash = Checksum::new(ChecksumType::Sha256).expect("SHA-256 is available");
     for index in 1..=parts {
         let mut part = File::create_new(contents.join(format!("{index:06}.part")))?;
-        copied += io::copy(&mut (&mut input).take(size), &mut part)?;
+        let length = size.min(remaining);
+        stream_part(&mut input, &mut part, length, &mut buffer, &mut hash)?;
+        part.sync_all()?;
+        remaining -= length;
     }
-    if copied != original_len || input.read(&mut [0])? > 0 {
-        return Err(io::Error::other(
-            "Размер файла изменился во время разбиения.",
-        ));
-    }
+    files::verify_copied_file(&input, &before, original_len - remaining)?;
+    files::FileIdentity::from_metadata(&before).verify(path)?;
+    let manifest = File::create_new(contents.join(PARTS_MANIFEST))?;
+    let sha256 = hash.string().expect("SHA-256 string").to_string();
+    serde_json::to_writer(&manifest, &(PARTS_VERSION, size, original_len, sha256))?;
+    manifest.sync_all()?;
+    destination.verify(directory)?;
     files::publish(&contents, &directory.join(basename))?;
     Ok(format!("Частей создано: {parts}"))
 }
 
 pub fn join(directory: &Path, target: &Path) -> io::Result<String> {
-    if !fs::symlink_metadata(directory)?.is_dir() {
-        return Err(invalid("Выберите папку .parts."));
+    use rustix::fs::{Dir, Mode, OFlags, open};
+
+    let source = open(
+        directory,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let manifest = regular_at(&source, Path::new(PARTS_MANIFEST)).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            invalid("Нет manifest.json: нельзя подтвердить полноту старого или неполного набора .parts.")
+        } else {
+            error
+        }
+    })?;
+    let bad_manifest = || invalid("Недопустимый manifest.json в наборе .parts.");
+    let mut data = Vec::new();
+    manifest
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(bad_manifest());
     }
-    let mut parts = fs::read_dir(directory)?.collect::<io::Result<Vec<_>>>()?;
-    parts.sort_unstable_by_key(|entry| entry.file_name());
-    if parts.is_empty()
-        || parts
-            .iter()
-            .enumerate()
-            .any(|(i, part)| part.file_name() != format!("{:06}.part", i + 1).as_str())
+    let (version, size, total, sha256): PartManifest =
+        serde_json::from_slice(&data).map_err(|_| bad_manifest())?;
+    if version != PARTS_VERSION
+        || sha256.len() != 64
+        || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
     {
+        return Err(bad_manifest());
+    }
+    let parts = part_count(total, size).ok_or_else(bad_manifest)?;
+    let mut count = 0;
+    for entry in Dir::read_from(&source)? {
+        if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+            count += 1;
+            if count > parts + 1 {
+                break;
+            }
+        }
+    }
+    if count != parts + 1 {
         return Err(invalid(
-            "Выберите папку .parts с последовательными частями.",
+            "Набор .parts не содержит ровно столько частей, сколько указано в manifest.json.",
         ));
     }
-    let mut output = tempfile::NamedTempFile::new_in(
-        target
-            .parent()
-            .ok_or_else(|| invalid("Укажите папку назначения."))?,
-    )?;
-    for part in parts {
-        io::copy(&mut regular(&part.path())?, &mut output)?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| invalid("Укажите папку назначения."))?;
+    let destination = files::DirectoryIdentity::from_path(parent)?;
+    let mut output = tempfile::NamedTempFile::new_in(parent)?;
+    let mut remaining = total;
+    let mut buffer = vec![0; 256 * 1024];
+    let mut hash = Checksum::new(ChecksumType::Sha256).expect("SHA-256 is available");
+    for index in 1..=parts {
+        let name = format!("{index:06}.part");
+        let mut part = regular_at(&source, Path::new(&name))?;
+        let before = part.metadata()?;
+        let length = size.min(remaining);
+        if before.len() != length {
+            return Err(invalid(&format!("Неверный размер части {name}.")));
+        }
+        stream_part(
+            &mut part,
+            output.as_file_mut(),
+            length,
+            &mut buffer,
+            &mut hash,
+        )?;
+        files::verify_copied_file(&part, &before, length)?;
+        remaining -= length;
     }
+    if !hash
+        .string()
+        .expect("SHA-256 string")
+        .eq_ignore_ascii_case(&sha256)
+    {
+        return Err(invalid(
+            "Контрольная сумма SHA-256 не совпала. Файл не собран.",
+        ));
+    }
+    output.as_file().sync_all()?;
+    destination.verify(parent)?;
     output.persist_noclobber(target)?;
     Ok("Файл собран.".into())
 }
@@ -648,10 +864,12 @@ mod tests {
         fs::write(&input, b"archive contents")?;
         pack(root.path(), &[selected(input)?], &archive)?;
         test_archives(&[selected(archive.clone())?])?;
-        extract(&archive, &output)?;
+        extract(&archive, files::FileIdentity::from_path(&archive)?, &output)?;
         assert_eq!(fs::read(output.join("-example.txt"))?, b"archive contents");
         assert_eq!(
-            extract(&archive, &output).unwrap_err().kind(),
+            extract(&archive, files::FileIdentity::from_path(&archive)?, &output)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::AlreadyExists
         );
         Ok(())
@@ -673,6 +891,38 @@ mod tests {
         fs::write(&source, b"123456789")?;
         assert!(digest(&source)?.starts_with("CRC32 cbf43926\n"));
         assert!(checksums(&[selected(source)?], Checksums::Verify)?.contains("различаются"));
+        Ok(())
+    }
+
+    #[test]
+    fn join_does_not_create_output_for_missing_or_corrupt_parts() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("input.bin");
+        let output = root.path().join("output");
+        fs::write(&source, vec![0; 1024 * 1024 + 2])?;
+        split(&source, root.path(), "1")?;
+        let parts = root.path().join("input.bin.parts");
+        let last = parts.join("000002.part");
+
+        fs::remove_file(&last)?;
+        assert!(join(&parts, &output).is_err());
+        assert!(!output.exists());
+        fs::write(&last, [0, 1])?; // Same size, different hash.
+        assert!(join(&parts, &output).is_err());
+        assert!(!output.exists());
+        fs::write(&last, [0])?;
+        assert!(join(&parts, &output).is_err());
+        assert!(!output.exists());
+        fs::write(&last, [0, 0])?;
+        fs::remove_file(parts.join(PARTS_MANIFEST))?;
+        assert!(join(&parts, &output).is_err());
+        assert!(!output.exists());
+
+        let empty = root.path().join("empty");
+        fs::write(empty.as_path(), b"")?;
+        split(&empty, root.path(), "1")?;
+        join(&root.path().join("empty.parts"), &output)?;
+        assert_eq!(fs::metadata(output)?.len(), 0);
         Ok(())
     }
 }

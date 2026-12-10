@@ -2,21 +2,21 @@ use std::{ffi::OsString, io::Read, os::fd::AsRawFd, path::Component};
 
 use rustix::fs::{Mode, OFlags};
 
-use super::*;
+use super::{network_download::INFO as COPY_INFO, *};
 use crate::files::CopyChoice;
+use crate::locations::{REMOTE_IDENTITY_ATTRIBUTES, RemoteIdentity, remote_file_type};
 
 const NO_LINKS: gio::FileQueryInfoFlags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
 const COPY_FLAGS: gio::FileCopyFlags = gio::FileCopyFlags::NOFOLLOW_SYMLINKS;
-const COPY_INFO: &str = "standard::name,standard::type,standard::size";
 const MAX_TREE_DEPTH: usize = 128;
 
 pub(super) fn accepts_network_copy(source: Option<&Location>, target: Option<&Location>) -> bool {
-    match (source, target) {
-        (Some(Location::Local(_)), Some(remote)) | (Some(remote), Some(Location::Local(_))) => {
-            remote.is_transfer_remote()
-        }
-        _ => false,
-    }
+    source.zip(target).is_some_and(|(source, target)| {
+        source != target
+            && ((source.is_local_source() && target.is_transfer_remote())
+                || (source.is_transfer_remote()
+                    && (target.local_path().is_some() || target.is_transfer_remote())))
+    })
 }
 
 impl Commander {
@@ -56,11 +56,24 @@ impl Commander {
         } else {
             format!("объектов: {}", entries.len())
         };
-        let items: Vec<_> = entries
-            .into_iter()
-            .map(|entry| (entry.location, entry.identity))
-            .collect();
-        let job = Job::NetworkCopy { target, directory };
+        let mut items = Vec::with_capacity(entries.len());
+        let mut snapshots = HashMap::new();
+        for entry in entries {
+            if let Location::Remote(uri) = &entry.location {
+                let Some(snapshot) = entry.remote_identity else {
+                    self.set_status("Сервер не сообщил версию выбранного объекта. Обновите панель и выберите его заново.");
+                    return;
+                };
+                snapshots.insert(uri.clone(), snapshot);
+            }
+            items.push((entry.location, entry.identity));
+        }
+        let job = Job::NetworkCopy {
+            target,
+            directory,
+            snapshots: Arc::new(snapshots),
+            resume: None,
+        };
         let weak = Rc::downgrade(self);
         self.confirm(
             &format!("Копировать по сети — {name}?"),
@@ -81,25 +94,38 @@ impl Commander {
     }
 }
 
-struct Staging {
+struct Staging<'a> {
     folder: gio::File,
     created: Vec<gio::File>,
+    cleanup_failed: &'a AtomicBool,
 }
 
-impl Drop for Staging {
+impl Drop for Staging<'_> {
     fn drop(&mut self) {
-        for item in self.created.iter().rev() {
-            let _ = item.delete(gio::Cancellable::NONE);
+        for item in self
+            .created
+            .iter()
+            .rev()
+            .chain(std::iter::once(&self.folder))
+        {
+            if let Err(error) = item.delete(gio::Cancellable::NONE) {
+                if !error.matches(gio::IOErrorEnum::NotFound) {
+                    // One inaccessible item is enough to leave the stage for review.
+                    // Don't wait for a failing connection once for each child.
+                    self.cleanup_failed.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
         }
-        let _ = self.folder.delete(gio::Cancellable::NONE);
     }
 }
 
 fn upload_local_file(
     path: &Path,
     target: &gio::File,
+    info: &gio::FileInfo,
     progress: &JobProgress,
-    staging: &mut Staging,
+    staging: &mut Staging<'_>,
 ) -> Result<(), String> {
     let fd = rustix::fs::open(
         path,
@@ -109,9 +135,11 @@ fn upload_local_file(
     .map_err(|error| error.to_string())?;
     let mut source = fs::File::from(fd);
     let metadata = source.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() {
-        return Err("Тип исходного файла изменился во время копирования.".into());
+    if !metadata.is_file() || Some(metadata.len()) != network_download::regular_size(info) {
+        return Err("Исходный файл изменился во время копирования.".into());
     }
+    let identity = files::FileIdentity::from_metadata(&metadata);
+    identity.verify(path).map_err(|error| error.to_string())?;
     // The local path may refer to a directory descriptor in this process only.
     let cancellable = Some(&progress.cancellable);
     let output = target
@@ -122,28 +150,41 @@ fn upload_local_file(
     if let Some(file) = progress.file.lock().unwrap().as_mut() {
         file.total = metadata.len();
     }
-    loop {
+    let mut copied = 0;
+    while copied < metadata.len() {
+        if progress.interrupted() {
+            return Err("Копирование отменено.".into());
+        }
         progress
             .cancellable
             .set_error_if_cancelled()
             .map_err(|error| error.to_string())?;
+        let remaining = (metadata.len() - copied).min(buffer.len() as u64) as usize;
         let size = source
-            .read(&mut buffer)
+            .read(&mut buffer[..remaining])
             .map_err(|error| error.to_string())?;
         if size == 0 {
-            break;
+            return Err("Исходный файл изменился во время копирования.".into());
         }
-        let (_, error) = output
+        let (written, error) = output
             .write_all(&buffer[..size], cancellable)
             .map_err(|error| error.to_string())?;
         if let Some(error) = error {
             return Err(error.to_string());
         }
+        if written != size {
+            return Err("Сервер не подтвердил запись всего блока.".into());
+        }
+        copied += size as u64;
         if let Some(file) = progress.file.lock().unwrap().as_mut() {
-            file.copied += size as u64;
+            file.copied = copied;
         }
     }
-    output.close(cancellable).map_err(|error| error.to_string())
+    output
+        .close(cancellable)
+        .map_err(|error| error.to_string())?;
+    files::verify_copied_file(&source, &metadata, copied).map_err(|error| error.to_string())?;
+    identity.verify(path).map_err(|error| error.to_string())
 }
 
 fn stage_tree(
@@ -152,13 +193,16 @@ fn stage_tree(
     info: &gio::FileInfo,
     depth: usize,
     progress: &JobProgress,
-    staging: &mut Staging,
+    staging: &mut Staging<'_>,
 ) -> Result<(), String> {
+    if progress.interrupted() {
+        return Err("Копирование отменено.".into());
+    }
     let cancellable = Some(&progress.cancellable);
     if depth > MAX_TREE_DEPTH {
         return Err(format!("Глубина вложенности превышает {MAX_TREE_DEPTH}."));
     }
-    match info.file_type() {
+    match remote_file_type(info) {
         gio::FileType::Directory => {
             // Hold local directories open so a rename or symlink swap cannot redirect traversal.
             let directory = source
@@ -210,15 +254,17 @@ fn stage_tree(
             }
         }
         gio::FileType::Regular => {
+            let expected = network_download::regular_size(info)
+                .ok_or("Не удалось определить размер исходного файла.")?;
             progress.file.lock().unwrap().replace(FileProgress {
                 name: source
                     .basename()
                     .map_or_else(String::new, |name| files::display(name.as_os_str())),
                 copied: 0,
-                total: info.size().max(0) as u64,
+                total: expected,
             });
             if let Some(path) = source.path() {
-                upload_local_file(&path, target, progress, staging)?;
+                upload_local_file(&path, target, info, progress, staging)?;
             } else {
                 staging.created.push(target.clone());
                 source
@@ -227,6 +273,9 @@ fn stage_tree(
                         COPY_FLAGS,
                         cancellable,
                         Some(&mut |copied, total| {
+                            if progress.interrupted() {
+                                return;
+                            }
                             if let Some(file) = progress.file.lock().unwrap().as_mut() {
                                 file.copied = copied.max(0) as u64;
                                 if total > 0 {
@@ -236,9 +285,17 @@ fn stage_tree(
                         }),
                     )
                     .map_err(|error| error.to_string())?;
+                network_download::verify_source(source, info, &progress.cancellable)?;
             }
-            if target.query_file_type(NO_LINKS, cancellable) != gio::FileType::Regular {
-                return Err("Тип исходного файла изменился во время копирования.".into());
+            let output = target
+                .query_info(
+                    "standard::type,standard::is-symlink,standard::size",
+                    NO_LINKS,
+                    cancellable,
+                )
+                .map_err(|error| error.to_string())?;
+            if network_download::regular_size(&output) != Some(expected) {
+                return Err("Размер записанного файла не совпал с исходным.".into());
             }
             progress.staged_files.fetch_add(1, Ordering::Relaxed);
         }
@@ -261,10 +318,17 @@ fn stage_tree(
 pub(super) fn copy(
     source: &Location,
     source_identity: Option<files::FileIdentity>,
+    remote_identity: Option<&RemoteIdentity>,
     target: &Location,
     directory: Option<files::DirectoryIdentity>,
+    resume: Option<super::network_download::Partial>,
     progress: &JobProgress,
 ) -> Result<bool, String> {
+    if source.is_transfer_remote() && remote_identity.is_none() {
+        return Err(
+            "Версия сетевого объекта не сохранена. Обновите панель и выберите его заново.".into(),
+        );
+    }
     let verify_target = || {
         if let (Some(path), Some(identity)) = (target.local_path(), directory) {
             identity.verify(path).map_err(|error| error.to_string())?;
@@ -277,17 +341,60 @@ pub(super) fn copy(
     let name = source_file.basename().ok_or("У файла отсутствует имя.")?;
     let name = name.file_name().ok_or("У файла недопустимое имя.")?;
     let mut destination = target_file.child(name);
+    if source_file.equal(&destination)
+        || target_file.has_prefix(&source_file)
+        || target_file.equal(&source_file)
+    {
+        return Err("Нельзя скопировать объект в него самого или во вложенную папку.".into());
+    }
     let cancellable = Some(&progress.cancellable);
     if let (Some(path), Some(identity)) = (source.local_path(), source_identity) {
         identity.verify(path).map_err(|error| error.to_string())?;
     }
-    let info = source_file
-        .query_info(COPY_INFO, NO_LINKS, cancellable)
-        .map_err(|error| error.to_string())?;
+    let attributes = if remote_identity.is_some() {
+        REMOTE_IDENTITY_ATTRIBUTES
+    } else {
+        COPY_INFO
+    };
+    let info = match source_file.query_info(attributes, NO_LINKS, cancellable) {
+        Ok(info) => info,
+        Err(error) => {
+            if !progress.cancelled.load(Ordering::Relaxed) {
+                *progress.partial_download.lock().unwrap() = resume;
+            }
+            return Err(error.to_string());
+        }
+    };
+    if let Some(identity) = remote_identity {
+        identity.verify_info(&info)?;
+    }
+    // Once the selected version has been verified, keep all the metadata
+    // available through the same direct lookup for the publication check.
+    let transfer_identity = remote_identity.and_then(|_| RemoteIdentity::capture(&info));
+    if source.is_transfer_remote() {
+        if let (Some(target), Some(directory)) = (target.local_path(), directory) {
+            if resume.is_some() || remote_file_type(&info) == gio::FileType::Regular {
+                return super::network_download::copy(
+                    &source_file,
+                    target,
+                    directory,
+                    &info,
+                    resume,
+                    progress,
+                );
+            }
+        }
+    }
+    if resume.is_some() {
+        return Err("Параметры сохранённого сетевого задания изменились.".into());
+    }
     let mut staging = None;
     let mut keep_both = false;
     let mut number = 1;
     loop {
+        if progress.interrupted() {
+            return Err("Копирование отменено.".into());
+        }
         verify_target()?;
         let exists = match destination.query_info("standard::type", NO_LINKS, cancellable) {
             Ok(_) => true,
@@ -301,6 +408,7 @@ pub(super) fn copy(
                         .path()
                         .unwrap_or_else(|| PathBuf::from(destination.uri().as_str())),
                     can_replace: false,
+                    remember: true,
                 });
                 match choice {
                     CopyChoice::Skip => return Ok(false),
@@ -312,7 +420,7 @@ pub(super) fn copy(
                 }
             }
             let original = Path::new(name);
-            let folder = info.file_type() == gio::FileType::Directory;
+            let folder = remote_file_type(&info) == gio::FileType::Directory;
             let mut alternate = OsString::from(if folder {
                 name
             } else {
@@ -332,18 +440,38 @@ pub(super) fn copy(
                 identity.verify(path).map_err(|error| error.to_string())?;
             }
             let folder = target_file.child(format!(".ar4y-copy-{}", glib::uuid_string_random()));
-            folder
-                .make_directory(cancellable)
+            progress
+                .record_stage(recovery::Stage::new(&folder))
                 .map_err(|error| error.to_string())?;
+            if let Err(error) = folder.make_directory(cancellable) {
+                // With a lost connection the server may have created it even if
+                // no reply arrived. Do not try to delete an unconfirmed directory.
+                if !error.matches(gio::IOErrorEnum::Exists) {
+                    progress
+                        .remote_cleanup_failed
+                        .store(true, Ordering::Relaxed);
+                }
+                return Err(error.to_string());
+            }
             let mut staged = Staging {
                 folder,
                 created: Vec::new(),
+                cleanup_failed: &progress.remote_cleanup_failed,
             };
             let item = staged.folder.child("item");
             stage_tree(&source_file, &item, &info, 0, progress, &mut staged)?;
             staging = Some(staged);
         }
         let staged = staging.as_ref().expect("copy staged");
+        if progress.interrupted() {
+            return Err("Копирование отменено.".into());
+        }
+        if let (Some(path), Some(identity)) = (source.local_path(), source_identity) {
+            identity.verify(path).map_err(|error| error.to_string())?;
+        }
+        if let Some(identity) = transfer_identity.as_ref().or(remote_identity) {
+            identity.verify(&source_file, &progress.cancellable)?;
+        }
         verify_target()?;
         match staged.folder.child("item").move_(
             &destination,
@@ -383,8 +511,10 @@ mod tests {
             copy(
                 &Location::Local(source),
                 None,
+                None,
                 &Location::Local(target.clone()),
                 Some(files::DirectoryIdentity::from_path(&target).unwrap()),
+                None,
                 &progress,
             )
             .unwrap()
@@ -409,7 +539,18 @@ mod tests {
         let origin = Location::Local(source.clone());
         let directory = Some(files::DirectoryIdentity::from_path(&target).unwrap());
         let progress = JobProgress::default();
-        assert!(copy(&origin, None, &destination, directory, &progress).unwrap());
+        assert!(
+            copy(
+                &origin,
+                None,
+                None,
+                &destination,
+                directory,
+                None,
+                &progress
+            )
+            .unwrap()
+        );
         assert!(target.join("tree/nested/empty").is_dir());
         assert_eq!(
             fs::read(target.join("tree/nested/content")).unwrap(),
@@ -422,8 +563,48 @@ mod tests {
             .lock()
             .unwrap()
             .replace(CopyChoice::KeepBoth);
-        assert!(copy(&origin, None, &destination, directory, &progress).is_err());
+        assert!(
+            copy(
+                &origin,
+                None,
+                None,
+                &destination,
+                directory,
+                None,
+                &progress
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_dir(target).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn copy_rejects_a_replaced_selection_before_writing() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("file");
+        let replacement = fixture.path().join("replacement");
+        let target = fixture.path().join("destination");
+        fs::create_dir(&target).unwrap();
+        fs::write(&source, "before").unwrap();
+        let original = gio::File::for_path(&source)
+            .query_info(REMOTE_IDENTITY_ATTRIBUTES, NO_LINKS, gio::Cancellable::NONE)
+            .unwrap();
+        let selected = RemoteIdentity::capture(&original).unwrap();
+        fs::write(&replacement, "change").unwrap();
+        fs::rename(replacement, &source).unwrap();
+        let directory = Some(files::DirectoryIdentity::from_path(&target).unwrap());
+        let error = copy(
+            &Location::Local(source),
+            None,
+            Some(&selected),
+            &Location::Local(target.clone()),
+            directory,
+            None,
+            &JobProgress::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("Обновите панель"));
+        assert_eq!(fs::read_dir(target).unwrap().count(), 0);
     }
 
     #[test]
@@ -437,6 +618,8 @@ mod tests {
         let job = Job::NetworkCopy {
             target: Location::Local(target.clone()),
             directory: Some(files::DirectoryIdentity::from_path(&target).unwrap()),
+            snapshots: Default::default(),
+            resume: None,
         };
         let report = run_all(
             job.clone(),
@@ -450,7 +633,11 @@ mod tests {
         fs::write(missing, "ready").unwrap();
         let retried = run_all(
             job,
-            report.failures.into_iter().map(|(item, _)| item).collect(),
+            report
+                .failures
+                .into_iter()
+                .map(|failure| failure.item)
+                .collect(),
             &JobProgress::default(),
         );
         assert_eq!((retried.done, retried.failures.len()), (1, 0));

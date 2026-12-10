@@ -1,6 +1,7 @@
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -12,13 +13,27 @@ use crate::files;
 pub enum Location {
     Local(PathBuf),
     Remote(RemoteUri),
+    Results(Arc<SearchResults>),
+    Archive(Arc<crate::archive::Index>, PathBuf),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SearchResults {
+    pub root: PathBuf,
+    pub paths: Vec<PathBuf>,
 }
 
 impl Location {
+    pub fn is_local_source(&self) -> bool {
+        matches!(self, Self::Local(_) | Self::Results(_))
+    }
+
     pub fn file(&self) -> gio::File {
         match self {
             Self::Local(path) => gio::File::for_path(path),
             Self::Remote(uri) => uri.file(),
+            Self::Results(results) => gio::File::for_path(&results.root),
+            Self::Archive(index, _) => gio::File::for_path(index.path()),
         }
     }
 
@@ -38,19 +53,37 @@ impl Location {
         match self {
             Self::Local(path) => files::display(path.as_os_str()),
             Self::Remote(uri) => files::display(OsStr::new(&uri.0)),
+            Self::Results(results) => format!(
+                "Найденные файлы — {} ({})",
+                files::display(results.root.as_os_str()),
+                results.paths.len()
+            ),
+            Self::Archive(index, path) => format!(
+                "{}! /{}",
+                files::display(index.path().as_os_str()),
+                files::display(path.as_os_str()),
+            ),
         }
     }
 
     pub fn local_path(&self) -> Option<&Path> {
         match self {
             Self::Local(path) => Some(path),
-            Self::Remote(_) => None,
+            _ => None,
         }
     }
 
     pub fn parent(&self) -> Option<Self> {
         match self {
             Self::Local(path) => path.parent().map(|parent| Self::Local(parent.to_owned())),
+            Self::Results(results) => Some(Self::Local(results.root.clone())),
+            Self::Archive(index, path) => match path.parent() {
+                Some(folder) => Some(Self::Archive(Arc::clone(index), folder.to_owned())),
+                None => index
+                    .path()
+                    .parent()
+                    .map(|path| Self::Local(path.to_owned())),
+            },
             Self::Remote(uri) if uri.is_network_root() => None,
             Self::Remote(uri) => Some(Self::Remote(
                 uri.file()
@@ -68,7 +101,7 @@ impl Location {
 
 const NETWORK_URI: &str = "network:///";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RemoteUri(String);
 
 impl RemoteUri {
@@ -84,19 +117,30 @@ impl RemoteUri {
         if text == NETWORK_URI || text == "smb:///" {
             return Some(Self(text.into()));
         }
-        if !matches!(text.split_once("://")?.0, "smb" | "sftp" | "dns-sd")
-            || text.chars().any(char::is_control)
-        {
+        let (scheme, _) = text.split_once("://")?;
+        if !matches!(scheme, "smb" | "sftp" | "dns-sd") || text.chars().any(char::is_control) {
             return None;
         }
         let uri = glib::Uri::parse(text, glib::UriFlags::ENCODED).ok()?;
         // Accept only browsable network locations, not arbitrary launcher targets or inline secrets.
         if uri.host().is_none_or(|host| host.is_empty())
-            || uri.userinfo().is_some()
             || uri.query().is_some()
             || uri.fragment().is_some()
         {
             return None;
+        }
+        // GIO includes the login when it returns child URIs for an authenticated
+        // SFTP mount. Accept a bare login, never passwords or auth parameters.
+        if let Some(login) = uri.userinfo() {
+            if scheme != "sftp"
+                || login.is_empty()
+                || login.starts_with('-')
+                || !login
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            {
+                return None;
+            }
         }
         Some(Self(uri.to_str().to_string()))
     }
@@ -182,7 +226,7 @@ pub enum Kind {
     Other,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Entry {
     pub location: Location,
     pub name: String,
@@ -190,6 +234,196 @@ pub struct Entry {
     pub size: Option<u64>,
     pub modified: Option<std::time::SystemTime>,
     pub identity: Option<files::FileIdentity>,
+    pub remote_identity: Option<RemoteIdentity>,
+}
+
+const REMOTE_QUERY_FLAGS: gio::FileQueryInfoFlags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
+pub(crate) const REMOTE_IDENTITY_ATTRIBUTES: &str = concat!(
+    "standard::type,standard::is-symlink,standard::symlink-target,standard::size,",
+    "etag::value,id::file,id::filesystem,unix::device,unix::inode,",
+    "time::modified,time::modified-usec,time::modified-nsec,",
+    "time::changed,time::changed-usec,time::changed-nsec,",
+    "time::created,time::created-usec,time::created-nsec",
+);
+
+// Store plain metadata, not a GIO object: the job verifies it on a worker thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteIdentity(Arc<RemoteSnapshot>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct RemoteSnapshot {
+    kind: gio::FileType,
+    file_id: Option<String>,
+    filesystem_id: Option<String>,
+    etag: Option<String>,
+    inode: Option<u64>,
+    device: Option<u32>,
+    size: Option<u64>,
+    modified: Option<RemoteTime>,
+    changed: Option<RemoteTime>,
+    created: Option<RemoteTime>,
+    link_target: Option<OsString>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RemoteTime {
+    seconds: u64,
+    usecs: Option<u32>,
+    nsecs: Option<u32>,
+}
+
+// A backend may return additional attributes for a single-file query. However,
+// a recorded attribute must still be available and equal at verification time.
+fn matches_recorded<T: PartialEq>(recorded: &Option<T>, current: &Option<T>) -> bool {
+    recorded
+        .as_ref()
+        .is_none_or(|value| current.as_ref() == Some(value))
+}
+
+fn matches_time(recorded: &Option<RemoteTime>, current: &Option<RemoteTime>) -> bool {
+    recorded.as_ref().is_none_or(|time| {
+        current.as_ref().is_some_and(|now| {
+            time.seconds == now.seconds
+                && matches_recorded(&time.usecs, &now.usecs)
+                && matches_recorded(&time.nsecs, &now.nsecs)
+        })
+    })
+}
+
+pub(crate) fn remote_file_type(info: &gio::FileInfo) -> gio::FileType {
+    if info.attribute_type("standard::type") != gio::FileAttributeType::Uint32 {
+        return gio::FileType::Unknown;
+    }
+    match info.file_type() {
+        gio::FileType::Regular | gio::FileType::Directory
+            if info.attribute_type("standard::is-symlink") == gio::FileAttributeType::Boolean
+                && info.is_symlink() =>
+        {
+            gio::FileType::SymbolicLink
+        }
+        kind => kind,
+    }
+}
+
+impl RemoteSnapshot {
+    fn read(info: &gio::FileInfo) -> Self {
+        use gio::FileAttributeType::{ByteString, Uint32, Uint64};
+
+        let text = |key| {
+            (info.attribute_type(key) == gio::FileAttributeType::String)
+                .then(|| info.attribute_string(key))
+                .flatten()
+                .filter(|value| !value.is_empty())
+                .map(|value| value.to_string())
+        };
+        let uint = |key| (info.attribute_type(key) == Uint64).then(|| info.attribute_uint64(key));
+        let small = |key| (info.attribute_type(key) == Uint32).then(|| info.attribute_uint32(key));
+        let time = |seconds, usecs, nsecs| {
+            uint(seconds).map(|seconds| RemoteTime {
+                seconds,
+                usecs: small(usecs),
+                nsecs: small(nsecs),
+            })
+        };
+        let kind = remote_file_type(info);
+        Self {
+            kind,
+            file_id: text("id::file"),
+            filesystem_id: text("id::filesystem"),
+            etag: text("etag::value"),
+            inode: uint("unix::inode").filter(|&value| value != 0),
+            device: small("unix::device"),
+            size: uint("standard::size"),
+            modified: time(
+                "time::modified",
+                "time::modified-usec",
+                "time::modified-nsec",
+            ),
+            changed: time("time::changed", "time::changed-usec", "time::changed-nsec"),
+            created: time("time::created", "time::created-usec", "time::created-nsec"),
+            link_target: (kind == gio::FileType::SymbolicLink
+                && info.attribute_type("standard::symlink-target") == ByteString)
+                .then(|| info.symlink_target())
+                .flatten()
+                .map(PathBuf::into_os_string)
+                .filter(|target| !target.is_empty()),
+        }
+    }
+}
+
+impl RemoteIdentity {
+    pub(crate) fn capture(info: &gio::FileInfo) -> Option<Self> {
+        Self::from_snapshot(RemoteSnapshot::read(info))
+    }
+
+    fn capture_listed(uri: &RemoteUri, info: &gio::FileInfo) -> Option<Self> {
+        let mut snapshot = RemoteSnapshot::read(info);
+        if uri.as_str().starts_with("smb://") {
+            // GVfs/libsmbclient can synthesize a different inode for a listed
+            // SMB entry than for stat of the same path. Compare the remaining
+            // version metadata here; stat-to-stat comparisons keep UNIX IDs.
+            snapshot.inode = None;
+            snapshot.device = None;
+        }
+        Self::from_snapshot(snapshot)
+    }
+
+    fn from_snapshot(snapshot: RemoteSnapshot) -> Option<Self> {
+        let supported = matches!(
+            snapshot.kind,
+            gio::FileType::Regular | gio::FileType::Directory | gio::FileType::SymbolicLink
+        );
+        // SFTP may have no inode or file ID; use its type/mtime/size (or link
+        // target) as a fallback. Name, type and filesystem ID alone aren't enough.
+        let meaningful = snapshot.file_id.is_some()
+            || snapshot.inode.is_some()
+            || snapshot.etag.is_some()
+            || (snapshot.modified.is_some()
+                && (snapshot.size.is_some() || snapshot.link_target.is_some()));
+        (supported && meaningful).then(|| Self(Arc::new(snapshot)))
+    }
+
+    fn matches(&self, info: &gio::FileInfo) -> bool {
+        let old = &self.0;
+        let now = RemoteSnapshot::read(info);
+        old.kind == now.kind
+            && matches_recorded(&old.file_id, &now.file_id)
+            && matches_recorded(&old.filesystem_id, &now.filesystem_id)
+            && matches_recorded(&old.etag, &now.etag)
+            && matches_recorded(&old.inode, &now.inode)
+            && matches_recorded(&old.device, &now.device)
+            && matches_recorded(&old.size, &now.size)
+            && matches_time(&old.modified, &now.modified)
+            && matches_time(&old.changed, &now.changed)
+            && matches_time(&old.created, &now.created)
+            && matches_recorded(&old.link_target, &now.link_target)
+    }
+
+    const STALE: &str =
+        "Объект на сервере изменился или исчез. Обновите панель и выберите его заново.";
+
+    pub(crate) fn verify_info(&self, info: &gio::FileInfo) -> Result<(), String> {
+        self.matches(info)
+            .then_some(())
+            .ok_or_else(|| Self::STALE.into())
+    }
+
+    pub(crate) fn verify(&self, file: &gio::File, cancel: &gio::Cancellable) -> Result<(), String> {
+        let info = file
+            .query_info(REMOTE_IDENTITY_ATTRIBUTES, REMOTE_QUERY_FLAGS, Some(cancel))
+            .map_err(|error| {
+                if error.matches(gio::IOErrorEnum::NotFound) {
+                    Self::STALE.into()
+                } else {
+                    format!("Не удалось проверить выбранный сетевой объект: {error}")
+                }
+            })?;
+        self.verify_info(&info)?;
+        // Best effort only: GVFS mutations still operate on paths, not snapshots.
+        cancel
+            .set_error_if_cancelled()
+            .map_err(|error| error.to_string())
+    }
 }
 
 pub struct Listing {
@@ -201,18 +435,22 @@ pub struct Listing {
 pub async fn scan_remote(
     uri: RemoteUri,
     show_hidden: bool,
-    window: glib::WeakRef<gtk::ApplicationWindow>,
+    mount_window: Option<glib::WeakRef<gtk::ApplicationWindow>>,
 ) -> Result<Listing, glib::Error> {
     let file = uri.file();
-    let enumerate = || {
-        file.enumerate_children_future(
-        "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::target-uri,standard::size,time::modified",
-        gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT,
-    )
-    };
+    let attributes = format!(
+        "{REMOTE_IDENTITY_ATTRIBUTES},standard::name,standard::display-name,standard::is-hidden,standard::target-uri"
+    );
+    let enumerate =
+        || file.enumerate_children_future(&attributes, REMOTE_QUERY_FLAGS, glib::Priority::DEFAULT);
     let enumerator = match enumerate().await {
         Err(error) if error.matches(gio::IOErrorEnum::NotMounted) && !uri.is_network_root() => {
-            let mount = gtk::MountOperation::new(window.upgrade().as_ref());
+            let mount = {
+                let Some(window) = mount_window.and_then(|window| window.upgrade()) else {
+                    return Err(error);
+                };
+                gtk::MountOperation::new(Some(&window))
+            };
             match file
                 .mount_enclosing_volume_future(gio::MountMountFlags::NONE, Some(&mount))
                 .await
@@ -225,6 +463,8 @@ pub async fn scan_remote(
         }
         result => result?,
     };
+    let location = Location::Remote(uri);
+    let guard_entries = location.is_transfer_remote();
     let mut rows = Vec::new();
     loop {
         let batch = enumerator
@@ -239,7 +479,7 @@ pub async fn scan_remote(
             if !show_hidden && hidden {
                 continue;
             }
-            let (target, kind) = match info.file_type() {
+            let (target, kind) = match remote_file_type(&info) {
                 gio::FileType::Shortcut | gio::FileType::Mountable => {
                     let Some(target) = info
                         .attribute_string("standard::target-uri")
@@ -275,6 +515,11 @@ pub async fn scan_remote(
             } else {
                 None
             };
+            let remote_identity = if guard_entries && kind != Kind::Network {
+                RemoteIdentity::capture_listed(&target, &info)
+            } else {
+                None
+            };
             rows.push((
                 name.to_lowercase(),
                 Entry {
@@ -284,6 +529,7 @@ pub async fn scan_remote(
                     size,
                     modified,
                     identity: None,
+                    remote_identity,
                 },
             ));
         }
@@ -294,7 +540,7 @@ pub async fn scan_remote(
             .then_with(|| a_key.cmp(b_key))
     });
     Ok(Listing {
-        location: Location::Remote(uri),
+        location,
         entries: rows.into_iter().map(|(_, row)| row).collect(),
         vanished: 0,
     })
@@ -303,6 +549,156 @@ pub async fn scan_remote(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sftp_file_info() -> gio::FileInfo {
+        let info = gio::FileInfo::new();
+        info.set_file_type(gio::FileType::Regular);
+        info.set_attribute_uint64("time::modified", 1234);
+        info.set_attribute_uint64("standard::size", 0);
+        info
+    }
+
+    #[test]
+    fn remote_snapshot_requires_a_supported_type_and_meaningful_metadata() {
+        let info = gio::FileInfo::new();
+        assert!(RemoteIdentity::capture(&info).is_none());
+        info.set_file_type(gio::FileType::Directory);
+        info.set_attribute_string("id::filesystem", "share");
+        info.set_attribute_string("etag::value", "");
+        info.set_attribute_uint64("unix::inode", 0);
+        info.set_attribute_uint64("standard::size", 0);
+        assert!(RemoteIdentity::capture(&info).is_none());
+
+        info.set_attribute_string("id::file", "server-id");
+        assert!(RemoteIdentity::capture(&info).is_some());
+        info.set_file_type(gio::FileType::Mountable);
+        assert!(RemoteIdentity::capture(&info).is_none());
+        assert!(RemoteIdentity::capture(&sftp_file_info()).is_some());
+    }
+
+    #[test]
+    fn remote_snapshot_rejects_changes_and_missing_fields_but_allows_extra_fields() {
+        let listed = sftp_file_info();
+        listed.set_attribute_uint32("time::modified-usec", 5000);
+        let snapshot = RemoteIdentity::capture(&listed).unwrap();
+
+        let queried = listed.dup();
+        queried.set_attribute_string("id::file", "available-on-query");
+        queried.set_attribute_uint32("time::modified-nsec", 5_000_000);
+        assert!(snapshot.matches(&queried));
+
+        for name in [
+            "standard::type",
+            "standard::size",
+            "time::modified",
+            "time::modified-usec",
+        ] {
+            let queried = listed.dup();
+            queried.remove_attribute(name);
+            assert!(!snapshot.matches(&queried), "{name} disappeared");
+        }
+        let queried = listed.dup();
+        queried.set_attribute_uint32("time::modified-usec", 5001);
+        assert!(!snapshot.matches(&queried));
+        queried.set_attribute_uint32("time::modified-usec", 5000);
+        queried.set_attribute_uint64("standard::size", 1);
+        assert!(!snapshot.matches(&queried));
+        queried.set_attribute_uint64("standard::size", 0);
+        queried.set_file_type(gio::FileType::Directory);
+        assert!(!snapshot.matches(&queried));
+    }
+
+    #[test]
+    fn remote_snapshot_checks_server_identity_even_when_size_and_mtime_match() {
+        let listed = sftp_file_info();
+        listed.set_attribute_string("etag::value", "original");
+        listed.set_attribute_uint64("unix::inode", 112);
+        let snapshot = RemoteIdentity::capture(&listed).unwrap();
+
+        let queried = listed.dup();
+        assert!(snapshot.matches(&queried));
+        queried.set_attribute_uint64("unix::inode", 113);
+        assert!(!snapshot.matches(&queried));
+        queried.set_attribute_uint64("unix::inode", 112);
+        queried.set_attribute_string("etag::value", "replacement");
+        assert!(!snapshot.matches(&queried));
+    }
+
+    #[test]
+    fn listed_smb_inode_is_not_compared_to_a_stat_inode() {
+        let uri = RemoteUri::parse("smb://server/share/report").unwrap();
+        let listed = sftp_file_info();
+        listed.set_attribute_uint64("unix::inode", 422);
+        let selected = RemoteIdentity::capture_listed(&uri, &listed).unwrap();
+        let queried = listed.dup();
+        queried.set_attribute_uint64("unix::inode", 915);
+        assert!(selected.matches(&queried));
+        let transferring = RemoteIdentity::capture(&queried).unwrap();
+        queried.set_attribute_uint64("unix::inode", 916);
+        assert!(!transferring.matches(&queried));
+        queried.set_attribute_uint64("standard::size", 20);
+        assert!(!selected.matches(&queried));
+        listed.remove_attribute("time::modified");
+        assert!(RemoteIdentity::capture_listed(&uri, &listed).is_none());
+    }
+
+    #[test]
+    fn remote_verification_fails_on_replacement_disappearance_and_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("selected");
+        let replacement = tmp.path().join("replacement");
+        std::fs::write(&path, "original").unwrap();
+        let file = gio::File::for_path(&path);
+        let cancel = gio::Cancellable::new();
+        let info = file
+            .query_info(
+                REMOTE_IDENTITY_ATTRIBUTES,
+                REMOTE_QUERY_FLAGS,
+                Some(&cancel),
+            )
+            .unwrap();
+        let snapshot = RemoteIdentity::capture(&info).unwrap();
+        assert!(snapshot.verify(&file, &cancel).is_ok());
+
+        let stopped = gio::Cancellable::new();
+        stopped.cancel();
+        assert!(snapshot.verify(&file, &stopped).is_err());
+
+        std::fs::write(&replacement, "different file").unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        let error = snapshot.verify(&file, &cancel).unwrap_err();
+        assert!(error.contains("выберите его заново"));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(snapshot.verify(&file, &cancel), Err(error));
+    }
+
+    #[test]
+    fn remote_verification_inspects_the_symlink_not_its_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        let link = tmp.path().join("link");
+        let file = gio::File::for_path(&link);
+        let cancel = gio::Cancellable::new();
+        std::fs::write(&target, "target").unwrap();
+        std::os::unix::fs::symlink("target", &link).unwrap();
+        let info = file
+            .query_info(
+                REMOTE_IDENTITY_ATTRIBUTES,
+                REMOTE_QUERY_FLAGS,
+                Some(&cancel),
+            )
+            .unwrap();
+        assert_eq!(remote_file_type(&info), gio::FileType::SymbolicLink);
+        let snapshot = RemoteIdentity::capture(&info).unwrap();
+        let other_link = info.dup();
+        // A trailing slash matters for a symlink to a regular file, even
+        // though Path's component-wise equality ignores it.
+        other_link.set_attribute_byte_string("standard::symlink-target", "target/");
+        assert!(!snapshot.matches(&other_link));
+
+        std::fs::remove_file(target).unwrap();
+        assert!(snapshot.verify(&file, &cancel).is_ok());
+    }
 
     #[test]
     fn place_prefers_custom_xdg_path_and_falls_back_to_home_subdir() {
@@ -334,12 +730,13 @@ mod tests {
     }
 
     #[test]
-    fn accepts_browsable_uris_without_launcher_targets_or_credentials() {
+    fn accepts_browsable_uris_without_launcher_targets_or_inline_secrets() {
         for valid in [
             "network:///",
             "smb:///",
             "smb://server/Public%20Share",
             "sftp://[::1]:2222/",
+            "sftp://build_user-3@server:2222/home/build_user-3",
             "dns-sd://local/",
         ] {
             assert!(RemoteUri::parse(valid).is_some(), "{valid}");
@@ -350,6 +747,12 @@ mod tests {
             "smb:server",
             "sftp://",
             "smb://user:secret@server/share",
+            "smb://user@server/share",
+            "sftp://user:secret@server/",
+            "sftp://user%3asecret@server/",
+            "sftp://user;value@server/",
+            "sftp://-user@server/",
+            "sftp://@server/",
             "smb://host/share#part",
             "smb://host/share\n",
         ] {

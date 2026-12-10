@@ -19,6 +19,65 @@ const GNOME: &str = "x-special/gnome-copied-files";
 const CLIPBOARD_LIMIT: usize = 1024 * 1024;
 const FILE_LIMIT: usize = 1024;
 
+pub(super) fn drop_target(state: &Rc<Commander>, i: usize) {
+    let formats = gdk::ContentFormats::new(&[URIS]);
+    let drop = gtk::DropTargetAsync::new(Some(formats), gdk::DragAction::COPY);
+    let weak = Rc::downgrade(state);
+    drop.connect_drop(move |_, drop, _, _| {
+        let Some(state) = weak.upgrade() else {
+            return false;
+        };
+        let pane = &state.panes[i];
+        let Some(target) = pane
+            .local_dir()
+            .filter(|_| !pane.loading.get() && state.can_navigate())
+        else {
+            return false;
+        };
+        let Ok(directory) = files::DirectoryIdentity::from_path(&target) else {
+            return false;
+        };
+        let drop = drop.clone();
+        let weak = Rc::downgrade(&state);
+        glib::spawn_future_local(async move {
+            let result = async {
+                let (stream, _) = drop
+                    .read_future(&[URIS], glib::Priority::DEFAULT)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let (mut paths, _) = parse_clipboard(&read_file_list(&stream).await?, false)?;
+                paths.retain(|path| path.parent() != Some(target.as_path()));
+                if paths.is_empty() {
+                    return Err("Файлы уже находятся в этой папке.".into());
+                }
+                identities(paths).await
+            }
+            .await;
+            let Some(state) = weak.upgrade() else {
+                drop.finish(gdk::DragAction::empty());
+                return;
+            };
+            match result {
+                Ok(items) if state.can_navigate() && directory.verify(&target).is_ok() => {
+                    drop.finish(gdk::DragAction::COPY);
+                    state.set_active(i);
+                    submit_paste(&state, target, items, false, "Перетаскивание");
+                }
+                result => {
+                    drop.finish(gdk::DragAction::empty());
+                    state.set_status(
+                        &result
+                            .err()
+                            .unwrap_or_else(|| "Папка назначения недоступна.".into()),
+                    );
+                }
+            }
+        });
+        true
+    });
+    state.panes[i].view.add_controller(drop);
+}
+
 pub(super) struct Transfer {
     provider: gdk::ContentProvider,
     items: Vec<Selected>,
@@ -134,7 +193,8 @@ pub(super) fn show(
                 },
             );
         }
-        if !multiple && entry.kind == Kind::File {
+        if !multiple && entry.kind == Kind::File && !matches!(entry.location, Location::Archive(..))
+        {
             add_associations(&mut menu, &open, state, entry);
             if let Some(path) = target.clone() {
                 let mime = content_type(&entry.location);
@@ -245,6 +305,59 @@ pub(super) fn show(
     add_section(&root, &manage);
 
     let tools = gio::Menu::new();
+    if !state.busy.get()
+        && pane
+            .location
+            .borrow()
+            .as_ref()
+            .is_some_and(Location::is_transfer_remote)
+    {
+        if entry.is_none() {
+            menu.with_state(
+                &tools,
+                "Новая папка…",
+                Some("folder-new-symbolic"),
+                state,
+                |state| state.action(Action::NewFolder),
+            );
+        } else {
+            let count = pane.selected_entries().len();
+            if count == 1 {
+                add_command(
+                    &mut menu,
+                    &tools,
+                    state,
+                    "Переименовать…",
+                    file_menu::Command::Rename,
+                );
+            }
+            if count > 0 {
+                if state.actions[3].is_sensitive() {
+                    menu.with_state(
+                        &tools,
+                        "Переместить в соседнюю панель…",
+                        None,
+                        state,
+                        |state| state.action(Action::Move),
+                    );
+                }
+                menu.with_state(
+                    &tools,
+                    "В корзину…",
+                    Some("user-trash-symbolic"),
+                    state,
+                    |state| state.action(Action::Trash),
+                );
+                menu.with_state(
+                    &tools,
+                    "Удалить без корзины…",
+                    None,
+                    state,
+                    move |state| super::remote_actions::remove(state, i),
+                );
+            }
+        }
+    }
     if let Some(path) = target
         .as_ref()
         .filter(|_| {
@@ -367,8 +480,28 @@ pub(super) fn show(
             "Свойства",
             Some("document-properties-symbolic"),
             state,
-            move |state| properties(state, path.clone()),
+            {
+                let path = path.clone();
+                move |state| properties(state, path.clone())
+            },
         );
+        if !state.busy.get() {
+            if let Some(identity) = entry
+                .as_ref()
+                .filter(|entry| matches!(entry.kind, Kind::File | Kind::Directory))
+                .and_then(|entry| entry.identity)
+            {
+                menu.with_state(
+                    &section,
+                    "Комментарий…",
+                    None,
+                    state,
+                    move |state| {
+                        super::comments::open(state, path.clone(), identity);
+                    },
+                );
+            }
+        }
         root.append_section(None, &section);
     }
     if root.n_items() == 0 {
@@ -395,7 +528,14 @@ pub(super) fn show(
             }
         });
     });
-    popover.popup();
+    // GTK adds section separators at high-idle priority. Let it size the
+    // entire menu on the first popup, rather than clipping its last item.
+    let popover = popover.downgrade();
+    glib::idle_add_local_once(move || {
+        if let Some(popover) = popover.upgrade().filter(|menu| menu.root().is_some()) {
+            popover.popup();
+        }
+    });
 }
 
 fn add_section(root: &gio::Menu, section: &gio::Menu) {
@@ -428,7 +568,7 @@ fn is_archive(path: &Path) -> bool {
 fn as_file(location: &Location) -> gio::File {
     match location {
         Location::Local(path) => gio::File::for_path(path),
-        Location::Remote(uri) => uri.file(),
+        _ => location.file(),
     }
 }
 
@@ -566,7 +706,7 @@ fn paste(state: &Rc<Commander>, target: PathBuf) {
         .filter(|transfer| clipboard.content().as_ref() == Some(&transfer.provider))
         .map(|transfer| (transfer.items.clone(), transfer.cut));
     if let Some((items, cut)) = local {
-        submit_paste(state, target, items, cut);
+        submit_paste(state, target, items, cut, "Из буфера обмена");
         return;
     }
     let weak = Rc::downgrade(state);
@@ -576,7 +716,7 @@ fn paste(state: &Rc<Commander>, target: PathBuf) {
             return;
         };
         match result {
-            Ok((items, cut)) => submit_paste(&state, target, items, cut),
+            Ok((items, cut)) => submit_paste(&state, target, items, cut, "Из буфера обмена"),
             Err(error) => state.set_status(&error),
         }
     });
@@ -587,6 +727,11 @@ async fn read_clipboard(clipboard: &gdk::Clipboard) -> Result<(Vec<Selected>, bo
         .read_future(&[GNOME, URIS], glib::Priority::DEFAULT)
         .await
         .map_err(|_| "В буфере обмена нет списка файлов.".to_owned())?;
+    let (paths, cut) = parse_clipboard(&read_file_list(&stream).await?, mime == GNOME)?;
+    Ok((identities(paths).await?, cut))
+}
+
+async fn read_file_list(stream: &gio::InputStream) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     loop {
         let bytes = stream
@@ -601,8 +746,11 @@ async fn read_clipboard(clipboard: &gdk::Clipboard) -> Result<(Vec<Selected>, bo
         }
         data.extend_from_slice(&bytes);
     }
-    let (paths, cut) = parse_clipboard(&data, mime == GNOME)?;
-    let paths = gio::spawn_blocking(move || {
+    Ok(data)
+}
+
+async fn identities(paths: Vec<PathBuf>) -> Result<Vec<Selected>, String> {
+    gio::spawn_blocking(move || {
         paths
             .into_iter()
             .map(|path| files::FileIdentity::from_path(&path).map(|id| (path, id)))
@@ -610,8 +758,7 @@ async fn read_clipboard(clipboard: &gdk::Clipboard) -> Result<(Vec<Selected>, bo
     })
     .await
     .map_err(|_| "Сбой чтения файлов.".to_owned())?
-    .map_err(|error| format!("Не удалось прочитать файл из буфера обмена: {error}"))?;
-    Ok((paths, cut))
+    .map_err(|error| format!("Не удалось прочитать файл: {error}"))
 }
 
 fn parse_clipboard(data: &[u8], gnome: bool) -> Result<(Vec<PathBuf>, bool), String> {
@@ -652,8 +799,14 @@ fn parse_clipboard(data: &[u8], gnome: bool) -> Result<(Vec<PathBuf>, bool), Str
     Ok((paths, cut))
 }
 
-fn submit_paste(state: &Rc<Commander>, target: PathBuf, selected: Vec<Selected>, cut: bool) {
-    if state.busy.get() {
+fn submit_paste(
+    state: &Rc<Commander>,
+    target: PathBuf,
+    selected: Vec<Selected>,
+    cut: bool,
+    via: &'static str,
+) {
+    if !state.can_navigate() || state.busy.get() && cut {
         return;
     }
     let directory = match files::DirectoryIdentity::from_path(&target) {
@@ -670,9 +823,9 @@ fn submit_paste(state: &Rc<Commander>, target: PathBuf, selected: Vec<Selected>,
     };
     let weak = Rc::downgrade(state);
     state.confirm(
-        &format!("{verb} из буфера обмена?"),
+        &format!("{verb} файлы?"),
         &format!(
-            "Объектов: {}\nКуда: {}",
+            "{via}\nОбъектов: {}\nКуда: {}",
             selected.len(),
             path_label(&target)
         ),
@@ -693,6 +846,7 @@ fn submit_paste(state: &Rc<Commander>, target: PathBuf, selected: Vec<Selected>,
                     state.start_job(
                         Job::Move {
                             target: target.clone(),
+                            directory,
                         },
                         items,
                     );
@@ -701,9 +855,10 @@ fn submit_paste(state: &Rc<Commander>, target: PathBuf, selected: Vec<Selected>,
                         Job::Copy {
                             target: target.clone(),
                             directory,
+                            intent: files::CopyIntent::Ordinary,
                         },
                         items,
-                        "Из буфера обмена",
+                        via,
                     );
                 }
             }
@@ -810,7 +965,7 @@ fn preview(
 ) {
     let weak = Rc::downgrade(state);
     glib::spawn_future_local(async move {
-        let limit = if image { 16 * 1024 * 1024 } else { 128 * 1024 };
+        let limit = preview_limit(image);
         let title = path_label(&path);
         let result = gio::spawn_blocking(move || {
             let mut data = Vec::new();
@@ -827,27 +982,38 @@ fn preview(
             return;
         };
         match result {
-            Ok(Ok(data)) if image && data.len() as u64 <= limit => {
-                preview_image(&state, &title, &data)
-            }
-            Ok(Ok(_)) if image => state.show_error(
-                "Быстрый просмотр",
-                "Для встроенного просмотра выберите изображение до 16 МиБ.",
-                true,
-            ),
-            Ok(Ok(mut data)) => {
-                let truncated = data.len() as u64 > limit;
-                data.truncate(limit as usize);
-                let mut text = String::from_utf8_lossy(&data).replace('\0', "�");
-                if truncated {
-                    text.push_str("\n… Показаны первые 128 КиБ.\n");
-                }
-                file_menu::show_report(&state, &title, &text);
-            }
+            Ok(Ok(data)) => preview_data(&state, &title, image, data),
             Ok(Err(error)) => state.show_error("Быстрый просмотр", &error.to_string(), true),
             Err(_) => state.show_error("Быстрый просмотр", "Не удалось прочитать файл.", true),
         }
     });
+}
+
+pub(super) fn preview_limit(image: bool) -> u64 {
+    if image { 16 * 1024 * 1024 } else { 128 * 1024 }
+}
+
+pub(super) fn preview_data(state: &Commander, title: &str, image: bool, mut data: Vec<u8>) {
+    let limit = preview_limit(image) as usize;
+    if image {
+        if data.len() <= limit {
+            preview_image(state, title, &data);
+        } else {
+            state.show_error(
+                "Быстрый просмотр",
+                "Для встроенного просмотра выберите изображение до 16 МиБ.",
+                true,
+            );
+        }
+    } else {
+        let truncated = data.len() > limit;
+        data.truncate(limit);
+        let mut text = String::from_utf8_lossy(&data).replace('\0', "�");
+        if truncated {
+            text.push_str("\n… Показаны первые 128 КиБ.\n");
+        }
+        file_menu::show_report(state, title, &text);
+    }
 }
 
 fn preview_image(state: &Commander, title: &str, data: &[u8]) {
