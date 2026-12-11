@@ -1,9 +1,12 @@
 """Exercise file operations on real GTK panels under Xvfb and an isolated D-Bus."""
 
+import argparse
 import errno
 import json
 import os
 import re
+import stat
+import statistics
 import struct
 import subprocess as sp
 import sys
@@ -23,8 +26,8 @@ def x(*args):
     return sp.check_output(("xdotool", *map(str, args)), text=True, timeout=5).strip()
 
 
-def wait_for(check, description):
-    deadline = time.monotonic() + 10
+def wait_for(check, description, *, interval=0.075, timeout=10):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             result = check()
@@ -33,7 +36,7 @@ def wait_for(check, description):
         except GLib.Error:
             # A dialog may close, invalidating a node during a tree walk.
             pass
-        time.sleep(0.075)
+        time.sleep(interval)
     raise AssertionError(f"Timed out: {description}")
 
 
@@ -44,7 +47,7 @@ def nodes(root):
             yield from nodes(root.get_child_at_index(i))
 
 
-def find(title, name=None, role=None, *, ready=False, index=0):
+def find(title, name=None, role=None, *, ready=False, index=0, timeout=10):
     def match():
         windows = (
             node
@@ -53,12 +56,22 @@ def find(title, name=None, role=None, *, ready=False, index=0):
             and node.get_name() == title
         )
         window = next(windows, None)
+        if window is None:
+            return None
+        # Older GTK4 bridges expose VISIBLE without SHOWING on dialog
+        # children and can repeat a button's caption in its accessible name.
+        visibility = (Atspi.StateType.SHOWING if any(
+            child.get_state_set().contains(Atspi.StateType.SHOWING)
+            for child in (window.get_child_at_index(i) for i in range(window.get_child_count()))
+            if child is not None
+        ) else Atspi.StateType.VISIBLE)
         matches = (
             node
             for node in nodes(window)
-            if (name is None or node.get_name() == name)
+            if (name is None or node.get_name() == name
+                or role == Atspi.Role.PUSH_BUTTON and node.get_name() == f"{name} {name}")
             and (role is None or node.get_role() == role)
-            and node.get_state_set().contains(Atspi.StateType.SHOWING)
+            and node.get_state_set().contains(visibility)
             and (not ready or node.get_state_set().contains(Atspi.StateType.SENSITIVE))
         )
         for i, node in enumerate(matches):
@@ -66,7 +79,7 @@ def find(title, name=None, role=None, *, ready=False, index=0):
                 return node
         return None
 
-    return wait_for(match, (title, name, role, index))
+    return wait_for(match, (title, name, role, index), timeout=timeout)
 
 
 def visible_window(title):
@@ -205,9 +218,15 @@ def click_last_context_item(name):
       int(rect["Y"]) + int(rect["HEIGHT"]) - 25, "click", 1)
 
 
-def start(binary, base, left, right):
+def start(binary, base, left, right, *, chooser_cwd=False):
     runtime = base / "runtime"
     runtime.mkdir(mode=0o700, exist_ok=True)
+    if chooser_cwd:
+        # Start the chooser in the fixture directory, not in the host's
+        # recent-file list. The keyfile backend is private to this profile.
+        keyfile = base / "config/glib-2.0/settings/keyfile"
+        keyfile.parent.mkdir(parents=True, exist_ok=True)
+        keyfile.write_text("[org/gtk/gtk4/settings/file-chooser]\nstartup-mode='cwd'\n")
     app = sp.Popen(
         [binary],
         cwd=left,
@@ -226,6 +245,7 @@ def start(binary, base, left, right):
             GSK_RENDERER="cairo",
             GTK_THEME="Adwaita",
             LC_ALL="C.UTF-8",
+            **({"GSETTINGS_BACKEND": "keyfile"} if chooser_cwd else {}),
         ),
     )
     try:
@@ -648,6 +668,19 @@ def preview_flow(binary, base):
         stop(app)
 
 
+PALETTE = "Палитра команд"
+PALETTE_EMPTY = "Совпадений нет. Попробуйте другое название или часть пути."
+
+
+def open_palette():
+    focus(MAIN)
+    key("Control_L", "k")
+    focus(PALETTE)
+    entry = find(PALETTE, "Поиск команд и папок", Atspi.Role.TEXT)
+    wait_for(lambda: entry.get_state_set().contains(Atspi.StateType.FOCUSED),
+             "palette search focused on open")
+
+
 def command_palette_flow(binary, base):
     left, right = base / "left", base / "right"
     left.mkdir()
@@ -656,19 +689,11 @@ def command_palette_flow(binary, base):
     left_file.write_bytes(b"left fixture\n")
     right_file.write_bytes(b"right fixture\n")
     settings = base / "config" / "ar4yCommander" / "settings.ini"
-    palette = "Палитра команд"
+    palette = PALETTE
     heading = "Закреплённые"
     compare, compare_dialog = "Сравнить папки", "Сравнение папок"
     journal = "Журнал операций"
     batch = "Групповое переименование"
-
-    def open_palette():
-        focus(MAIN)
-        key("Control_L", "k")
-        focus(palette)
-        entry = find(palette, "Поиск команд", Atspi.Role.TEXT)
-        wait_for(lambda: entry.get_state_set().contains(Atspi.StateType.FOCUSED),
-                 "palette search focused on open")
 
     def search(query, label):
         key("Control_L", "a")
@@ -703,7 +728,7 @@ def command_palette_flow(binary, base):
         search("compare", compare)
         find(palette, "Выполнить", Atspi.Role.PUSH_BUTTON, ready=True)
         pin_button("Закрепить")
-        search("no-matching-command-9274", "Команды не найдены. Попробуйте другой запрос.")
+        search("no-matching-command-9274", PALETTE_EMPTY)
         key("Return")
         # Keep typing in the same dialog after Enter, without restoring focus.
         # This also waits for GTK to handle Enter before checking for a stale launch.
@@ -772,6 +797,101 @@ def command_palette_flow(binary, base):
         assert renamed.read_bytes() == b"right fixture\n"
         assert not right_file.exists()
         assert left_file.read_bytes() == b"left fixture\n"
+    finally:
+        stop(app)
+
+
+def command_palette_navigation_flow(binary, base):
+    left, right = base / "left", base / "right"
+    tab = left / "Project Blue"
+    favorite = left / "Favorite Lab"
+    missing = left / "Removed Saved"
+    unvisited = left / "Unvisited Input"
+    history = right / "History Vault"
+    for path, marker in [
+        (left, "left-home.txt"), (right, "right-home.txt"), (tab, "blue.txt"),
+        (favorite, "favorite.txt"), (history, "history.txt"), (unvisited, "unvisited.txt"),
+    ]:
+        path.mkdir()
+        (path / marker).touch()
+    settings = base / "config/ar4yCommander/settings.ini"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        "[Options]\ntabs=true\nremember-history=true\n"
+        f"[Favorites]\n0={favorite.as_uri()}\n1={missing.as_uri()}\n"
+        f"[Right history]\n0={history.as_uri()}\n"
+        "[Network favorite 0]\nname=QA NAS\nroot=sftp://server.invalid/\n"
+        "last=sftp://server.invalid/Public%20Share\n",
+        encoding="utf-8",
+    )
+
+    def lookup(query, label, source):
+        open_palette()
+        x("type", "--", query)
+        find(PALETTE, label, Atspi.Role.LABEL)
+        find(PALETTE, source, Atspi.Role.LABEL)
+        find(PALETTE, "Перейти", Atspi.Role.PUSH_BUTTON, ready=True)
+
+    def closed():
+        wait_for(lambda: visible_window(PALETTE) is None, "navigation palette closed")
+
+    app = start(binary, base, left, right)
+    try:
+        click(MAIN, cell("left-home.txt"))
+        key("Control_L", "t")
+        find(MAIN, "×", Atspi.Role.PUSH_BUTTON, ready=True)
+        navigate_from("left-home.txt", tab)
+        cell("blue.txt")
+        button(MAIN, left.name)
+        cell("left-home.txt")
+        click(MAIN, cell("right-home.txt"))
+
+        lookup("PROJECT BLUE", tab.name, "Левая панель, вкладка 2")
+        find(PALETTE, str(tab), Atspi.Role.LABEL)
+        key("Shift_L", "Return")
+        find(PALETTE, tab.name, Atspi.Role.LABEL)
+        assert "[Command palette]" not in settings.read_text(encoding="utf-8")
+        key("Return")
+        closed()
+        cell("blue.txt")
+        cell("right-home.txt")
+
+        lookup("FAVORITE LA", favorite.name, "Избранное")
+        button(PALETTE, "Перейти")
+        closed()
+        cell("favorite.txt")
+        cell("right-home.txt")
+
+        # The previously active tab changed location, so Blue is now in history.
+        lookup("project blue", tab.name, "История")
+        key("Return")
+        closed()
+        cell("blue.txt")
+        lookup("right vault", history.name, "История")
+        key("Return")
+        closed()
+        cell("history.txt")
+        cell("right-home.txt")
+
+        lookup("QA NAS", "QA NAS", "Избранное")
+        find(PALETTE, "sftp://server.invalid/Public Share", Atspi.Role.LABEL)
+        key("Escape")
+        closed()
+
+        open_palette()
+        x("type", "--", unvisited)
+        find(PALETTE, PALETTE_EMPTY, Atspi.Role.LABEL)
+        key("Return")
+        find(PALETTE, PALETTE_EMPTY, Atspi.Role.LABEL)
+        key("Escape")
+        closed()
+
+        lookup("REMOVED SAVED", missing.name, "Избранное")
+        key("Return")
+        closed()
+        status_starts("Левая панель: не удалось открыть")
+        cell("history.txt")
+        cell("right-home.txt")
     finally:
         stop(app)
 
@@ -920,18 +1040,786 @@ def linked_panels_flow(binary, base):
         stop(app)
 
 
+def filter_panel_flow(binary, base):
+    left, right = base / "left", base / "right"
+    left.mkdir()
+    right.mkdir()
+    for name in ("HIT-1.txt", "HIT-2.txt", "item.txt"):
+        (left / name).touch()
+    (right / "right.txt").touch()
+    app = start(binary, base, left, right)
+    try:
+        find(MAIN, "Объектов: 3", Atspi.Role.LABEL)
+        key("Control_L", "f")
+        key("h")
+        find(MAIN, "Объектов: 2", Atspi.Role.LABEL)
+        cell("HIT-1.txt")
+        key("x")
+        find(MAIN, "В этой папке нет видимых объектов", Atspi.Role.LABEL)
+        key("Control_L", "a")
+        key("BackSpace")
+        find(MAIN, "Объектов: 3", Atspi.Role.LABEL)
+        cell("item.txt")
+
+        key("h")
+        click(MAIN, cell("HIT-1.txt"))
+        key("Shift_L", "Down")
+        find(MAIN, "Выбрано: 2 из 2", Atspi.Role.LABEL)
+        replaced = left / "HIT-1.txt"
+        replaced.rename(left / ".original")
+        replaced.write_text("replacement")
+        (left / "HIT-0.txt").touch()
+        key("Control_L", "r")
+        find(MAIN, "Выбрано: 1 из 3", Atspi.Role.LABEL)
+        assert not cell("HIT-0.txt").get_state_set().contains(Atspi.StateType.SELECTED)
+        assert not cell("HIT-1.txt").get_state_set().contains(Atspi.StateType.SELECTED)
+        assert cell("HIT-2.txt").get_state_set().contains(Atspi.StateType.SELECTED)
+    finally:
+        stop(app)
+
+
+def file_shelf_flow(binary, base):
+    left, right = base / "left", base / "right"
+    second_folder = left / "second-folder"
+    second_folder.mkdir(parents=True)
+    right.mkdir()
+    first = left / "first.txt"
+    second = second_folder / "second.txt"
+    remove = second_folder / "remove-me.txt"
+    existing = right / second.name
+    for path, data in [(first, b"first original"), (second, b"second original"),
+                       (remove, b"do not copy"), (existing, b"do not replace")]:
+        path.write_bytes(data)
+    title = "Файловая полка"
+    confirmation = "Скопировать файлы с полки?"
+
+    def add(path):
+        focus(MAIN)
+        row = cell(path.name)
+        click(MAIN, row)
+        wait_for(lambda: row.get_state_set().contains(Atspi.StateType.SELECTED), path.name)
+        activate_action("file-shelf-add")
+        find(MAIN, "Добавлено на полку: 1.", Atspi.Role.LABEL)
+
+    app = start(binary, base, left, right)
+    try:
+        add(first)
+        activate_action("file-shelf-add")
+        find(MAIN, "Добавлено на полку: 0. Уже на полке: 1.", Atspi.Role.LABEL)
+        navigate_from(first.name, second_folder)
+        cell(remove.name)
+        add(second)
+        add(remove)
+
+        key("Control_L", "k")
+        focus("Палитра команд")
+        x("type", "--", "shelf")
+        find("Палитра команд", title, Atspi.Role.LABEL)
+        key("Return")
+        focus(title)
+        find(title, "Файлов на полке: 3", Atspi.Role.LABEL)
+        find(title, str(left), Atspi.Role.LABEL)
+        find(title, str(second_folder), Atspi.Role.LABEL)
+        find(title, str(right), Atspi.Role.LABEL)
+        click(title, find(title, remove.name, Atspi.Role.LABEL))
+        button(title, "Убрать выбранные")
+        find(title, "Файлов на полке: 2", Atspi.Role.LABEL)
+        assert remove.read_bytes() == b"do not copy"
+
+        button(title, "Копировать…")
+        focus(confirmation)
+        button(confirmation, "Отмена")
+        wait_for(lambda: visible_window(confirmation) is None, "shelf confirmation cancelled")
+        assert sorted(p.name for p in right.iterdir()) == [existing.name]
+        assert not (base / "state/ar4ycommander/copy-queue.json").exists()
+
+        activate_action("file-shelf")
+        focus(title)
+        find(title, "Файлов на полке: 2", Atspi.Role.LABEL)
+        button(title, "Копировать…")
+        button(confirmation, "Копировать")
+        conflict = "Конфликт копирования"
+        dialog = find(conflict, conflict)
+        assert not any(node.get_name() == "Заменить" for node in nodes(dialog))
+        button(conflict, "Сохранить обе копии")
+        dest = right / "second (копия 1).txt"
+        wait_for(dest.exists, "copy from shelf with conflict")
+        assert dest.read_bytes() == second.read_bytes() == b"second original"
+        assert (right / first.name).read_bytes() == first.read_bytes() == b"first original"
+        assert existing.read_bytes() == b"do not replace"
+        assert not (right / remove.name).exists()
+    finally:
+        stop(app)
+
+
+def rename_undo_flow(binary, base):
+    left, right = base / "left", base / "right"
+    left.mkdir()
+    right.mkdir()
+    first, second = left / "one.txt", left / "two.txt"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    renamed = left / "renamed.txt"
+    confirmation = "Вернуть прежние имена?"
+    single = "Переименовать"
+    batch = "Групповое переименование"
+    palette = "Палитра команд"
+
+    def wait_undo(enabled):
+        expected = "((true," if enabled else "((false,"
+        wait_for(lambda: window_action_call("Describe", "undo-rename").startswith(expected),
+                 f"undo-rename enabled = {enabled}")
+
+    app = start(binary, base, left, right)
+    try:
+        cell(first.name)
+        wait_undo(False)
+        row_dialog(first.name, single, "F2")
+        enter(single, renamed.name)
+        cell(renamed.name)
+        wait_undo(True)
+        assert not first.exists()
+        assert renamed.read_bytes() == b"one"
+
+        # Ctrl+Z while typing belongs to GTK's entry, not the file list.
+        focus(MAIN)
+        key("Control_L", "l")
+        address = find(MAIN, "Путь к каталогу (Ctrl+L)", Atspi.Role.TEXT)
+
+        def address_value():
+            return Atspi.Text.get_text(address, 0, Atspi.Text.get_character_count(address))
+
+        key("End")
+        key("x")
+        wait_for(lambda: address_value() == str(left) + "x", "typed into address")
+        key("Control_L", "z")
+        wait_for(lambda: address_value() == str(left), "undo in address")
+        assert visible_window(confirmation) is None
+
+        activate_action("undo-rename")
+        focus(confirmation)
+        button(confirmation, "Отмена")
+        wait_for(lambda: visible_window(confirmation) is None, "declined undo")
+        assert not first.exists() and renamed.read_bytes() == b"one"
+        wait_undo(True)
+
+        focus(MAIN)
+        click(MAIN, cell(renamed.name))
+        key("Control_L", "z")
+        focus(confirmation)
+        button(confirmation, "Вернуть имена")
+        cell(first.name)
+        assert first.read_bytes() == b"one" and not renamed.exists()
+        wait_undo(False)
+
+        focus(MAIN)
+        click(MAIN, cell(first.name))
+        key("Shift_L", "Down")
+        find(MAIN, "Выбрано: 2 из 2", Atspi.Role.LABEL)
+        key("Control_L", "m")
+        focus(batch)
+        click(batch, find(batch, role=Atspi.Role.TEXT))
+        key("Control_L", "a")
+        x("type", "--", "batch-[N][E]")
+        button(batch, "Проверить имена")
+        button(batch, "Переименовать")
+        new_first, new_second = left / "batch-one.txt", left / "batch-two.txt"
+        cell(new_first.name)
+        cell(new_second.name)
+        assert not first.exists() and not second.exists()
+        wait_undo(True)
+
+        focus(MAIN)
+        key("Control_L", "k")
+        focus(palette)
+        x("type", "--", "undo")
+        find(palette, "Отменить последнее переименование", Atspi.Role.LABEL)
+        key("Return")
+        focus(confirmation)
+        button(confirmation, "Вернуть имена")
+        cell(first.name)
+        cell(second.name)
+        assert first.read_bytes() == b"one" and second.read_bytes() == b"two"
+        assert not new_first.exists() and not new_second.exists()
+        wait_undo(False)
+    finally:
+        stop(app)
+
+
+def benchmark_large_panels(binary, base, repeats):
+    left, right = base / "left", base / "right"
+    left.mkdir()
+    right.mkdir()
+    sizes = (10_000, 25_000, 50_000)
+    for size in sizes:
+        folder = left / f"files-{size}"
+        folder.mkdir()
+        for i in range(size):
+            prefix = "Z-HIT" if i % 1000 == 999 else "item"
+            (folder / f"{prefix}-{i:05d}.txt").touch()
+
+    app = start(binary, base, left, right)
+    try:
+        scroll = cell(f"files-{sizes[0]}")
+        while scroll.get_role() != Atspi.Role.SCROLL_PANE:
+            scroll = scroll.get_parent()
+        pane = scroll.get_parent()
+
+        def status():
+            # The last (direct) child is the persistent panel status label.
+            return pane.get_child_at_index(pane.get_child_count() - 1).get_name()
+
+        def name_cell(index):
+            # Only inspect the first few rows. GTK virtualizes the list, and a
+            # tree walk would add variable accessibility overhead to the sample.
+            table = scroll.get_child_at_index(0)
+            rows = table.get_child_at_index(1)
+            if index < rows.get_child_count():
+                row = rows.get_child_at_index(index)
+                if row and row.get_child_count():
+                    return row.get_child_at_index(0)
+            return None
+
+        def first_is(name):
+            node = name_cell(0)
+            return node and node.get_name() == name and node.get_state_set().contains(
+                Atspi.StateType.SHOWING
+            )
+
+        def elapsed(action, check, description):
+            start_ns = time.perf_counter_ns()
+            action()
+            wait_for(check, description, interval=0.005, timeout=20)
+            return (time.perf_counter_ns() - start_ns) / 1_000_000
+
+        chosen = [f"item-{i:05d}.txt" for i in range(3)]
+        address = next(node for node in nodes(pane)
+                       if node.get_role() == Atspi.Role.TEXT and
+                       node.get_name() == "Путь к каталогу (Ctrl+L)")
+
+        def prepare_open(folder):
+            focus(MAIN)
+            click(MAIN, address)
+            key("Control_L", "a")
+            x("type", "--delay", 3, "--", folder)
+
+        def filtered_rows():
+            fourth = name_cell(3)
+            return first_is("Z-HIT-00999.txt") and fourth and fourth.get_name() == "Z-HIT-03999.txt"
+
+        def check_selection(expected, description):
+            def matches():
+                cells = [name_cell(i) for i in range(len(expected))]
+                return [
+                    (node.get_name(), node.get_state_set().contains(Atspi.StateType.SELECTED))
+                    if node else None for node in cells
+                ] == expected
+
+            wait_for(matches, (description, expected), interval=0.005)
+
+        print("files  open ms  filter ms  Ctrl+R ms  monitor ms  selection  filter count", flush=True)
+        for size in sizes:
+            folder = left / f"files-{size}"
+            manual, automatic = folder / "00-manual.txt", folder / "00-auto.txt"
+            measurements = []
+            correct_filter_counts = 0
+            for trial in range(repeats + 1):  # The first iteration is a warm-up.
+                prepare_open(folder)
+                try:
+                    opened = elapsed(
+                        lambda: key("Return"),
+                        lambda: status() == f"Объектов: {size}" and first_is(chosen[0]),
+                        f"directory open: {folder.name}, trial {trial}",
+                    )
+                except AssertionError:
+                    node = name_cell(0)
+                    print("Panel:", status(), "first row:", node and node.get_name(), flush=True)
+                    raise
+                key("Control_L", "f")
+                find(MAIN, role=Atspi.Role.ENTRY)
+                # A single key matches only the uppercase HIT prefix.
+                filtered = elapsed(lambda: key("h"), filtered_rows, "filter results")
+                filter_count_ok = status() == f"Объектов: {size // 1000}"
+                # Clearing a restrictive filter can leave the list scrolled
+                # to the former result. Reopen so the refresh starts at the top.
+                key("Alt_L", "Up")
+                cell(folder.name)
+                prepare_open(folder)
+                key("Return")
+                wait_for(lambda: status() == f"Объектов: {size}" and first_is(chosen[0]),
+                         "reopen after filter")
+                click(MAIN, cell(chosen[0]))
+                for _ in chosen[1:]:
+                    key("Shift_L", "Down")
+                selected = [(name, True) for name in chosen]
+                check_selection(selected, "before refresh")
+                manual.touch()
+                manual_ms = elapsed(
+                    lambda: key("Control_L", "r"),
+                    lambda: status() == f"Выбрано: 3 из {size + 1}" and first_is(manual.name),
+                    "Ctrl+R update and restored selection",
+                )
+                check_selection([(manual.name, False), *selected], "after Ctrl+R")
+                # Let the monitor consume the event already handled manually.
+                time.sleep(0.55)
+                wait_for(lambda: status() == f"Выбрано: 3 из {size + 1}", "monitor idle")
+                auto_ms = elapsed(
+                    automatic.touch,
+                    lambda: status() == f"Выбрано: 3 из {size + 2}" and first_is(automatic.name),
+                    "automatic update and restored selection",
+                )
+                check_selection([(automatic.name, False), (manual.name, False), *selected],
+                                "after automatic refresh")
+                key("Alt_L", "Up")
+                cell(folder.name)
+                manual.unlink()
+                automatic.unlink()
+                if trial:
+                    measurements.append((opened, filtered, manual_ms, auto_ms))
+                    correct_filter_counts += filter_count_ok
+            print(f"{size:5}", *(f"{statistics.median(column):8.1f}" for column in zip(*measurements)),
+                  f"{repeats}/{repeats}", f"{correct_filter_counts}/{repeats}", flush=True)
+    finally:
+        stop(app)
+
+
+BACKUP_EXPORT = "Экспорт настроек"
+BACKUP_IMPORT = "Импорт настроек"
+BACKUP_PASSPHRASE = "a separate fixture passphrase"
+
+
+def choose_backup_save_path(path):
+    title = "Сохранить копию настроек"
+    focus(title)
+    key("Control_L", "l")
+    key("Control_L", "a")
+    x("type", "--", path)
+    key("Return")
+    wait_for(lambda: visible_window(title) is None, "backup file chooser closed")
+
+
+def backup_option(title, name, *, checked=False, enabled=True):
+    option = find(title, name, Atspi.Role.CHECK_BOX)
+    state = option.get_state_set()
+    assert state.contains(Atspi.StateType.CHECKED) == checked, name
+    assert state.contains(Atspi.StateType.SENSITIVE) == enabled, name
+    return option
+
+
+def backup_export(path, *, passwords=False):
+    activate_action("export-settings")
+    focus(BACKUP_EXPORT)
+    network = "Включить сетевые адреса"
+    include = "Включить пароли избранных подключений"
+    addresses = backup_option(BACKUP_EXPORT, network)
+    backup_option(BACKUP_EXPORT, include, enabled=False)
+    if passwords:
+        click(BACKUP_EXPORT, addresses)
+        click(BACKUP_EXPORT, backup_option(BACKUP_EXPORT, include))
+    button(BACKUP_EXPORT, "Выбрать файл…")
+    choose_backup_save_path(path)
+    if passwords:
+        title = "Защитить копию паролем"
+        focus(title)
+        x("type", "--", BACKUP_PASSPHRASE)
+        key("Tab")
+        x("type", "--", BACKUP_PASSPHRASE)
+        key("Return")
+    saved = "Зашифрованная копия сохранена" if passwords else "Копия настроек сохранена"
+    find(BACKUP_EXPORT, saved, Atspi.Role.LABEL)
+    if passwords:
+        find(BACKUP_EXPORT, f"Паролей в копии: 2.\n{path}", Atspi.Role.LABEL)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    button(BACKUP_EXPORT, "Готово")
+    wait_for(lambda: visible_window(BACKUP_EXPORT) is None, "export result closed")
+
+
+def backup_import(path, *, passphrase=None):
+    activate_action("import-settings")
+    title = "Выбрать копию настроек"
+    focus(title)
+    try:
+        item = find(title, path.name, timeout=1)
+    except AssertionError:
+        # GTK 4.8's GtkTreeView does not expose chooser rows to AT-SPI.
+        # The location entry still accepts the path from the keyboard.
+        key("Control_L", "l")
+        key("Control_L", "a")
+        x("type", "--", path)
+        key("Return")
+    else:
+        click(title, item)
+        button(title, "Открыть")
+    wait_for(lambda: visible_window(title) is None, "backup file chooser closed")
+    if passphrase is not None:
+        title = "Открыть зашифрованную копию"
+        focus(title)
+        x("type", "--", passphrase)
+        key("Return")
+    focus(BACKUP_IMPORT)
+
+
+def backup_profile(profile, data=None):
+    settings = profile / "config/ar4yCommander/settings.ini"
+    if data is not None:
+        settings.parent.mkdir(parents=True)
+        settings.write_text(data, encoding="utf-8")
+    return settings
+
+
+def backup_fixture(base):
+    left, right = base / "left", base / "right"
+    left.mkdir()
+    right.mkdir()
+    (left / "backup-preview.txt").write_text("preview fixture", encoding="utf-8")
+    return left, right
+
+
+def settings_backup_flow(binary, base):
+    left, right = backup_fixture(base)
+    profile, fresh, path = base / "profile", base / "fresh", left / "portable.ini"
+    invalid = left / "invalid.ini"
+    invalid.write_text("[Options]\nbad=1\n", encoding="utf-8")
+    folder = {"tabs": [right.as_uri()], "selected": 0}
+    workspaces = [{"name": "My portable workspace", "active": 0, "panes": [folder, folder]}]
+    backup_profile(
+        profile,
+        "[Options]\nappearance=2\nremember-layout=false\n"
+        "[Shortcuts]\nview=F9\n"
+        f"[Favorites]\n0={right.as_uri()}\n"
+        f"[Workspaces]\nsets-v1={json.dumps(workspaces)}\n"
+        "[Commands]\n0=not-portable\n"
+        "[Network favorite 0]\nname=Private\nroot=smb://unexported.invalid/share/\n",
+    )
+
+    def geometry():
+        raw = x("getwindowgeometry", "--shell", window_id(MAIN))
+        fields = dict(line.split("=", 1) for line in raw.splitlines())
+        return int(fields["WIDTH"]), int(fields["HEIGHT"])
+
+    preferences_title = "Настройки ar4yCommander"
+    chooser_title = "Цвет текста"
+    custom_color = "#FFD692"
+    neon_color = "#DCE8FF"
+
+    def open_transparency(expected):
+        activate_action("view-settings")
+        slider = find(preferences_title, "Прозрачность окна", Atspi.Role.SLIDER, ready=True)
+        value = slider.get_value_iface()
+        assert (value.get_minimum_value(), value.get_maximum_value()) == (0, 90)
+        assert value.get_current_value() == expected
+        return slider, value
+
+    def close_preferences(caption):
+        button(preferences_title, caption)
+        wait_for(lambda: visible_window(preferences_title) is None, "preferences closed")
+
+    def select_theme(current, target, edge_key):
+        focus(preferences_title)
+        click(preferences_title, find(preferences_title, current, Atspi.Role.COMBO_BOX))
+        key(edge_key)
+        key("Return")
+        find(preferences_title, target, Atspi.Role.COMBO_BOX)
+
+    def check_color(expected, *, custom):
+        picker = find(preferences_title, "Выбрать цвет текста", Atspi.Role.PUSH_BUTTON, ready=True)
+        reset = find(preferences_title, "Цвет темы", Atspi.Role.PUSH_BUTTON)
+        wait_for(lambda: picker.get_description() == expected, f"swatch is {expected}")
+        assert reset.get_state_set().contains(Atspi.StateType.SENSITIVE) == custom
+        return picker
+
+    def choose_custom_color():
+        focus(preferences_title)
+        click(preferences_title, check_color(neon_color, custom=False))
+        focus(chooser_title)
+        click(chooser_title, find(chooser_title, "Add Color"))
+        click(chooser_title, find(chooser_title, role=Atspi.Role.TEXT, ready=True))
+        key("Control_L", "a")
+        x("type", "--", custom_color)
+        key("Return")
+        if visible_window(chooser_title) is not None:
+            button(chooser_title, "Select")
+        wait_for(lambda: visible_window(chooser_title) is None, "color chooser closed")
+        check_color(custom_color, custom=True)
+
+    def check_shortcut():
+        file = left / "backup-preview.txt"
+        focus(MAIN)
+        find(MAIN, "F9", Atspi.Role.LABEL)
+        click(MAIN, find(MAIN, file.name))
+        key("F9")
+        button(str(file), "Закрыть")
+        wait_for(lambda: visible_window(str(file)) is None, "F9 viewer closed")
+
+    dimensions = (1010, 560)
+    app = start(binary, profile, left, right, chooser_cwd=True)
+    try:
+        x("windowsize", "--sync", window_id(MAIN), *dimensions)
+        wait_for(lambda: geometry() == dimensions, "custom backup window size")
+        slider, value = open_transparency(0)
+        check_color("#202A38", custom=False)
+        select_theme("Нейтральная", "Неон", "End")
+        choose_custom_color()
+        select_theme("Неон", "Системная", "Home")
+        check_color(custom_color, custom=True)
+        focus(preferences_title)
+        click(preferences_title, slider)
+        key("End")
+        wait_for(lambda: value.get_current_value() == 90, "maximum transparency preview")
+        close_preferences("Отмена")
+        slider, value = open_transparency(0)
+        check_color("#202A38", custom=False)
+        select_theme("Нейтральная", "Неон", "End")
+        choose_custom_color()
+        focus(preferences_title)
+        click(preferences_title, slider)
+        key("End")
+        key("Left")
+        wait_for(lambda: value.get_current_value() == 89, "one-percent transparency step")
+        close_preferences("Применить")
+        backup_export(path)
+        text = path.read_text(encoding="utf-8")
+        assert "not-portable" not in text and "unexported.invalid" not in text
+        assert "version=1" in text
+        config = GLib.KeyFile()
+        config.load_from_file(str(path), GLib.KeyFileFlags.NONE)
+        assert config.get_integer("Options", "appearance") == 4
+        assert config.get_string("Options", "text-color") == custom_color
+        assert config.get_integer("Options", "window-transparency") == 89
+        # X11 and GTK may count client decorations differently. Verify the
+        # imported size against the saved dimensions, not the external request.
+        saved_size = tuple(config.get_integer("Session", key) for key in ("width", "height"))
+        assert all(abs(value - expected) <= 24 for value, expected in zip(saved_size, dimensions)), saved_size
+    finally:
+        stop(app)
+
+    settings = backup_profile(fresh)
+    fresh.mkdir()
+    app = start(binary, fresh, left, right, chooser_cwd=True)
+    try:
+        initial = settings.read_bytes() if settings.exists() else None
+        backup_import(path)
+        find(BACKUP_IMPORT, "Восстановить настройки из копии?", Atspi.Role.LABEL)
+        button(BACKUP_IMPORT, "Отмена")
+        wait_for(lambda: visible_window(BACKUP_IMPORT) is None, "cancelled import")
+        assert (settings.read_bytes() if settings.exists() else None) == initial
+
+        backup_import(path)
+        button(BACKUP_IMPORT, "Импортировать")
+        find(BACKUP_IMPORT, "Настройки восстановлены", Atspi.Role.LABEL)
+        button(BACKUP_IMPORT, "Готово")
+        imported = settings.read_text(encoding="utf-8")
+        for expected in ["view=F9", "appearance=4", f"text-color={custom_color}", "window-transparency=89",
+                         f"0={right.as_uri()}", "My portable workspace", "imported-layout=true"]:
+            assert expected in imported, expected
+        wait_for(lambda: all(abs(a - b) <= 24 for a, b in zip(geometry(), saved_size)),
+                 "imported size in current window")
+        open_transparency(89)
+        find(preferences_title, "Неон", Atspi.Role.COMBO_BOX)
+        check_color(custom_color, custom=True)
+        button(preferences_title, "Цвет темы")
+        check_color(neon_color, custom=False)
+        close_preferences("Отмена")
+
+        backup_import(invalid)
+        find(BACKUP_IMPORT, "Не удалось прочитать копию", Atspi.Role.LABEL)
+        button(BACKUP_IMPORT, "Готово")
+        assert settings.read_text(encoding="utf-8") == imported
+        check_shortcut()
+    finally:
+        stop(app)
+
+    app = start(binary, fresh, left, right, chooser_cwd=True)
+    try:
+        wait_for(lambda: all(abs(a - b) <= 24 for a, b in zip(geometry(), saved_size)),
+                 "imported size after restart")
+        open_transparency(89)
+        find(preferences_title, "Неон", Atspi.Role.COMBO_BOX)
+        check_color(custom_color, custom=True)
+        button(preferences_title, "Цвет темы")
+        check_color(neon_color, custom=False)
+        close_preferences("Применить")
+        wait_for(lambda: "text-color=" not in settings.read_text(encoding="utf-8"),
+                 "theme color restored in settings.ini")
+        open_transparency(89)
+        find(preferences_title, "Неон", Atspi.Role.COMBO_BOX)
+        check_color(neon_color, custom=False)
+        close_preferences("Отмена")
+        check_shortcut()
+    finally:
+        stop(app)
+
+
+def settings_keyring_flow(binary, base):
+    left, right = backup_fixture(base)
+    profile, fresh, path = base / "profile", base / "fresh", left / "portable.ar4ybackup"
+    hostname = "sftp-fixture.invalid"
+    share = "smb-fixture.invalid"
+    schema = "org.gnome.keyring.NetworkPassword"
+    sftp = {
+        "xdg:schema": schema, "protocol": "sftp", "server": hostname,
+        "authtype": "password", "user": "fixture", "port": "2222",
+    }
+    smb = {
+        "xdg:schema": schema, "protocol": "smb", "server": share,
+        "user": "fixture", "domain": "WORKGROUP",
+    }
+    key = dict(sftp, authtype="publickey", object="/fixture/.ssh/key")
+    wrong_port = dict(sftp, port="22")
+    other_schema = sftp | {"xdg:schema": "org.example.UnrelatedApplication"}
+    session = dict(smb, user="session-fixture")
+    originals = [(sftp, b"fixture only: sftp"), (smb, b"fixture only: smb")]
+    ignored = [(key, b"fixture only: key"), (wrong_port, b"fixture only: other port"),
+               (other_schema, b"fixture only: other application")]
+
+    backup_profile(
+        profile,
+        "[Shortcuts]\nview=F9\n"
+        f"[Network favorite 0]\nname=Secure\nroot=sftp://fixture@{hostname}:2222/\n"
+        f"[Network favorite 1]\nname=Share\nroot=smb://{share}/public/\n",
+    )
+
+    def secret_tool(command, attributes, value=None, args=()):
+        flat = [part for pair in attributes.items() for part in pair]
+        return sp.run(["secret-tool", command, *args, *flat], input=value,
+                      stdin=sp.DEVNULL if value is None else None, stdout=sp.PIPE,
+                      check=command != "lookup", timeout=8)
+
+    def lookup(attrs):
+        result = secret_tool("lookup", attrs)
+        if result.returncode == 0:
+            return result.stdout
+        assert result.returncode == 1
+        return None
+
+    daemon = sp.Popen(["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"],
+                      stdin=sp.PIPE, stdout=sp.DEVNULL)
+    try:
+        daemon.stdin.write(b"disposable keyring fixture")
+        daemon.stdin.close()
+        # Wait for the process we spawned, without D-Bus activating a second instance.
+        def started():
+            if daemon.poll() is not None:
+                raise AssertionError("fixture keyring exited")
+            return "true" in sp.check_output(
+                ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+                 "--object-path", "/org/freedesktop/DBus",
+                 "--method", "org.freedesktop.DBus.NameHasOwner", "org.freedesktop.secrets"],
+                text=True, timeout=5,
+            )
+
+        wait_for(started, "isolated Secret Service")
+        for attrs, secret in [*originals, *ignored]:
+            secret_tool("store", attrs, secret, ("--label=ar4yCommander test",))
+        secret_tool("store", session, b"fixture only: session",
+                    ("--label=ar4yCommander session test", "--collection=session"))
+
+        app = start(binary, profile, left, right, chooser_cwd=True)
+        try:
+            backup_export(path, passwords=True)
+            encrypted = path.read_bytes()
+            assert encrypted.startswith(b"ar4yCommander encrypted backup 1\n")
+            for value in [hostname.encode(), BACKUP_PASSPHRASE.encode(), b"fixture only:", b"[Shortcuts]"]:
+                assert value not in encrypted
+        finally:
+            stop(app)
+
+        # Replace one credential and remove the other. The import must not
+        # overwrite the first; only the explicitly enabled restore adds the second.
+        for attrs, _ in [*originals, *ignored]:
+            secret_tool("clear", attrs)
+        secret_tool("clear", session)
+        current = b"fixture only: existing in destination"
+        secret_tool("store", smb, current, ("--label=Destination password",))
+        settings = backup_profile(fresh, "[Network favorite 0]\nname=Existing\n"
+                                         "root=smb://existing.invalid/share/\n")
+        app = start(binary, fresh, left, right, chooser_cwd=True)
+        try:
+            before = settings.read_bytes()
+            backup_import(path, passphrase="a wrong fixture passphrase")
+            find(BACKUP_IMPORT, "Неверный пароль или копия повреждена.", Atspi.Role.LABEL)
+            button(BACKUP_IMPORT, "Готово")
+            assert settings.read_bytes() == before
+            assert lookup(sftp) is None and lookup(smb) == current
+
+            network, passwords = "Восстановить сетевые адреса", "Восстановить пароли (2)"
+            backup_import(path, passphrase=BACKUP_PASSPHRASE)
+            backup_option(BACKUP_IMPORT, network)
+            backup_option(BACKUP_IMPORT, passwords, enabled=False)
+            button(BACKUP_IMPORT, "Импортировать")
+            find(BACKUP_IMPORT, "Настройки восстановлены", Atspi.Role.LABEL)
+            button(BACKUP_IMPORT, "Готово")
+            text = settings.read_text(encoding="utf-8")
+            assert "existing.invalid" in text and hostname not in text
+            assert lookup(sftp) is None and lookup(smb) == current
+
+            backup_import(path, passphrase=BACKUP_PASSPHRASE)
+            click(BACKUP_IMPORT, backup_option(BACKUP_IMPORT, network))
+            click(BACKUP_IMPORT, backup_option(BACKUP_IMPORT, passwords))
+            button(BACKUP_IMPORT, "Импортировать")
+            find(BACKUP_IMPORT,
+                 "Настройки уже применены. Перезапуск не нужен.\n"
+                 "Паролей добавлено: 1. Уже было в хранилище: 1.", Atspi.Role.LABEL)
+            button(BACKUP_IMPORT, "Готово")
+            assert lookup(sftp) == originals[0][1]
+            assert lookup(smb) == current
+            assert all(lookup(attrs) is None for attrs, _ in ignored)
+            assert lookup(session) is None
+            text = settings.read_text(encoding="utf-8")
+            assert hostname in text and share in text and "fixture only:" not in text
+        finally:
+            stop(app)
+    finally:
+        stop(daemon)
+
+
+def run_settings_keyring_flow(binary, base):
+    env = os.environ.copy()
+    for name in ("GNOME_KEYRING_CONTROL", "GNOME_KEYRING_PID", "AT_SPI_BUS_ADDRESS"):
+        env.pop(name, None)
+    for name in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+                 "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
+        folder = base / name.lower()
+        folder.mkdir(mode=0o700)
+        env[name] = str(folder)
+    sp.run(["dbus-run-session", "--", sys.executable, str(Path(__file__).resolve()),
+            binary, "--settings-keyring-child"], env=env, check=True, timeout=150)
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--bench-large-panels", action="store_true")
+    parser.add_argument("--repeats", type=int, default=7, help="timed trials per size (after warm-up)")
+    parser.add_argument("--settings-only", action="store_true", help="only run settings backup checks")
+    parser.add_argument("--with-keyring", action="store_true", help="test password backup using a temporary keyring")
+    parser.add_argument("--settings-keyring-child", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
     Atspi.set_timeout(1000, 1000)
     Atspi.init()
-    binary = Path(sys.argv[1]).resolve(strict=True)
+    binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         send_keys = base / "send-keys"
         sp.run(["cc", Path(__file__).with_name("send-x11-keys.c"), "-lX11", "-ldl",
                 "-o", send_keys], check=True, timeout=20)
-        for test in (file_flows, queue_flow, recovery_flow, panel_flows,
+        if args.bench_large_panels:
+            benchmark_large_panels(binary, base, args.repeats)
+            sys.exit(0)
+        if args.settings_keyring_child:
+            tests = (settings_keyring_flow,)
+        elif args.settings_only:
+            tests = (settings_backup_flow,)
+        else:
+            tests = (file_flows, queue_flow, recovery_flow, panel_flows,
                      cross_volume_flow, preview_flow, command_palette_flow,
-                     workspace_flow, linked_panels_flow):
+                     command_palette_navigation_flow, workspace_flow, linked_panels_flow,
+                     filter_panel_flow, file_shelf_flow, rename_undo_flow, settings_backup_flow)
+        if args.with_keyring:
+            tests = (*tests, run_settings_keyring_flow)
+        for test in tests:
             fixture = base / test.__name__
             fixture.mkdir()
             test(binary, fixture)

@@ -42,7 +42,7 @@ impl Folder {
         }
     }
 
-    fn from_uri(value: &str) -> Option<Self> {
+    pub(crate) fn from_uri(value: &str) -> Option<Self> {
         if value.chars().any(char::is_control) {
             return None;
         }
@@ -149,9 +149,18 @@ pub fn encode(sets: &[Workspace]) -> String {
 }
 
 pub fn decode(raw: &str) -> Vec<Workspace> {
-    let Ok(Value::Array(records)) = serde_json::from_str(raw) else {
-        return Vec::new();
-    };
+    serde_json::from_str::<Vec<Value>>(raw)
+        .map(|records| decode_records(&records))
+        .unwrap_or_default()
+}
+
+pub fn decode_backup(raw: &str) -> Option<Vec<Workspace>> {
+    let records: Vec<Value> = serde_json::from_str(raw).ok()?;
+    let sets = decode_records(&records);
+    (sets.len() == records.len()).then_some(sets)
+}
+
+fn decode_records(records: &[Value]) -> Vec<Workspace> {
     fn record(value: &Value) -> Option<Workspace> {
         fn pane(value: &Value) -> Option<SavedPane> {
             let tabs = value.get("tabs")?.as_array()?;

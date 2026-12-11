@@ -1,10 +1,11 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    fmt,
     rc::Rc,
 };
 
-use gtk::{gio, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -17,10 +18,44 @@ const GTK_LEGACY_DARK: &str = "gtk-application-prefer-dark-theme";
 
 type PortalSettings = HashMap<String, HashMap<String, glib::Variant>>;
 
-pub const APPEARANCES: [&str; 4] = ["Системная", "Мягкая", "Нейтральная", "Киберпанк"];
+// These indices are stored in settings and backups; append new themes at the end.
+pub const APPEARANCES: [&str; 5] = ["Системная", "Мягкая", "Нейтральная", "Киберпанк", "Неон"];
 
-pub fn appearance_css(appearance: u32) -> String {
-    let (colors, details) = match appearance {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextColor([u8; 3]);
+
+impl TextColor {
+    pub fn parse(value: &str) -> Option<Self> {
+        let hex = value.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let [_, red, green, blue] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        Some(Self([red, green, blue]))
+    }
+
+    pub fn from_rgba(color: gdk::RGBA) -> Self {
+        Self(
+            [color.red(), color.green(), color.blue()]
+                .map(|channel| (channel * 255.0).round() as u8),
+        )
+    }
+
+    pub fn rgba(self) -> gdk::RGBA {
+        let [red, green, blue] = self.0.map(|channel| f32::from(channel) / 255.0);
+        gdk::RGBA::new(red, green, blue, 1.0)
+    }
+}
+
+impl fmt::Display for TextColor {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [red, green, blue] = self.0;
+        write!(formatter, "#{red:02X}{green:02X}{blue:02X}")
+    }
+}
+
+fn appearance_preset(appearance: u32) -> Option<([&'static str; 7], &'static str)> {
+    Some(match appearance {
         1 => (
             [
                 "#f3f0ed", "#fdfcfb", "#eae6e1", "#22262e", "#cfc8c1", "#225fae", "#e0eafa",
@@ -47,14 +82,40 @@ pub fn appearance_css(appearance: u32) -> String {
              progressbar progress { background-color: @ac_accent; border-color: #4aaba4; }
              .destructive-action { color: #f2c66d; }",
         ),
-        _ => return String::new(),
+        4 => (
+            [
+                "#0e1120", "#15192a", "#1b2036", "#dce8ff", "#3c4663", "#49f4dd", "#30294b",
+            ],
+            include_str!("neon.css"),
+        ),
+        _ => return None,
+    })
+}
+
+pub fn appearance_text_color(appearance: u32) -> Option<TextColor> {
+    let ([_, _, _, text, ..], _) = appearance_preset(appearance)?;
+    TextColor::parse(text)
+}
+
+pub fn appearance_css(appearance: u32, text_color: Option<TextColor>) -> String {
+    let Some((colors, details)) = appearance_preset(appearance) else {
+        return text_color
+            .map(|color| {
+                format!(
+                    "@define-color ac_ui_text {color};\n{}",
+                    include_str!("system-text.css")
+                )
+            })
+            .unwrap_or_default();
     };
     let [base, surface, chrome, text, border, accent, selection] = colors;
+    let ui_text = text_color.map_or_else(|| "@ac_text".to_owned(), |color| color.to_string());
     format!(
         "@define-color ac_base {base};
          @define-color ac_surface {surface};
          @define-color ac_chrome {chrome};
          @define-color ac_text {text};
+         @define-color ac_ui_text {ui_text};
          @define-color ac_border {border};
          @define-color ac_accent {accent};
          @define-color ac_selection {selection};
@@ -255,6 +316,30 @@ fn changed_scheme(payload: &glib::Variant) -> Option<Scheme> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_color_accepts_only_opaque_rgb_and_round_trips_through_gtk() {
+        let custom = TextColor::parse("#00aBfF").unwrap();
+        assert_eq!(custom.to_string(), "#00ABFF");
+        assert_eq!(TextColor::from_rgba(custom.rgba()), custom);
+        for invalid in ["RGB(0, 0, 0)", "#+12345", "#123456 ", "#abc", "#12345é"] {
+            assert_eq!(TextColor::parse(invalid), None);
+        }
+    }
+
+    #[test]
+    fn custom_foreground_does_not_replace_the_theme_palette() {
+        let custom = TextColor::parse("#FAB123");
+        assert!(appearance_css(0, None).is_empty());
+        assert!(!appearance_css(0, custom).contains("ac_surface"));
+        assert_eq!(APPEARANCES[4], "Неон");
+        let neon = appearance_css(4, custom);
+        assert!(neon.contains("@define-color ac_text #dce8ff;"));
+        assert!(neon.contains("@define-color ac_ui_text #FAB123;"));
+        assert!(neon.contains("@define-color ac_accent #49f4dd;"));
+        assert_eq!(appearance_text_color(4), TextColor::parse("#DCE8FF"));
+        assert_eq!(appearance_text_color(0), None);
+    }
 
     #[test]
     fn reads_both_explicit_schemes_and_resets_unknown_values() {

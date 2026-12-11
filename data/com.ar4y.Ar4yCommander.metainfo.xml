@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.10" date="2026-12-11">
+      <description>
+        <p>Find open tabs, favorites, and history in the command palette. Collect files from several folders on the File Shelf and undo the last local rename. Transfer application settings and, optionally, saved SMB/SFTP passwords in an encrypted backup. Customize the interface with the Neon theme, a text color, and window transparency.</p>
+        <p xml:lang="ru">Ищите открытые вкладки, избранное и историю в палитре команд. Собирайте файлы из разных папок на файловой полке и отменяйте последнее локальное переименование. Переносите настройки, а при необходимости и сохранённые пароли SMB/SFTP в зашифрованной копии. Настраивайте тему «Неон», цвет текста и прозрачность окна.</p>
+      </description>
+    </release>
     <release version="0.2.9" date="2026-12-10">
       <description>
         <p>Save named workspaces, link panel navigation, preview files, pin commands, and browse archives in a panel. Local copy jobs can be recovered after a restart. ARM64 packages are available for Ubuntu, Debian 12, Fedora, and Flatpak.</p>

@@ -6,7 +6,7 @@ use std::{
 
 use gtk::{gdk, gdk_pixbuf, gio, glib, graphene, prelude::*};
 
-use super::{Action, Commander, Job, file_menu, path_label, preferences};
+use super::{Action, Commander, Job, file_menu, file_shelf, path_label, preferences};
 use crate::{
     file_commands::{self, Selected},
     files,
@@ -144,11 +144,15 @@ pub(super) fn show(
         row
     };
     let entry = row.and_then(|row| pane.item(row));
-    let selection = if entry.is_some() {
-        pane.selected_files()
+    let selected_entries = if entry.is_some() {
+        pane.selected_entries()
     } else {
         Vec::new()
     };
+    let selection: Vec<_> = selected_entries
+        .iter()
+        .filter_map(|entry| Some((entry.location.local_path()?.to_owned(), entry.identity?)))
+        .collect();
     let multiple = !single && selection.len() > 1;
     let target = entry
         .as_ref()
@@ -300,6 +304,20 @@ pub(super) fn show(
             None,
             state,
             |state| state.action(Action::Copy),
+        );
+    }
+    let shelf_entries = if single || row.is_some_and(|row| !pane.selection.is_selected(row)) {
+        entry.iter().cloned().collect()
+    } else {
+        selected_entries
+    };
+    if shelf_entries.iter().any(file_shelf::supports) {
+        menu.with_state(
+            &manage,
+            "Добавить на файловую полку",
+            None,
+            state,
+            move |state| file_shelf::add_entries(state, &shelf_entries),
         );
     }
     add_section(&root, &manage);

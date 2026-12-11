@@ -1,7 +1,15 @@
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use crate::locations::{Location, RemoteUri};
 use gtk::{gio, glib};
+
+mod backup;
+mod network_passwords;
+pub use backup::{EncryptedBackup, SettingsBackup};
+pub use network_passwords::{PasswordScope, SavedPassword, restore_passwords};
 
 pub struct NetworkFavorite {
     pub name: String,
@@ -266,6 +274,25 @@ pub struct Settings {
 }
 
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
+const TEXT_COLOR_KEY: &str = "text-color";
+const WINDOW_TRANSPARENCY_KEY: &str = "window-transparency";
+pub const MAX_WINDOW_TRANSPARENCY: i32 = 90;
+const LAYOUT_KEYS: [&str; 6] = [
+    "width",
+    "height",
+    "divider",
+    "maximized",
+    "compact-0",
+    "compact-1",
+];
+
+pub struct WindowLayout {
+    pub width: i32,
+    pub height: i32,
+    pub divider: Option<i32>,
+    pub maximized: bool,
+    pub compact: [bool; 2],
+}
 
 impl Settings {
     fn path() -> PathBuf {
@@ -379,6 +406,19 @@ impl Settings {
         }
     }
 
+    pub fn text_color(&self) -> Option<crate::theme::TextColor> {
+        crate::theme::TextColor::parse(&self.data.string("Options", TEXT_COLOR_KEY).ok()?)
+    }
+
+    pub fn set_text_color(&self, color: Option<crate::theme::TextColor>) {
+        if let Some(color) = color {
+            self.data
+                .set_string("Options", TEXT_COLOR_KEY, &color.to_string());
+        } else {
+            let _ = self.data.remove_key("Options", TEXT_COLOR_KEY);
+        }
+    }
+
     pub fn appearance(&self) -> u32 {
         self.data
             .uint64("Options", "appearance")
@@ -391,8 +431,58 @@ impl Settings {
         self.data
             .set_uint64("Options", "appearance", appearance.into());
     }
+
+    pub fn window_transparency(&self) -> i32 {
+        self.data
+            .integer("Options", WINDOW_TRANSPARENCY_KEY)
+            .unwrap_or(0)
+            .clamp(0, MAX_WINDOW_TRANSPARENCY)
+    }
+
+    pub fn set_window_transparency(&self, percent: i32) {
+        self.data.set_integer(
+            "Options",
+            WINDOW_TRANSPARENCY_KEY,
+            percent.clamp(0, MAX_WINDOW_TRANSPARENCY),
+        );
+    }
+
     pub fn set_number(&self, key: &str, value: i32) {
         self.data.set_integer("Session", key, value);
+    }
+
+    pub fn layout(&self) -> WindowLayout {
+        let width = self.number("width").unwrap_or(1120).clamp(680, 4096);
+        WindowLayout {
+            width,
+            height: self.number("height").unwrap_or(680).clamp(340, 2160),
+            divider: self
+                .number("divider")
+                .map(|position| position.clamp(120, width - 120)),
+            maximized: self.number("maximized") == Some(1),
+            compact: ["compact-0", "compact-1"].map(|key| self.number(key) == Some(1)),
+        }
+    }
+
+    pub fn has_imported_layout(&self) -> bool {
+        self.data.boolean("Session", "imported-layout") == Ok(true)
+    }
+
+    pub fn set_layout(&self, layout: WindowLayout) {
+        for (key, value) in LAYOUT_KEYS.into_iter().zip([
+            Some(layout.width),
+            Some(layout.height),
+            layout.divider,
+            Some(i32::from(layout.maximized)),
+            Some(i32::from(layout.compact[0])),
+            Some(i32::from(layout.compact[1])),
+        ]) {
+            if let Some(value) = value {
+                self.set_number(key, value);
+            } else {
+                let _ = self.data.remove_key("Session", key);
+            }
+        }
     }
 
     pub fn commands(&self) -> Vec<String> {
@@ -560,17 +650,26 @@ impl Settings {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        use std::io::Write;
-        let data = self.data.to_data();
+        Self::save_at(&Self::path(), &self.data)
+    }
+
+    fn save_at(path: &Path, data: &glib::KeyFile) -> io::Result<()> {
+        let data = data.to_data();
         if data.len() >= MAX_SETTINGS_BYTES {
             return Err(io::Error::other("Размер настроек превышает допустимый."));
         }
-        let path = Self::path();
         let parent = path.parent().expect("settings directory");
         fs::create_dir_all(parent)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        temp.write_all(data.as_bytes())?;
-        temp.persist(path)?;
-        Ok(())
+        write_private(path, data.as_bytes())
     }
+}
+
+fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().expect("settings directory");
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(data)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
 }

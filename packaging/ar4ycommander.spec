@@ -8,6 +8,7 @@ Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  cargo
 BuildRequires:  gcc
 BuildRequires:  gtk4-devel
+BuildRequires:  libsecret-devel
 BuildRequires:  make
 BuildRequires:  pkgconf-pkg-config
 Requires:       libarchive

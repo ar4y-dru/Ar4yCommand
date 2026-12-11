@@ -29,6 +29,7 @@ mod context_menu;
 mod copy_queue;
 mod diagnostics;
 mod file_menu;
+mod file_shelf;
 mod inline_preview;
 mod live_panels;
 mod network_copy;
@@ -37,6 +38,7 @@ mod network_favorites;
 mod preferences;
 mod recovery;
 mod remote_actions;
+mod rename_undo;
 mod search_dialog;
 mod shortcuts;
 mod system_actions;
@@ -441,6 +443,8 @@ struct Commander {
     workspaces: workspaces::Controls,
     system_actions: system_actions::SystemActions,
     clipboard_transfer: RefCell<Option<context_menu::Transfer>>,
+    shelf: file_shelf::Shelf,
+    last_rename: RefCell<Option<Arc<crate::file_commands::RenameUndo>>>,
     directory_watches: [RefCell<Option<live_panels::Watch>>; 2],
     reveal: [RefCell<Option<PathBuf>>; 2],
     home: PathBuf,
@@ -621,6 +625,8 @@ pub fn build(app: &gtk::Application) {
         workspaces,
         system_actions: Default::default(),
         clipboard_transfer: RefCell::new(None),
+        shelf: Default::default(),
+        last_rename: Default::default(),
         directory_watches: Default::default(),
         reveal: Default::default(),
         home,
@@ -856,6 +862,13 @@ impl Commander {
                 }
             });
             let weak = Rc::downgrade(self);
+            pane.selection.connect_items_changed(move |_, _, _, _| {
+                if let Some(state) = weak.upgrade() {
+                    state.panes[i].update_info();
+                    state.update_buttons();
+                }
+            });
+            let weak = Rc::downgrade(self);
             pane.view.connect_activate(move |_, row| {
                 if let Some(state) = weak.upgrade() {
                     state.open_row(i, row);
@@ -933,6 +946,10 @@ impl Commander {
             return glib::Propagation::Stop;
         }
         if let Some(command) = file_menu::shortcut(key, relevant) {
+            if command == file_menu::Command::UndoRename && !self.panes[i].file_list_has_focus() {
+                // Leave Ctrl+Z to the address and filter fields when typing.
+                return glib::Propagation::Proceed;
+            }
             file_menu::activate(self, command);
             return glib::Propagation::Stop;
         }
@@ -1081,6 +1098,7 @@ impl Commander {
             .set_sensitive(can_navigate && self.panes.iter().all(|p| !p.loading.get()));
         self.hidden.set_sensitive(self.refresh.is_sensitive());
         workspaces::update_buttons(self);
+        rename_undo::update_action(self);
     }
 
     fn can_navigate(&self) -> bool {

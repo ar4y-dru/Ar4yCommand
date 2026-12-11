@@ -87,6 +87,42 @@ fn copy_conflict_skip_keep_both_and_replace() -> io::Result<()> {
 }
 
 #[test]
+fn shelf_copies_cannot_replace_an_existing_file_or_remember_a_choice() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("file");
+    let target = root.path().join("target");
+    fs::create_dir(&target)?;
+    fs::write(&source, "shelf source")?;
+    let destination = target.join("file");
+    fs::write(&destination, "keep existing")?;
+    let copy = |choice| {
+        copy_with_conflicts(
+            (&source, FileIdentity::from_path(&source)?),
+            (&target, DirectoryIdentity::from_path(&target)?),
+            CopyIntent::Shelf,
+            &mut TransferControl {
+                progress: &mut None,
+                cancelled: &|| false,
+                record_stage: None,
+            },
+            &mut |conflict| {
+                assert!(!conflict.remember);
+                assert!(!conflict.can_replace);
+                choice
+            },
+        )
+    };
+    assert!(copy(CopyChoice::Replace).is_err());
+    assert!(copy(CopyChoice::KeepBoth)?);
+    assert_eq!(fs::read_to_string(&destination)?, "keep existing");
+    assert_eq!(
+        fs::read_to_string(target.join("file (копия 1)"))?,
+        "shelf source"
+    );
+    Ok(())
+}
+
+#[test]
 fn replacement_rejects_changed_target_and_preserves_cancelled_copy() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let source = root.path().join("file");

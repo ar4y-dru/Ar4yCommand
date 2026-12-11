@@ -15,6 +15,7 @@ pub(super) enum Command {
     Rename,
     RenameOne,
     BatchRename,
+    UndoRename,
     SystemContext,
     Context,
     ContextOne,
@@ -60,6 +61,12 @@ const GROUPS: &[&[MenuItem]] = &[
             "batch-rename",
             "Групповое переименование…",
             Some("<Control>m"),
+        ),
+        (
+            UndoRename,
+            super::rename_undo::ACTION,
+            "Отменить последнее переименование…",
+            Some("<Control>z"),
         ),
     ],
     &[
@@ -132,10 +139,14 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
     });
     window.add_action(&compare);
     menu.append(Some("Сравнить папки…"), Some("win.compare-directories"));
+    menu.append_section(None, &super::file_shelf::menu(state, window));
     for group in GROUPS {
         let section = gio::Menu::new();
         for &(command, id, label, accelerator) in *group {
             let action = gio::SimpleAction::new(id, None);
+            if command == UndoRename {
+                action.set_enabled(false);
+            }
             let weak = Rc::downgrade(state);
             action.connect_activate(move |_, _| {
                 if let Some(state) = weak.upgrade() {
@@ -167,6 +178,7 @@ pub(super) fn shortcut(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<Co
         (K::F6, M::SHIFT_MASK) => Some(Rename),
         (K::F2, mask) if mask.is_empty() => Some(RenameOne),
         (K::m | K::M, M::CONTROL_MASK) => Some(BatchRename),
+        (K::z | K::Z, M::CONTROL_MASK) => Some(UndoRename),
         (K::F10, M::SHIFT_MASK) => Some(Context),
         (K::Menu, mask) if mask.is_empty() => Some(Context),
         (K::c | K::C, M::ALT_MASK) => Some(Diff),
@@ -175,6 +187,10 @@ pub(super) fn shortcut(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<Co
 }
 
 pub(super) fn activate(state: &Rc<Commander>, command: Command) {
+    if command == UndoRename {
+        super::rename_undo::confirm(state);
+        return;
+    }
     if matches!(command, Context | ContextOne) {
         let row = state.panes[state.active.get()].cursor_index();
         super::context_menu::show(state, row, None, command == ContextOne);
@@ -277,8 +293,8 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
             });
             dialog.present();
         }
-        Context | ContextOne => unreachable!(),
-        Rename | RenameOne => prompt(
+        Context | ContextOne | UndoRename => unreachable!(),
+        Rename | RenameOne => input_prompt(
             state,
             "Переименовать",
             "Новое имя",
@@ -286,8 +302,10 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or(""),
-            selected,
-            |files, value| commands::rename(files, value, false),
+            move |state, title, value| {
+                let item = selected[0].clone();
+                super::rename_undo::perform(state, title, move || commands::rename(&item, &value));
+            },
         ),
         BatchRename => super::batch_rename::open(state, selected),
         Link => path_prompt(
@@ -440,6 +458,22 @@ fn prompt(
     selected: Vec<commands::Selected>,
     op: impl Fn(&[commands::Selected], &str) -> io::Result<String> + Send + Sync + 'static,
 ) {
+    let op = std::sync::Arc::new(op);
+    input_prompt(state, title, label, initial, move |state, title, value| {
+        let op = op.clone();
+        execute(state, title, selected.clone(), move |files| {
+            op(files, &value)
+        });
+    });
+}
+
+fn input_prompt(
+    state: &Rc<Commander>,
+    title: &str,
+    label: &str,
+    initial: &str,
+    accept: impl Fn(&Rc<Commander>, &str, String) + 'static,
+) {
     let Some(window) = state.window.upgrade() else {
         return;
     };
@@ -476,7 +510,6 @@ fn prompt(
             .settings
             .get(crate::settings::OptionId::RenameStem);
     let title = title.to_owned();
-    let op = std::sync::Arc::new(op);
     let input = entry.downgrade();
     dialog.connect_response(move |dialog, response| {
         let value = input.upgrade().map(|input| input.text().to_string());
@@ -484,10 +517,7 @@ fn prompt(
         if let (gtk::ResponseType::Accept, Some(state), Some(value)) =
             (response, weak.upgrade(), value)
         {
-            let op = op.clone();
-            execute(&state, &title, selected.clone(), move |files| {
-                op(files, &value)
-            });
+            accept(&state, &title, value);
         }
     });
     dialog.present();
@@ -509,6 +539,32 @@ pub(super) fn execute(
     selected: Vec<commands::Selected>,
     op: impl FnOnce(&[commands::Selected]) -> io::Result<String> + Send + 'static,
 ) {
+    run(
+        state,
+        title,
+        move || {
+            for (path, identity) in &selected {
+                identity.verify(path)?;
+            }
+            op(&selected)
+        },
+        |state, title, text| {
+            if text.contains('\n') {
+                state.set_status("Готово.");
+                show_report(state, title, &text);
+            } else {
+                state.set_status(&text);
+            }
+        },
+    );
+}
+
+pub(super) fn run<T: Send + 'static>(
+    state: &Rc<Commander>,
+    title: &str,
+    op: impl FnOnce() -> io::Result<T> + Send + 'static,
+    finish: impl FnOnce(&Commander, &str, T) + 'static,
+) {
     if state.busy.replace(true) {
         return;
     }
@@ -517,13 +573,7 @@ pub(super) fn execute(
     let weak = Rc::downgrade(state);
     let title = title.to_owned();
     glib::spawn_future_local(async move {
-        let result = gio::spawn_blocking(move || {
-            for (path, identity) in &selected {
-                identity.verify(path)?;
-            }
-            op(&selected)
-        })
-        .await;
+        let result = gio::spawn_blocking(op).await;
         let Some(state) = weak.upgrade() else {
             return;
         };
@@ -531,11 +581,7 @@ pub(super) fn execute(
         state.update_buttons();
         state.refresh();
         match result {
-            Ok(Ok(text)) if text.contains('\n') => {
-                state.set_status("Готово.");
-                show_report(&state, &title, &text);
-            }
-            Ok(Ok(text)) => state.set_status(&text),
+            Ok(Ok(output)) => finish(&state, &title, output),
             Ok(Err(error)) => state.show_error(&title, &error.to_string(), true),
             Err(_) => state.show_error(&title, "Фоновая операция прервалась.", true),
         }

@@ -44,7 +44,7 @@ impl DirectoryIdentity {
         Ok(Self(metadata.dev(), metadata.ino()))
     }
 
-    fn verify_fd(self, fd: impl AsFd) -> io::Result<()> {
+    pub(crate) fn verify_fd(self, fd: impl AsFd) -> io::Result<()> {
         let stat = rx::fstat(fd)?;
         if Self(stat.st_dev, stat.st_ino) != self {
             return Err(io::Error::other("Папка назначения изменилась."));
@@ -83,6 +83,15 @@ impl FileIdentity {
 
     pub fn from_path(path: &Path) -> io::Result<Self> {
         fs::symlink_metadata(path).map(|metadata| Self::from_metadata(&metadata))
+    }
+
+    pub(crate) fn at(directory: impl AsFd, name: &OsStr) -> io::Result<Self> {
+        let stat = rx::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        Ok(Self {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+            changed: (stat.st_ctime, stat.st_ctime_nsec as i64),
+        })
     }
 
     pub fn verify(self, path: &Path) -> io::Result<()> {
@@ -452,6 +461,9 @@ pub(crate) struct CopyConflict {
 #[derive(Clone, Copy)]
 pub(crate) enum CopyIntent {
     Ordinary,
+    // Collecting files from several folders is non-destructive, even if
+    // another job already set a queue-wide conflict policy.
+    Shelf,
     // None means that the name was absent in the other panel.
     Compared(Option<FileIdentity>),
 }
@@ -501,7 +513,8 @@ fn copy_staged(
         if let Some(meta) = destination_meta {
             if !keep_both {
                 let source_meta = fs::symlink_metadata(source)?;
-                let can_replace = source_meta.is_file()
+                let can_replace = !matches!(intent, CopyIntent::Shelf)
+                    && source_meta.is_file()
                     && meta.is_file()
                     && (source_meta.dev(), source_meta.ino()) != (meta.dev(), meta.ino());
                 match resolve(CopyConflict {

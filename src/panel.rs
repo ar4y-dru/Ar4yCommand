@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::PathBuf,
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
@@ -114,7 +115,7 @@ impl Panel {
                         .contains(query.borrow().as_str())
                 })
         });
-        let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
+        let filtered = gtk::FilterListModel::new(Some(store.clone()), None::<gtk::Filter>);
         let selection = gtk::MultiSelection::new(Some(filtered.clone()));
         let cursor = Rc::new(RowCursor::default());
         let cursor_on_selection = cursor.clone();
@@ -183,11 +184,22 @@ impl Panel {
         let query = filter_query.clone();
         let marks = mouse.clone();
         let current = cursor.clone();
+        let model = filtered.downgrade();
         filter_entry.connect_changed(move |entry| {
-            query.replace(entry.text().to_lowercase());
+            let next = entry.text().to_lowercase();
+            let previous = query.replace(next);
+            let empty = query.borrow().is_empty();
             marks.marked.borrow_mut().clear();
             current.set(None);
-            filter.changed(gtk::FilterChange::Different);
+            if let Some(model) = model.upgrade() {
+                if empty {
+                    model.set_filter(gtk::Filter::NONE);
+                } else if previous.is_empty() {
+                    model.set_filter(Some(&filter));
+                } else {
+                    filter.changed(gtk::FilterChange::Different);
+                }
+            }
         });
         let clear = gtk::Button::from_icon_name("window-close-symbolic");
         clear.set_tooltip_text(Some("Закрыть фильтр"));
@@ -284,12 +296,12 @@ impl Panel {
         if !same {
             self.filter_entry.set_text("");
         }
-        let selected = if same {
-            self.selected_files()
+        let selected: HashMap<_, _> = if same {
+            self.selected_files().into_iter().collect()
         } else {
-            Vec::new()
+            HashMap::new()
         };
-        let marked: Vec<_> = if same {
+        let marked: HashMap<_, _> = if same {
             self.mouse
                 .marked
                 .borrow()
@@ -300,7 +312,7 @@ impl Panel {
                 })
                 .collect()
         } else {
-            Vec::new()
+            HashMap::new()
         };
         let cursor = self
             .cursor
@@ -310,27 +322,36 @@ impl Panel {
             .and_then(|entry| Some((entry.location.local_path()?.to_path_buf(), entry.identity?)));
         let restore = gtk::Bitset::new_empty();
         let mut new_cursor = None;
-        self.mouse.marked.borrow_mut().clear();
-        let filter = self.filter_query.borrow();
-        for (row, entry) in listing
-            .entries
-            .iter()
-            .filter(|entry| entry.name.to_lowercase().contains(filter.as_str()))
-            .enumerate()
         {
-            if let Some((path, identity)) = entry.location.local_path().zip(entry.identity) {
-                let matches = |(old_path, old_id): &(PathBuf, crate::files::FileIdentity)| {
-                    old_path == path && *old_id == identity
-                };
-                let row = row as u32;
-                if selected.iter().any(matches) {
-                    restore.add(row);
-                }
-                if marked.iter().any(matches) {
-                    self.mouse.marked.borrow_mut().insert(row);
-                }
-                if cursor.as_ref().is_some_and(matches) {
-                    new_cursor = Some(row);
+            let mut new_marks = self.mouse.marked.borrow_mut();
+            new_marks.clear();
+            // A fresh load has nothing to restore. For a refresh, matching
+            // by path in maps keeps even a Select All refresh linear.
+            if !selected.is_empty() || !marked.is_empty() || cursor.is_some() {
+                let filter = self.filter_query.borrow();
+                for (row, entry) in listing
+                    .entries
+                    .iter()
+                    .filter(|entry| {
+                        filter.is_empty() || entry.name.to_lowercase().contains(filter.as_str())
+                    })
+                    .enumerate()
+                {
+                    if let Some((path, identity)) = entry.location.local_path().zip(entry.identity)
+                    {
+                        let row = row as u32;
+                        if selected.get(path) == Some(&identity) {
+                            restore.add(row);
+                        }
+                        if marked.get(path) == Some(&identity) {
+                            new_marks.insert(row);
+                        }
+                        if cursor.as_ref().is_some_and(|(old_path, old_id)| {
+                            old_path == path && *old_id == identity
+                        }) {
+                            new_cursor = Some(row);
+                        }
+                    }
                 }
             }
         }

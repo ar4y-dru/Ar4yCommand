@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, Ref, RefCell},
     collections::VecDeque,
     io::{Read, Seek},
     path::{Path, PathBuf},
@@ -12,10 +12,13 @@ use crate::{
     files,
     locations::{Location, Place},
     panel::Panel,
-    settings::{self, OptionId::*, Settings},
+    settings::{self, OptionId::*, Settings, WindowLayout},
+    theme::{self, TextColor},
     workspace::{MAX_TABS, SavedPane},
 };
 use gtk::{gdk, gio, glib, pango, prelude::*};
+
+mod backup;
 
 struct Navigation {
     tabs: gtk::Box,
@@ -60,6 +63,14 @@ fn button(label: &str, tip: &str) -> gtk::Button {
 }
 
 impl Preferences {
+    pub(super) fn tab_locations(&self, i: usize) -> Ref<'_, [Location]> {
+        Ref::map(self.pane[i].paths.borrow(), Vec::as_slice)
+    }
+
+    pub(super) fn location_history(&self, i: usize) -> Ref<'_, VecDeque<Location>> {
+        self.pane[i].history.borrow()
+    }
+
     pub fn new(
         content: &gtk::Box,
         split: &gtk::Paned,
@@ -160,27 +171,40 @@ impl Preferences {
         window.connect_destroy(move |_| {
             gtk::style_context_remove_provider_for_display(&display, &appearance_css);
         });
-        if self.settings.get(KeepLayout) {
-            let width = self
-                .settings
-                .number("width")
-                .unwrap_or(1120)
-                .clamp(680, 4096);
-            let height = self
-                .settings
-                .number("height")
-                .unwrap_or(680)
-                .clamp(340, 2160);
-            window.set_default_size(width, height);
-            if let Some(position) = self.settings.number("divider") {
-                self.split.set_position(position.clamp(120, width - 120));
-            }
-            if self.settings.number("maximized") == Some(1) {
-                window.maximize();
-            }
-            for (i, pane) in panes.iter().enumerate() {
-                pane.set_compact(self.settings.number(&format!("compact-{i}")) == Some(1));
-            }
+        if self.settings.get(KeepLayout) || self.settings.has_imported_layout() {
+            self.apply_window_layout(window, panes);
+        }
+    }
+
+    fn apply_window_layout(&self, window: &gtk::ApplicationWindow, panes: &[Panel; 2]) {
+        let layout = self.settings.layout();
+        window.set_default_size(layout.width, layout.height);
+        if let Some(position) = layout.divider {
+            self.split.set_position(position);
+        }
+        if layout.maximized {
+            window.maximize();
+        } else if window.is_maximized() {
+            window.unmaximize();
+        }
+        for (pane, compact) in panes.iter().zip(layout.compact) {
+            pane.set_compact(compact);
+        }
+    }
+
+    fn window_layout(&self, window: &gtk::ApplicationWindow, panes: &[Panel; 2]) -> WindowLayout {
+        let maximized = window.is_maximized();
+        let (width, height) = if maximized {
+            window.default_size()
+        } else {
+            (window.width(), window.height())
+        };
+        WindowLayout {
+            width,
+            height,
+            divider: Some(self.split.position()),
+            maximized,
+            compact: panes.each_ref().map(Panel::is_compact),
         }
     }
 
@@ -210,10 +234,6 @@ impl Preferences {
                 .then(|| pane.local_dir())
                 .flatten();
             self.settings.set_directory(i, local.as_deref());
-            if self.settings.get(KeepLayout) {
-                self.settings
-                    .set_number(&format!("compact-{i}"), i32::from(pane.is_compact()));
-            }
             let tabs = self.pane[i].paths.borrow();
             self.settings.set_tabs(
                 i,
@@ -228,19 +248,8 @@ impl Preferences {
             }
         }
         if self.settings.get(KeepLayout) {
-            let (width, height) = if window.is_maximized() {
-                window.default_size()
-            } else {
-                (window.width(), window.height())
-            };
-            for (key, value) in [
-                ("width", width),
-                ("height", height),
-                ("divider", self.split.position()),
-                ("maximized", i32::from(window.is_maximized())),
-            ] {
-                self.settings.set_number(key, value);
-            }
+            self.settings
+                .set_layout(self.window_layout(window, &state.panes));
         }
         if self.settings.get(KeepCommands) {
             self.settings.set_commands(&self.commands.borrow());
@@ -308,6 +317,7 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
         }
     });
     window.add_action(&action);
+    backup::add_menu(state, window, &menu);
     let maintenance = gio::Menu::new();
     maintenance.append(Some("Сбросить настройки…"), Some("win.reset-settings"));
     menu.append_section(None, &maintenance);
@@ -334,7 +344,7 @@ fn confirm_reset(state: &Rc<Commander>) {
         .transient_for(&window)
         .modal(true)
         .text("Вернуть настройки по умолчанию?")
-        .secondary_text("Тема, шрифт, вид панелей, сочетания клавиш и параметры поведения будут сброшены. Избранное, закреплённые команды, сохранённая история и шаблоны поиска сохранятся.")
+        .secondary_text("Оформление, вид панелей, сочетания клавиш и параметры поведения будут сброшены. Избранное, закреплённые команды, сохранённая история и шаблоны поиска сохранятся.")
         .build();
     dialog.add_button("Отмена", gtk::ResponseType::Cancel);
     dialog
@@ -387,13 +397,20 @@ fn dialog(state: &Rc<Commander>, page: u32) {
     let notebook = gtk::Notebook::new();
     notebook.set_vexpand(true);
     let history_limit = gtk::SpinButton::with_range(1.0, 100.0, 1.0);
-    let appearance = gtk::DropDown::from_strings(&crate::theme::APPEARANCES);
+    let appearance = gtk::DropDown::from_strings(&theme::APPEARANCES);
     appearance.add_css_class("appearance-picker");
     appearance.set_selected(state.preferences.settings.appearance());
     appearance.update_property(&[gtk::accessible::Property::Label("Тема оформления")]);
     let font_scale = gtk::SpinButton::with_range(80.0, 150.0, 5.0);
     font_scale.set_value(f64::from(state.preferences.font_scale()));
     font_scale.update_property(&[gtk::accessible::Property::Label("Размер шрифта, проценты")]);
+    let (text_color_row, text_color) = text_color_control(
+        &window,
+        &appearance,
+        state.preferences.settings.text_color(),
+    );
+    let transparency =
+        transparency_control(&window, state.preferences.settings.window_transparency());
     let mut families: Vec<_> = window
         .pango_context()
         .list_families()
@@ -454,6 +471,25 @@ fn dialog(state: &Rc<Commander>, page: u32) {
             font_row.append(&label);
             font_row.append(&font_scale);
             content.append(&font_row);
+            content.append(&text_color_row);
+            let transparency_row = row();
+            let label = gtk::Label::new(Some("Прозрачность окна"));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            transparency_row.append(&label);
+            transparency_row.append(&transparency);
+            content.append(&transparency_row);
+            if !transparency_available(&window) {
+                let note = gtk::Label::builder()
+                    .label(
+                        "Прозрачность недоступна в этой графической сессии. Значение можно сохранить.",
+                    )
+                    .wrap(true)
+                    .xalign(0.0)
+                    .css_classes(["dim-label"])
+                    .build();
+                content.append(&note);
+            }
         }
         for (heading, definitions) in groups {
             let section = gtk::Box::new(gtk::Orientation::Vertical, 3);
@@ -502,8 +538,18 @@ fn dialog(state: &Rc<Commander>, page: u32) {
     dialog.content_area().append(&notebook);
     notebook.set_current_page(Some(page));
     let weak = Rc::downgrade(state);
+    dialog.connect_unmap(move |_| {
+        // Discard previews on Cancel, Escape or window-manager close. On
+        // Apply this also uses the newly committed setting.
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        if let Some(window) = state.window.upgrade() {
+            set_window_transparency(&window, state.preferences.settings.window_transparency());
+        }
+    });
+    let weak = Rc::downgrade(state);
     dialog.connect_response(move |dialog, response| {
-        dialog.close();
         if response == gtk::ResponseType::Accept {
             if let Some(state) = weak.upgrade() {
                 for (id, check) in &controls {
@@ -530,6 +576,11 @@ fn dialog(state: &Rc<Commander>, page: u32) {
                     .preferences
                     .settings
                     .set_number("font-scale", font_scale.value_as_int());
+                state.preferences.settings.set_text_color(text_color.get());
+                state
+                    .preferences
+                    .settings
+                    .set_window_transparency(transparency.value().round() as i32);
                 apply(&state);
                 if let Some(window) = state.window.upgrade() {
                     state.set_status("Настройки применены.");
@@ -537,8 +588,131 @@ fn dialog(state: &Rc<Commander>, page: u32) {
                 }
             }
         }
+        dialog.close();
     });
     dialog.present();
+}
+
+fn text_color_control(
+    window: &gtk::ApplicationWindow,
+    appearance: &gtk::DropDown,
+    saved: Option<TextColor>,
+) -> (gtk::Box, Rc<Cell<Option<TextColor>>>) {
+    // Unlike GtkColorDialogButton, GtkColorButton is available on GTK 4.6.
+    let picker = gtk::ColorButton::builder()
+        .title("Цвет текста")
+        .tooltip_text("Выбрать цвет текста")
+        .use_alpha(false)
+        .build();
+    let reset = gtk::Button::builder()
+        .label("Цвет темы")
+        .tooltip_text("Вернуть цвет текста текущей темы")
+        .sensitive(saved.is_some())
+        .css_classes(["theme-text-reset"])
+        .build();
+    let color = Rc::new(Cell::new(saved));
+
+    let style = window.style_context();
+    let desktop_color = style
+        .lookup_color("window_fg_color")
+        .or_else(|| style.lookup_color("theme_fg_color"))
+        .unwrap_or_else(|| style.color());
+    let theme_color =
+        move |id| theme::appearance_text_color(id).map_or(desktop_color, TextColor::rgba);
+    picker.set_rgba(&saved.map_or_else(|| theme_color(appearance.selected()), TextColor::rgba));
+    // GtkColorButton delegates focus and accessibility to its internal button.
+    if let Some(button) = picker.first_child().and_downcast::<gtk::Button>() {
+        button.update_property(&[gtk::accessible::Property::Label("Выбрать цвет текста")]);
+        let button = button.downgrade();
+        let describe = move |picker: &gtk::ColorButton| {
+            if let Some(button) = button.upgrade() {
+                let value = TextColor::from_rgba(picker.rgba()).to_string();
+                button.update_property(&[gtk::accessible::Property::Description(&value)]);
+            }
+        };
+        describe(&picker);
+        picker.connect_rgba_notify(describe);
+    }
+    picker.connect_color_set({
+        let color = color.clone();
+        let reset = reset.downgrade();
+        move |picker| {
+            color.set(Some(TextColor::from_rgba(picker.rgba())));
+            if let Some(reset) = reset.upgrade() {
+                reset.set_sensitive(true);
+            }
+        }
+    });
+    appearance.connect_selected_notify({
+        let color = color.clone();
+        let picker = picker.downgrade();
+        move |appearance| {
+            if color.get().is_none() {
+                if let Some(picker) = picker.upgrade() {
+                    picker.set_rgba(&theme_color(appearance.selected()));
+                }
+            }
+        }
+    });
+    reset.connect_clicked({
+        let color = color.clone();
+        let appearance = appearance.clone();
+        let picker = picker.clone();
+        move |reset| {
+            color.set(None);
+            picker.set_rgba(&theme_color(appearance.selected()));
+            reset.set_sensitive(false);
+        }
+    });
+
+    let settings_row = row();
+    let label = gtk::Label::new(Some("Цвет текста"));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    settings_row.append(&label);
+    settings_row.append(&picker);
+    settings_row.append(&reset);
+    (settings_row, color)
+}
+
+fn transparency_control(window: &gtk::ApplicationWindow, percent: i32) -> gtk::Scale {
+    let scale = gtk::Scale::with_range(
+        gtk::Orientation::Horizontal,
+        0.0,
+        f64::from(settings::MAX_WINDOW_TRANSPARENCY),
+        1.0,
+    );
+    scale.set_width_request(200);
+    scale.set_digits(0);
+    scale.set_draw_value(true);
+    scale.set_value_pos(gtk::PositionType::Right);
+    scale.set_format_value_func(|_, value| format!("{value:.0}%"));
+    scale.set_value(f64::from(percent));
+    scale.set_tooltip_text(Some("0% — непрозрачное окно"));
+    scale.update_property(&[gtk::accessible::Property::Label("Прозрачность окна")]);
+    let weak = window.downgrade();
+    scale.connect_value_changed(move |scale| {
+        if let Some(window) = weak.upgrade() {
+            set_window_transparency(&window, scale.value().round() as i32);
+        }
+    });
+    scale
+}
+
+fn transparency_available(window: &gtk::ApplicationWindow) -> bool {
+    let display = RootExt::display(window);
+    display.is_composited() && display.is_rgba()
+}
+
+fn set_window_transparency(window: &gtk::ApplicationWindow, percent: i32) {
+    // Without compositing, the alpha can be discarded and GTK's
+    // premultiplied colors would only make the window darker.
+    let opacity = if transparency_available(window) {
+        1.0 - f64::from(percent) / 100.0
+    } else {
+        1.0
+    };
+    window.set_opacity(opacity);
 }
 
 fn update_child(parent: &gtk::CheckButton, weak: &glib::WeakRef<gtk::CheckButton>) {
@@ -566,7 +740,7 @@ pub(super) fn apply(state: &Rc<Commander>) {
             font_style.push_str(&format!("font-family: \"{family}\";"));
         }
     }
-    let mut css = crate::theme::appearance_css(p.settings.appearance());
+    let mut css = theme::appearance_css(p.settings.appearance(), p.settings.text_color());
     if !font_style.is_empty() {
         css.push_str(&format!("\nwindow {{ {font_style} }}"));
     }
@@ -579,6 +753,7 @@ pub(super) fn apply(state: &Rc<Commander>) {
     p.command.set_visible(get(Command));
     state.status.set_visible(get(Status));
     if let Some(window) = state.window.upgrade() {
+        set_window_transparency(&window, p.settings.window_transparency());
         for (class, enabled) in [
             ("flat-layout", get(Flat)),
             ("system-background", get(SystemBackground)),
@@ -934,7 +1109,7 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
     }
 }
 
-fn switch_tab(state: &Rc<Commander>, i: usize, tab: usize, close_previous: bool) {
+pub(super) fn switch_tab(state: &Rc<Commander>, i: usize, tab: usize, close_previous: bool) {
     let nav = &state.preferences.pane[i];
     if !state.can_navigate() || state.panes[i].loading.get() {
         return;

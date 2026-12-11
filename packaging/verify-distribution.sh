@@ -3,7 +3,7 @@ set -eu
 
 case "$1" in
     arch)
-        pacman -Syu --noconfirm --needed rust gtk4 pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive desktop-file-utils weston
+        pacman -Syu --noconfirm --needed rust gtk4 libsecret pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive desktop-file-utils weston
         useradd --create-home archbuilder
         build_dir=$(mktemp -d)
         trap 'rm -rf -- "$build_dir"' EXIT
@@ -27,7 +27,7 @@ case "$1" in
             zypper --non-interactive addrepo --refresh https://downloadcontent.opensuse.org/tumbleweed/repo/oss/ repo-oss
         fi
         for attempt in 1 2 3; do
-            if zypper --non-interactive install --no-recommends cargo rust gcc make pkg-config gtk4-devel libX11-devel dbus-1-daemon xorg-x11-server-Xvfb xauth xdotool dejavu-fonts libarchive13 bsdtar diffutils; then
+            if zypper --non-interactive install --no-recommends cargo rust gcc make pkg-config gtk4-devel libsecret-devel libX11-devel dbus-1-daemon xorg-x11-server-Xvfb xauth xdotool dejavu-fonts libarchive13 bsdtar diffutils; then
                 break
             fi
             [ "$attempt" -lt 3 ] || exit 1

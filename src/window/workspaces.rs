@@ -125,6 +125,14 @@ pub(super) fn link_toggle() -> gtk::ToggleButton {
     toggle
 }
 
+pub(super) fn reload_saved(state: &Commander) {
+    let controls = &state.workspaces;
+    controls
+        .sets
+        .replace(state.preferences.settings.workspaces());
+    controls.sync_menu();
+}
+
 fn folders(state: &Commander) -> [Option<Folder>; 2] {
     state.panes.each_ref().map(|pane| {
         pane.location

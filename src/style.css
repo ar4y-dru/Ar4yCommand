@@ -32,6 +32,7 @@ popover.window-menu > contents,
   font-weight: 700;
 }
 .app-status { padding: 4px 10px 7px; }
+row.palette-destination:selected .dim-label { opacity: 1; }
 .diff-label { border-radius: 4px; padding: 4px 8px; }
 .diff-left { background-color: alpha(@theme_selected_bg_color, 0.20); }
 .diff-right { background-color: alpha(@success_color, 0.18); }

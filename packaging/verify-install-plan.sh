@@ -33,13 +33,18 @@ plan x86_64 debian 12 v0.2.2 'deb ar4ycommander_0.2.2_debian12_amd64.deb'
 plan x86_64 fedora 44 v0.2.8 'rpm ar4ycommander-0.2.8-1.fc44.x86_64.rpm'
 plan x86_64 arch '' v0.2.8 'arch ar4ycommander-0.2.8-1-x86_64.pkg.tar.zst'
 plan x86_64 arch '' v0.2.3 'flatpak com.ar4y.Ar4yCommander-x86_64.flatpak'
-plan x86_64 linuxmint 22.3 v0.2.9 'deb ar4ycommander_0.2.9_amd64.deb'
-plan x86_64 arch '' v0.2.9 'arch ar4ycommander-0.2.9-1-x86_64.pkg.tar.zst'
 plan aarch64 ubuntu 24.04 v0.2.9 'deb ar4ycommander_0.2.9_arm64.deb'
-plan aarch64 debian 12 v0.2.9 'deb ar4ycommander_0.2.9_debian12_arm64.deb'
-plan aarch64 fedora 44 v0.2.9 'rpm ar4ycommander-0.2.9-1.fc44.aarch64.rpm'
-plan aarch64 arch '' v0.2.9 'flatpak com.ar4y.Ar4yCommander-aarch64.flatpak'
-plan aarch64 ubuntu 24.04 v0.2.9 'flatpak com.ar4y.Ar4yCommander-aarch64.flatpak' --flatpak
+
+version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' Cargo.toml | head -n 1)
+test -n "$version"
+plan x86_64 linuxmint 22.3 "v$version" "deb ar4ycommander_${version}_amd64.deb"
+plan x86_64 arch '' "v$version" "arch ar4ycommander-$version-1-x86_64.pkg.tar.zst"
+plan aarch64 ubuntu 24.04 "v$version" "deb ar4ycommander_${version}_arm64.deb"
+plan aarch64 debian 12 "v$version" "deb ar4ycommander_${version}_debian12_arm64.deb"
+plan aarch64 fedora 44 "v$version" "rpm ar4ycommander-$version-1.fc44.aarch64.rpm"
+plan aarch64 arch '' "v$version" 'flatpak com.ar4y.Ar4yCommander-aarch64.flatpak'
+plan aarch64 ubuntu 24.04 "v$version" 'flatpak com.ar4y.Ar4yCommander-aarch64.flatpak' --flatpak
+
 if TEST_ARCH=aarch64 sh "$stage/install.sh" --print-plan --version v0.2.8 > "$stage/error" 2>&1; then
     echo 'A published x86-64-only release must not select an ARM64 asset.' >&2
     exit 1

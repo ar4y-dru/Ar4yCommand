@@ -1,0 +1,11 @@
+/* Change the ordinary foreground without replacing the desktop palette. */
+window, headerbar, popover > contents,
+columnview.view, listview, list, listbox,
+notebook > header, notebook > header > tabs > tab,
+entry:not(.error):not(.warning):not(:disabled),
+spinbutton:not(.error):not(.warning):not(:disabled),
+textview, textview > text,
+button:not(.suggested-action):not(.destructive-action):not(.theme-text-reset):not(.link):not(:disabled),
+popover modelbutton:not(:selected):not(:disabled) {
+  color: @ac_ui_text;
+}

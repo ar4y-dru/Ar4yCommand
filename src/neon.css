@@ -1,0 +1,52 @@
+@define-color ac_neon_violet #c4a3ff;
+@define-color ac_neon_edge #675188;
+
+window headerbar, window.system-background headerbar {
+  box-shadow: inset 0 -1px @ac_neon_edge;
+}
+.action-strip, .system-background .action-strip { border-top-color: @ac_neon_edge; }
+.pane-info { border-top-color: @ac_border; }
+.pane-indicator {
+  color: @ac_accent;
+  opacity: 1;
+  border-bottom: 1px solid @ac_accent;
+}
+.action-key { color: @ac_neon_violet; border-color: @ac_neon_edge; }
+
+window notebook > header.top > tabs > tab:checked { box-shadow: inset 0 -2px @ac_accent; }
+window notebook > header.top > tabs > tab:not(:checked):hover { box-shadow: inset 0 -2px @ac_neon_edge; }
+window check, window radio { background: @ac_surface; box-shadow: none; }
+window check:disabled, window radio:disabled { opacity: 0.55; }
+
+.file-list row:selected > cell:first-child { box-shadow: inset 2px 0 @ac_neon_violet; }
+.file-list .file-name-cell.right-selection { box-shadow: inset 2px 0 @ac_accent; }
+.file-list row:focus-visible {
+  outline: 2px solid @ac_accent;
+  outline-offset: -2px;
+}
+window button:focus-visible, window entry:focus-within,
+window spinbutton:focus-within, window checkbutton:focus-visible,
+popover modelbutton:focus-visible {
+  outline-color: @ac_accent;
+}
+window entry:focus-within, window spinbutton:focus-within { border-color: @ac_accent; }
+
+popover > arrow, tooltip.background {
+  color: @ac_text;
+  background: @ac_base;
+  border-color: @ac_border;
+}
+progressbar progress, scale highlight { background: @ac_accent; border-color: @ac_accent; }
+progressbar > trough, scale > trough { background: @ac_base; border-color: @ac_border; }
+scale > trough > slider { background: @ac_chrome; border-color: @ac_neon_violet; box-shadow: none; }
+scale > trough > slider:hover, scale > trough > slider:active { background: @ac_selection; }
+scale:focus-visible > trough { outline-color: @ac_accent; }
+
+label.error, window entry.error, window spinbutton.error { color: #ff9fbb; }
+label.warning, window entry.warning, window spinbutton.warning { color: #ffcb84; }
+window button.destructive-action {
+  color: #ffd2e1;
+  background: #4b2039;
+  border-color: #995071;
+}
+window button.destructive-action:hover { background: #632b4b; }

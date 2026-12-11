@@ -1,5 +1,5 @@
 window, popover > contents {
-  color: @ac_text;
+  color: @ac_ui_text;
   background-color: @ac_base;
   border-color: @ac_border;
 }
@@ -12,27 +12,31 @@ window paned > separator { background: @ac_border; }
 window headerbar, .action-strip, .places-rail, .drive-bar, .system-actions,
 window.system-background headerbar, .system-background .action-strip,
 .system-background .places-rail, .system-background .drive-bar {
-  color: @ac_text;
+  color: @ac_ui_text;
   background: @ac_chrome;
   border-color: @ac_border;
   box-shadow: none;
 }
 .pane-bar, .pane-info {
-  color: @ac_text;
+  color: @ac_ui_text;
   background-color: @ac_base;
   border-bottom-color: @ac_border;
 }
-.app-status { color: @ac_text; }
+.app-status { color: @ac_ui_text; }
 .file-pane scrolledwindow, .file-list, .file-list listview,
 .file-list row, .file-list row cell,
-window entry, window spinbutton, window textview, window textview text,
-window list, window listbox, window notebook > stack, window scrolledwindow > viewport {
-  color: @ac_text;
+window textview, window textview text,
+window list, window listview, window listbox, window notebook > stack,
+window scrolledwindow > viewport {
+  color: @ac_ui_text;
   background: @ac_surface;
   border-color: @ac_border;
 }
+window entry, window spinbutton { background: @ac_surface; border-color: @ac_border; }
+window entry:not(.error):not(.warning),
+window spinbutton:not(.error):not(.warning) { color: @ac_ui_text; }
 .file-list row:selected, .file-list row:selected cell,
-window list row:selected, window listbox row:selected,
+window list row:selected, window listview row:selected, window listbox row:selected,
 window entry selection, window textview text selection {
   color: @ac_text;
   background: @ac_selection;
@@ -40,17 +44,24 @@ window entry selection, window textview text selection {
 .file-list row:focus-visible { outline-color: @ac_accent; }
 .places-rail button.current-place { background: @ac_selection; }
 .file-list .file-name-cell.right-selection { box-shadow: inset 2px 0 @ac_accent; }
-window button:not(.minimize):not(.maximize):not(.close),
+window button:not(.minimize):not(.maximize):not(.close):not(.suggested-action):not(.destructive-action),
 window spinbutton > button, window notebook > header,
 popover button {
-  color: @ac_text;
+  color: @ac_ui_text;
   background: @ac_chrome;
   border-color: @ac_border;
   box-shadow: none;
 }
-window button:not(.minimize):not(.maximize):not(.close):hover,
+window notebook > header > tabs > tab { color: @ac_ui_text; }
+window notebook > header > tabs > tab:hover { background: @ac_selection; }
+window button.theme-text-reset label { color: @ac_text; }
+window button.suggested-action,
+window button.destructive-action { color: @ac_text; box-shadow: none; }
+window button.destructive-action { background: @ac_chrome; border-color: @ac_border; }
+window button:not(.minimize):not(.maximize):not(.close):not(.suggested-action):not(.destructive-action):hover,
 popover button:hover { background: @ac_selection; }
-headerbar windowcontrols button { color: @ac_text; }
+window button.destructive-action:hover { background: @ac_selection; }
+headerbar windowcontrols button { color: @ac_ui_text; }
 window button:disabled { opacity: 0.55; }
 window button.suggested-action { background: @ac_selection; border-color: @ac_accent; }
 window check, window radio, window entry, window spinbutton { border-color: @ac_border; }
@@ -59,5 +70,6 @@ window check:checked, window radio:checked { color: @ac_surface; background: @ac
 popover.window-menu > contents, .appearance-picker popover > contents {
   border-color: @ac_border;
 }
-popover modelbutton, popover label { color: @ac_text; }
+popover modelbutton { color: @ac_ui_text; }
+popover modelbutton:selected { color: @ac_text; }
 popover modelbutton:hover { background: @ac_selection; }

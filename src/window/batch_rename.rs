@@ -190,11 +190,11 @@ pub(super) fn open(state: &Rc<Commander>, selected: Vec<Selected>) {
             }
             if let Some(state) = weak.upgrade() {
                 let rule = read();
-                file_menu::execute(
+                let items = selected.clone();
+                rename_undo::perform(
                     &state,
                     "Групповое переименование",
-                    (*selected).clone(),
-                    move |items| file_commands::apply_rename_plan(items, &rule),
+                    move || file_commands::apply_rename_plan(&items, &rule),
                 );
             }
         }

@@ -22,11 +22,12 @@ const FILE: &str = "copy-queue.json";
 // Use OS bytes so queued files with non-UTF-8 names still work after restart.
 type IdentityRecord = (u64, u64, i64, i64);
 type FileRecord = (Vec<u8>, IdentityRecord);
-// The flag distinguishes ordinary copies from comparisons against an absent name.
+// Keep the legacy booleans for ordinary and compared copies; "shelf" is a
+// non-replacing copy and must not become ordinary when restored or retried.
 type CopyRecord = (
     Vec<u8>,
     (u64, u64),
-    bool,
+    serde_json::Value,
     Option<IdentityRecord>,
     Vec<FileRecord>,
 );
@@ -241,9 +242,7 @@ fn checkpoint_mismatch() -> io::Error {
     io::Error::other("Журнал не соответствует прерванному заданию.")
 }
 
-fn decode_record(
-    (target, directory, compared, expected, items): CopyRecord,
-) -> io::Result<QueuedCopy> {
+fn decode_record((target, directory, mode, expected, items): CopyRecord) -> io::Result<QueuedCopy> {
     let target = absolute_path(target)?;
     if items.is_empty() || items.len() > MAX_ITEMS {
         return Err(io::Error::other(
@@ -264,10 +263,13 @@ fn decode_record(
         job: Job::Copy {
             target,
             directory: DirectoryIdentity::from_record(directory),
-            intent: match (compared, expected) {
-                (false, None) => CopyIntent::Ordinary,
-                (true, expected) => CopyIntent::Compared(expected.map(FileIdentity::from_record)),
-                (false, Some(_)) => return Err(io::Error::other("Недопустимая запись в очереди.")),
+            intent: match (mode, expected) {
+                (serde_json::Value::Bool(false), None) => CopyIntent::Ordinary,
+                (serde_json::Value::Bool(true), expected) => {
+                    CopyIntent::Compared(expected.map(FileIdentity::from_record))
+                }
+                (serde_json::Value::String(mode), None) if mode == "shelf" => CopyIntent::Shelf,
+                _ => return Err(io::Error::other("Недопустимая запись в очереди.")),
             },
         },
         items,
@@ -348,14 +350,15 @@ fn record(copy: &QueuedCopy) -> Option<CopyRecord> {
                 )
             })
             .collect();
-        let (compared, expected) = match intent {
-            CopyIntent::Ordinary => (false, None),
-            CopyIntent::Compared(expected) => (true, expected.map(FileIdentity::record)),
+        let (mode, expected) = match intent {
+            CopyIntent::Ordinary => (false.into(), None),
+            CopyIntent::Shelf => ("shelf".into(), None),
+            CopyIntent::Compared(expected) => (true.into(), expected.map(FileIdentity::record)),
         };
         (
             target.as_os_str().as_bytes().to_vec(),
             directory.record(),
-            compared,
+            mode,
             expected,
             items,
         )
@@ -383,6 +386,43 @@ impl Commander {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_the_shelf_conflict_policy_after_restart() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source");
+        let target = root.path().join("destination");
+        fs::write(&source, "content")?;
+        fs::create_dir(&target)?;
+        let item = (
+            Location::Local(source.clone()),
+            Some(FileIdentity::from_path(&source)?),
+        );
+        let queue_path = root.path().join("queue");
+        let (store, mut queue) = Store::open_at(queue_path.clone())?;
+        queue.push_back(QueuedCopy {
+            job: Job::Copy {
+                directory: DirectoryIdentity::from_path(&target)?,
+                target,
+                intent: CopyIntent::Shelf,
+            },
+            items: vec![item.clone()],
+            label: String::new(),
+        });
+        store.save(&queue)?;
+        drop(store);
+        let (_store, mut queue) = Store::open_at(queue_path)?;
+        let restored = queue.pop_front().unwrap();
+        assert!(matches!(
+            restored.job,
+            Job::Copy {
+                intent: CopyIntent::Shelf,
+                ..
+            }
+        ));
+        assert_eq!(restored.items, [item]);
+        Ok(())
+    }
 
     #[test]
     fn saves_pending_local_jobs_and_never_rebinds_a_changed_source() -> io::Result<()> {

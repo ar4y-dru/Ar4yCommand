@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libx11-dev libarchive13t64 dpkg-dev xvfb xauth xdotool desktop-file-utils python3-gi weston at-spi2-core gir1.2-atspi-2.0 libxtst6
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libsecret-1-dev libx11-dev libarchive13t64 dpkg-dev xvfb xauth xdotool desktop-file-utils python3-gi weston at-spi2-core gir1.2-atspi-2.0 libxtst6 gnome-keyring libsecret-tools
           rustup update stable
           cargo fmt --check
           cargo test --locked
@@ -52,7 +52,7 @@ jobs:
           trap 'rmdir -- "$XDG_RUNTIME_DIR" 2>/dev/null || true' EXIT
           # Keep the X server available between application restarts in the tests.
           xvfb-run -a -s '-screen 0 1280x900x24 -noreset' dbus-run-session -- \
-            /usr/bin/python3 packaging/verify-file-flows.py /usr/bin/ar4ycommander
+            /usr/bin/python3 packaging/verify-file-flows.py /usr/bin/ar4ycommander --with-keyring
 
       - run: |
           sh packaging/verify-install-plan.sh
@@ -84,7 +84,7 @@ jobs:
       - run: |
           docker run --rm --volume "$PWD:/workspace" --workdir /workspace --env DEBIAN_FRONTEND=noninteractive rust:1.85-bookworm bash -euc '
             apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
-            apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libx11-dev dpkg-dev
+            apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libsecret-1-dev libx11-dev dpkg-dev
             export DIST_DIR=dist-bookworm
             sh packaging/build-deb.sh
             version=$(cargo pkgid --locked)
@@ -128,7 +128,7 @@ jobs:
           mkdir -p rpm/SOURCES rpm/output
           git archive --prefix="ar4ycommander-$version/" --format=tar.gz HEAD > "rpm/SOURCES/ar4ycommander-$version.tar.gz"
           docker run --rm --volume "$PWD:/workspace" --env RELEASE_VERSION="$version" fedora:44 bash -euc '
-            dnf -y --disablerepo=fedora-cisco-openh264 --setopt=install_weak_deps=False install rpm-build redhat-rpm-config cargo gcc gtk4-devel libX11-devel make pkgconf-pkg-config xorg-x11-server-Xvfb xorg-x11-xauth xdotool dbus-daemon dejavu-sans-fonts desktop-file-utils weston
+            dnf -y --disablerepo=fedora-cisco-openh264 --setopt=install_weak_deps=False install rpm-build redhat-rpm-config cargo gcc gtk4-devel libsecret-devel libX11-devel make pkgconf-pkg-config xorg-x11-server-Xvfb xorg-x11-xauth xdotool dbus-daemon dejavu-sans-fonts desktop-file-utils weston
             rpmbuild -bb /workspace/packaging/ar4ycommander.spec --define "_topdir /workspace/rpm" --define "release_version $RELEASE_VERSION"
             cp /workspace/rpm/RPMS/*/*.rpm /workspace/rpm/output/
             dnf -y --disablerepo=fedora-cisco-openh264 --setopt=install_weak_deps=False install /workspace/rpm/output/*.rpm

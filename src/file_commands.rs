@@ -1,6 +1,5 @@
 use std::{
     collections::HashSet,
-    ffi::OsString,
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     os::fd::AsFd,
@@ -11,6 +10,9 @@ use std::{
 use gtk::glib::{Checksum, ChecksumType};
 
 use crate::files;
+
+mod rename_undo;
+pub(crate) use rename_undo::{RenameReport, RenameUndo};
 
 pub type Selected = (PathBuf, files::FileIdentity);
 
@@ -29,42 +31,9 @@ fn filename(path: &Path) -> &std::ffi::OsStr {
     path.file_name().unwrap_or_default()
 }
 
-pub fn rename(selected: &[Selected], text: &str, batch: bool) -> io::Result<String> {
-    let text = name(text)?;
-    let mut changes = Vec::new();
-    for (index, (path, identity)) in selected.iter().enumerate() {
-        identity.verify(path)?;
-        let target = if batch {
-            let mut basename = OsString::from(format!("{text}{:03}", index + 1));
-            if let Some(ext) = path.extension() {
-                basename.push(".");
-                basename.push(ext);
-            }
-            path.with_file_name(basename)
-        } else {
-            path.with_file_name(text)
-        };
-        if target != *path {
-            match fs::symlink_metadata(&target) {
-                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error),
-            }
-            changes.push((path, identity, target));
-        }
-    }
-    for (index, (source, identity, target)) in changes.iter().enumerate() {
-        if let Err(error) = identity
-            .verify(source)
-            .and_then(|()| files::publish(source, target))
-        {
-            return Err(io::Error::other(format!(
-                "Переименовано {index} из {}. {error}",
-                changes.len()
-            )));
-        }
-    }
-    Ok(format!("Переименовано: {}", changes.len()))
+pub fn rename(selected: &Selected, text: &str) -> io::Result<RenameReport> {
+    let target = selected.0.with_file_name(name(text)?);
+    rename_undo::apply([(selected, target)])
 }
 
 pub struct RenameRule {
@@ -176,19 +145,9 @@ pub fn rename_plan(selected: &[Selected], rule: &RenameRule) -> io::Result<Vec<P
         .collect()
 }
 
-pub fn apply_rename_plan(selected: &[Selected], rule: &RenameRule) -> io::Result<String> {
+pub fn apply_rename_plan(selected: &[Selected], rule: &RenameRule) -> io::Result<RenameReport> {
     let targets = rename_plan(selected, rule)?;
-    let mut changed = 0;
-    for ((source, identity), target) in selected.iter().zip(targets) {
-        if *source != target {
-            identity
-                .verify(source)
-                .and_then(|()| files::publish(source, &target))
-                .map_err(|e| io::Error::other(format!("Переименовано {changed}: {e}")))?;
-            changed += 1;
-        }
-    }
-    Ok(format!("Переименовано: {changed}"))
+    rename_undo::apply(selected.iter().zip(targets))
 }
 
 #[cfg(test)]
@@ -224,7 +183,9 @@ fn rename_masks_apply_regex_counter_and_recheck_the_preview() -> io::Result<()> 
     assert_eq!(fs::read(&first)?, b"one");
     assert_eq!(fs::read(&second)?, b"two");
     fs::remove_file(&preview[1])?;
-    apply_rename_plan(&items, &rule)?;
+    let report = apply_rename_plan(&items, &rule)?;
+    assert!(report.error.is_none());
+    assert_eq!(report.changed, 2);
     assert_eq!(fs::read(&preview[0])?, b"one");
     assert_eq!(fs::read(&preview[1])?, b"two");
     rule.mask = "../[N]".into();
@@ -848,8 +809,8 @@ mod tests {
         let existing = root.path().join("number-001.txt");
         fs::write(&source, b"source")?;
         fs::write(&existing, b"existing")?;
-        let result = rename(&[selected(source.clone())?], "number-", true);
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let result = rename(&selected(source.clone())?, "number-001.txt");
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::AlreadyExists));
         assert_eq!(fs::read(source)?, b"source");
         assert_eq!(fs::read(existing)?, b"existing");
         Ok(())
