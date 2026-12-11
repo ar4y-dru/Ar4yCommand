@@ -7,8 +7,8 @@ use std::{
 use rustix::fs::{Mode, OFlags};
 
 use super::{
-    BEHAVIOR_OPTIONS, LAYOUT_KEYS, MAX_SETTINGS_BYTES, OptionId, Settings, TEXT_COLOR_KEY,
-    VIEW_OPTIONS, WINDOW_TRANSPARENCY_KEY, WindowLayout, write_private,
+    LAYOUT_KEYS, MAX_SETTINGS_BYTES, OptionId, RAIL_WIDTH_KEY, SEARCH_VALUE_COUNT, Settings,
+    TEXT_COLOR_KEY, WINDOW_TRANSPARENCY_KEY, WindowLayout, options, write_private,
 };
 use crate::{
     theme::TextColor,
@@ -215,11 +215,7 @@ fn optional<T>(value: Result<T, glib::Error>) -> io::Result<Option<T>> {
 }
 
 fn option_ids() -> impl Iterator<Item = OptionId> {
-    VIEW_OPTIONS
-        .iter()
-        .chain(BEHAVIOR_OPTIONS)
-        .flat_map(|(_, items)| *items)
-        .map(|&(id, ..)| id)
+    options().map(|&(id, ..)| id)
 }
 
 fn read_list(data: &glib::KeyFile, group: &str, limit: usize) -> io::Result<Vec<String>> {
@@ -259,6 +255,9 @@ fn project(source: &Settings, network: bool) -> io::Result<Settings> {
     }
     if let Some(percent) = optional(data.integer("Options", WINDOW_TRANSPARENCY_KEY))? {
         profile.set_window_transparency(percent);
+    }
+    if let Some(width) = optional(data.integer("Options", RAIL_WIDTH_KEY))? {
+        profile.set_rail_width(width);
     }
     for key in LAYOUT_KEYS
         .into_iter()
@@ -316,7 +315,7 @@ fn project(source: &Settings, network: bool) -> io::Result<Settings> {
             {
                 return Err(invalid());
             }
-            profile.set_search(&title, Some(&read_list(data, group, 24)?));
+            profile.set_search(&title, Some(&read_list(data, group, SEARCH_VALUE_COUNT)?));
         }
     }
     Ok(profile)
@@ -346,6 +345,7 @@ fn replace_profile(target: &glib::KeyFile, source: &glib::KeyFile, network: bool
         "font-family",
         TEXT_COLOR_KEY,
         WINDOW_TRANSPARENCY_KEY,
+        RAIL_WIDTH_KEY,
     ]) {
         let _ = target.remove_key("Options", key);
     }

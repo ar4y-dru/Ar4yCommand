@@ -105,7 +105,7 @@ const NETWORK: &[(&str, &str, Action)] = &[
     ),
 ];
 
-pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gtk::Box {
+pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gtk::MenuButton {
     let menu = gio::Menu::new();
     for (title, items) in [
         (None, POWER),
@@ -133,17 +133,12 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
     let button = gtk::MenuButton::builder()
         .icon_name("system-shutdown-symbolic")
         .tooltip_text("Питание и сеть")
-        .halign(gtk::Align::End)
         .menu_model(&menu)
         .build();
     style_menu(&button);
     button.update_property(&[gtk::accessible::Property::Label("Питание и сеть")]);
     button.add_css_class("flat");
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    row.add_css_class("system-actions");
-    button.set_hexpand(true);
-    row.append(&button);
-    row
+    button
 }
 
 fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {

@@ -11,24 +11,28 @@ use std::{
 use super::{Commander, path_label};
 use crate::{
     locations::Location,
-    search::{self, Query},
+    search::{
+        self, NameMode, ObjectProperty, Query,
+        templates::{Filter, Preset},
+    },
 };
 use gtk::{gio, glib, pango, prelude::*};
+
+mod templates;
 
 const FIELD_LABELS: [&str; 10] = [
     "Имя файла или маска",
     "Папка поиска",
     "Глубина (пусто — без ограничения)",
     "Текст или HEX",
-    "Размер от, КиБ",
-    "Размер до, КиБ",
+    "Размер от",
+    "Размер до",
     "Изменён с (ГГГГ-ММ-ДД)",
     "Изменён по (ГГГГ-ММ-ДД)",
-    "Не старше, дней",
-    "Старше, дней",
+    "Не старше",
+    "Старше",
 ];
-const FLAGS: [&str; 11] = [
-    "Регулярное выражение для имени",
+const FLAGS: [&str; 10] = [
     "Только выделенные файлы и папки",
     "Учитывать регистр",
     "Только целые слова",
@@ -40,12 +44,51 @@ const FLAGS: [&str; 11] = [
     "Только для чтения",
     "Поиск дубликатов",
 ];
+const SELECTED_ONLY: usize = 0;
+const INCLUDE_HIDDEN: usize = 7;
+const SIZE_UNITS: &[(&str, u64)] = &[
+    ("киб", 1024),
+    ("б", 1),
+    ("миб", 1024 * 1024),
+    ("гиб", 1024 * 1024 * 1024),
+    ("kib", 1024),
+    ("b", 1),
+    ("mib", 1024 * 1024),
+    ("gib", 1024 * 1024 * 1024),
+];
+const AGE_UNITS: &[(&str, u64)] = &[
+    ("д", 86400),
+    ("ч", 3600),
+    ("мин", 60),
+    ("d", 86400),
+    ("h", 3600),
+    ("min", 60),
+];
+
+fn quantity(value: &str, units: &[(&str, u64)]) -> Result<Option<u64>, ()> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let value = value.strip_prefix('+').unwrap_or(value);
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    let amount = value[..digits].parse::<u64>().map_err(|_| ())?;
+    let unit = value[digits..].trim().to_lowercase();
+    let scale = if unit.is_empty() {
+        units[0].1
+    } else {
+        units.iter().find(|(key, _)| *key == unit).ok_or(())?.1
+    };
+    amount.checked_mul(scale).map(Some).ok_or(())
+}
 
 struct Form {
     fields: [gtk::Entry; 10],
-    flags: [gtk::CheckButton; 11],
+    flags: [gtk::CheckButton; 10],
+    name_mode: gtk::DropDown,
     encoding: gtk::DropDown,
     kind: gtk::DropDown,
+    property: gtk::DropDown,
     duplicates: gtk::DropDown,
     plugin_path: gtk::Entry,
     plugin_field: gtk::ComboBoxText,
@@ -86,14 +129,31 @@ fn page(content: &gtk::Box) -> gtk::ScrolledWindow {
 impl Form {
     fn new(folder: &str, selected: bool, hidden: bool) -> Self {
         let fields: [gtk::Entry; 10] = std::array::from_fn(|_| gtk::Entry::new());
+        for (entry, label) in fields.iter().zip(FIELD_LABELS) {
+            entry.update_property(&[gtk::accessible::Property::Label(label)]);
+        }
         fields[0].set_placeholder_text(Some("Например *.rs"));
+        fields[0].set_tooltip_text(Some("В режиме списка: *.php;*.php? | *.bak"));
         fields[1].set_text(folder);
+        for entry in &fields[4..6] {
+            entry.set_placeholder_text(Some("КиБ, если не указана единица"));
+            entry.set_tooltip_text(Some("Например: 256 КиБ, 20 МиБ или 0 Б"));
+        }
+        for entry in &fields[8..10] {
+            entry.set_placeholder_text(Some("Дни, если не указана единица"));
+            entry.set_tooltip_text(Some("Например: 10 мин, 2 ч или 1 д"));
+        }
         let flags = FLAGS.map(gtk::CheckButton::with_label);
-        flags[1].set_sensitive(selected);
-        flags[8].set_active(hidden);
+        flags[SELECTED_ONLY].set_sensitive(selected);
+        flags[INCLUDE_HIDDEN].set_active(hidden);
         Self {
             fields,
             flags,
+            name_mode: gtk::DropDown::from_strings(&[
+                "Текст или одна маска",
+                "Регулярное выражение",
+                "Список масок",
+            ]),
             plugin_path: gtk::Entry::new(),
             plugin_field: gtk::ComboBoxText::new(),
             plugin_operator: gtk::DropDown::from_strings(&[
@@ -110,6 +170,14 @@ impl Form {
                 "DOS (CP866)",
             ]),
             kind: gtk::DropDown::from_strings(&["Все объекты", "Обычные файлы", "Каталоги"]),
+            property: gtk::DropDown::from_strings(&ObjectProperty::ALL.map(|mode| match mode {
+                ObjectProperty::Any => "Любое",
+                ObjectProperty::Hidden => "Скрытый (имя с точки)",
+                ObjectProperty::EmptyDirectory => "Пустой каталог",
+                ObjectProperty::HardLink => "Жёсткая ссылка",
+                ObjectProperty::NotSymlink => "Не символическая ссылка",
+                ObjectProperty::UnreadableDirectory => "Каталог без доступа",
+            })),
             duplicates: gtk::DropDown::from_strings(&[
                 "По имени",
                 "По размеру",
@@ -133,28 +201,31 @@ impl Form {
                     .map_err(|_| format!("Введите целое число в поле «{}».", FIELD_LABELS[i]))
             }
         };
-        let size = |i| -> Result<Option<u64>, String> {
-            number(i)?
-                .map(|value| {
-                    value
-                        .checked_mul(1024)
-                        .ok_or("Размер слишком велик.".to_owned())
-                })
-                .transpose()
+        let size = |i| {
+            quantity(&field(i), SIZE_UNITS).map_err(|()| {
+                format!(
+                    "Укажите допустимый размер в поле «{}» (КиБ, Б, МиБ или ГиБ).",
+                    FIELD_LABELS[i]
+                )
+            })
         };
+        let now = SystemTime::now();
         let age = |i| -> Result<Option<SystemTime>, String> {
-            number(i)?
-                .map(|value| {
-                    value
-                        .checked_mul(86400)
-                        .and_then(|seconds| {
-                            SystemTime::now().checked_sub(Duration::from_secs(seconds))
-                        })
+            quantity(&field(i), AGE_UNITS)
+                .map_err(|()| {
+                    format!(
+                        "Укажите допустимый возраст в поле «{}» (д, ч или мин).",
+                        FIELD_LABELS[i]
+                    )
+                })?
+                .map(|seconds| {
+                    now.checked_sub(Duration::from_secs(seconds))
                         .ok_or("Возраст слишком велик.".to_owned())
                 })
                 .transpose()
         };
-        let roots = if check(1) {
+        let selected_only = check(SELECTED_ONLY);
+        let roots = if selected_only {
             selected.to_vec()
         } else {
             let path = PathBuf::from(field(1));
@@ -180,25 +251,27 @@ impl Form {
         }
         Ok(Query {
             roots,
+            omit_root_directory: !selected_only,
             name: field(0),
-            name_regex: check(0),
+            name_mode: NameMode::from_index(self.name_mode.selected()),
             depth: number(2)?.map(|value| value as usize),
             text: field(3),
-            case: check(2),
-            words: check(3),
-            text_regex: check(4),
-            hex: check(5),
-            negate: check(6),
+            case: check(1),
+            words: check(2),
+            text_regex: check(3),
+            hex: check(4),
+            negate: check(5),
             encoding: self.encoding.selected(),
-            archives: check(7),
+            archives: check(6),
             min_size,
             max_size,
             since,
             until,
             kind: self.kind.selected(),
-            hidden: check(8),
-            readonly: check(9),
-            duplicates: if check(10) {
+            property: ObjectProperty::from_index(self.property.selected()),
+            hidden: check(INCLUDE_HIDDEN),
+            readonly: check(8),
+            duplicates: if check(9) {
                 self.duplicates.selected() + 1
             } else {
                 0
@@ -219,6 +292,9 @@ impl Form {
         self.fields
             .iter()
             .map(|value| value.text().to_string())
+            // The first ten fields are followed by the old regex flag (0/1).
+            // Its new value 2 selects mask lists without moving legacy fields.
+            .chain(std::iter::once(self.name_mode.selected().to_string()))
             .chain(
                 self.flags
                     .iter()
@@ -229,6 +305,7 @@ impl Form {
                     self.encoding.selected(),
                     self.kind.selected(),
                     self.duplicates.selected(),
+                    self.property.selected(),
                 ]
                 .map(|v| v.to_string()),
             )
@@ -236,23 +313,81 @@ impl Form {
     }
 
     fn set_values(&self, values: &[String]) {
-        self.plugin_path.set_text("");
-        self.plugin_value.set_text("");
+        self.clear_plugin();
         let mut values = values.iter();
         for field in &self.fields {
-            if let Some(value) = values.next() {
-                field.set_text(value);
-            }
+            field.set_text(values.next().map_or("", String::as_str));
         }
+        let selected = |value: Option<&String>, count| {
+            value
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|&v| v < count)
+                .unwrap_or(0)
+        };
+        self.name_mode.set_selected(selected(values.next(), 3));
         for flag in &self.flags {
-            if let Some(value) = values.next() {
-                flag.set_active(value == "1" && flag.is_sensitive());
+            flag.set_active(values.next().is_some_and(|value| value == "1") && flag.is_sensitive());
+        }
+        for (selector, count) in [
+            (&self.encoding, 4),
+            (&self.kind, 3),
+            (&self.duplicates, 3),
+            (&self.property, ObjectProperty::ALL.len() as u32),
+        ] {
+            selector.set_selected(selected(values.next(), count));
+        }
+    }
+
+    fn clear_plugin(&self) {
+        self.plugin_path.set_text("");
+        self.plugin_field.remove_all();
+        self.plugin_operator.set_selected(0);
+        self.plugin_value.set_text("");
+    }
+
+    fn set_preset(&self, preset: Preset) {
+        self.clear_plugin();
+        self.fields[0].set_text(preset.masks);
+        self.name_mode.set_selected(if preset.masks.is_empty() {
+            NameMode::Text
+        } else {
+            NameMode::Masks
+        } as u32);
+        // Keep the search scope: current folder, depth, selection and visibility.
+        for field in &self.fields[3..] {
+            field.set_text("");
+        }
+        for (index, flag) in self.flags.iter().enumerate() {
+            if !matches!(index, SELECTED_ONLY | INCLUDE_HIDDEN) {
+                flag.set_active(false);
             }
         }
-        for (selector, count) in [(&self.encoding, 4), (&self.kind, 3), (&self.duplicates, 3)] {
-            if let Some(value) = values.next().and_then(|value| value.parse::<u32>().ok()) {
-                selector.set_selected(value.min(count - 1));
+        self.encoding.set_selected(0);
+        self.kind.set_selected(0);
+        self.duplicates.set_selected(0);
+        self.property.set_selected(ObjectProperty::Any as u32);
+        match preset.filter {
+            Filter::Files => self.kind.set_selected(1),
+            Filter::Directories => self.kind.set_selected(2),
+            Filter::Property(property) => {
+                self.property.set_selected(property as u32);
+                match property {
+                    ObjectProperty::HardLink => self.kind.set_selected(1),
+                    ObjectProperty::EmptyDirectory | ObjectProperty::UnreadableDirectory => {
+                        self.kind.set_selected(2);
+                    }
+                    _ => (),
+                }
             }
+            Filter::MinimumSize(bytes) => {
+                self.kind.set_selected(1);
+                self.fields[4].set_text(&format!("{bytes} Б"));
+            }
+            Filter::MaximumSize(bytes) => {
+                self.kind.set_selected(1);
+                self.fields[5].set_text(&format!("{bytes} Б"));
+            }
+            Filter::Recent(age) => self.fields[8].set_text(age),
         }
     }
 }
@@ -291,10 +426,13 @@ pub(super) fn open(state: &Rc<Commander>) {
     let basic = gtk::Box::new(gtk::Orientation::Vertical, 6);
     for (index, label) in FIELD_LABELS[..4].iter().enumerate() {
         basic.append(&row(label, &form.fields[index]));
+        if index == 0 {
+            basic.append(&row("Режим имени", &form.name_mode));
+        }
     }
-    for indices in [[0, 1, 8], [2, 3, 4], [5, 6, 7]] {
+    for indices in [&[SELECTED_ONLY, INCLUDE_HIDDEN][..], &[1, 2, 3], &[4, 5, 6]] {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        for index in indices {
+        for &index in indices {
             line.append(&form.flags[index]);
         }
         basic.append(&line);
@@ -306,9 +444,10 @@ pub(super) fn open(state: &Rc<Commander>) {
         advanced.append(&row(FIELD_LABELS[index], field));
     }
     advanced.append(&row("Тип объекта", &form.kind));
-    advanced.append(&form.flags[9]);
+    advanced.append(&row("Свойство объекта", &form.property));
+    advanced.append(&form.flags[8]);
     advanced.append(&row("Группировать по", &form.duplicates));
-    advanced.append(&form.flags[10]);
+    advanced.append(&form.flags[9]);
     notebook.append_page(
         &page(&advanced),
         Some(&gtk::Label::new(Some("Дополнительно"))),
@@ -322,11 +461,8 @@ pub(super) fn open(state: &Rc<Commander>) {
         .wrap(true)
         .label("Двойной щелчок открывает папку результата.")
         .build();
-    let templates = templates(state, &form, &status);
-    notebook.append_page(
-        &page(&templates),
-        Some(&gtk::Label::new(Some("Шаблоны поиска"))),
-    );
+    let templates = templates::build(state, &form, &status, &notebook);
+    notebook.append_page(&templates, Some(&gtk::Label::new(Some("Шаблоны поиска"))));
     let results = gtk::ListBox::new();
     results.add_css_class("boxed-list");
     results.set_selection_mode(gtk::SelectionMode::Multiple);
@@ -695,62 +831,25 @@ fn plugins(state: &Rc<Commander>, form: &Rc<Form>) -> gtk::Box {
     panel
 }
 
-fn templates(state: &Rc<Commander>, form: &Rc<Form>, status: &gtk::Label) -> gtk::Box {
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let list = gtk::ComboBoxText::new();
-    for name in state.preferences.settings.search_names() {
-        list.append(Some(&name), &name);
-    }
-    page.append(&list);
-    let name = gtk::Entry::builder()
-        .placeholder_text("Имя шаблона")
-        .build();
-    page.append(&name);
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    for (caption, op) in [("Загрузить", 0), ("Сохранить", 1), ("Удалить", 2)]
-    {
-        let button = gtk::Button::with_label(caption);
-        let (weak, form, list, name, status) = (
-            Rc::downgrade(state),
-            form.clone(),
-            list.clone(),
-            name.clone(),
-            status.clone(),
+#[cfg(test)]
+mod tests {
+    use super::{AGE_UNITS, SIZE_UNITS, quantity};
+
+    #[test]
+    fn search_quantities_keep_legacy_defaults_and_accept_native_preset_units() {
+        assert_eq!(quantity("", SIZE_UNITS), Ok(None));
+        assert_eq!(quantity(" 12 ", SIZE_UNITS), Ok(Some(12 * 1024)));
+        assert_eq!(quantity("0 Б", SIZE_UNITS), Ok(Some(0)));
+        assert_eq!(
+            quantity("4 ГиБ", SIZE_UNITS),
+            Ok(Some(4 * 1024 * 1024 * 1024))
         );
-        button.connect_clicked(move |_| {
-            let Some(state) = weak.upgrade() else {
-                return;
-            };
-            let settings = &state.preferences.settings;
-            if op == 1 {
-                let title = name.text().trim().to_owned();
-                if title.is_empty() || title.len() > 80 {
-                    status.set_text("Введите имя шаблона длиной до 80 байт.");
-                    return;
-                }
-                settings.set_search(&title, Some(&form.values()));
-            } else if let Some(title) = list.active_id() {
-                if op == 0 {
-                    form.set_values(&settings.search_values(&title));
-                    name.set_text(&title);
-                    return;
-                }
-                settings.set_search(&title, None);
-            } else {
-                return;
-            }
-            if let Err(error) = settings.save() {
-                status.set_text(&error.to_string());
-            } else {
-                status.set_text("Шаблоны обновлены.");
-            }
-            list.remove_all();
-            for name in settings.search_names() {
-                list.append(Some(&name), &name);
-            }
-        });
-        buttons.append(&button);
+        assert_eq!(quantity("4294967297 Б", SIZE_UNITS), Ok(Some(4294967297)));
+        assert_eq!(quantity("1", AGE_UNITS), Ok(Some(86400)));
+        assert_eq!(quantity("2 Ч", AGE_UNITS), Ok(Some(7200)));
+        assert_eq!(quantity("10 мин", AGE_UNITS), Ok(Some(600)));
+        for invalid in ["-1", "10 cats", "5.5", "1 2", "18446744073709551615 ГиБ"] {
+            assert!(quantity(invalid, SIZE_UNITS).is_err(), "{invalid}");
+        }
     }
-    page.append(&buttons);
-    page
 }

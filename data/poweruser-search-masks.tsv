@@ -1,0 +1,90 @@
+# Total Commander PowerUser v75: category, name, file masks (tab separated)
+Аудио	Звуковые файлы	*.wav;*.voc;*.au;*.cda;*.lqt;*.tap;*.aiff;*.au;*.iff;*.ac3
+Аудио	Lossless	*.mac;*.ape;*.flac;*.fla;*.wv;*.la;*.pac;*.m4a;*.tta
+Аудио	Lossy	*.mp3;*.mp2;*.mp1;*.wma;*.ram;*.rmm;*.ra;*.rnx;*.rmx;*.rv;*.rm;*.rmj;*.ogg;*.speex;*.gsm;*.mmf;*.aac;*.mpc;*.asf
+Аудио	Трекерные форматы	*.it;*.itz;*.s3m;*.s3z;*.xm;*.xmz;*.cda;*.rmi;*.miz;*.mdz;*.stm;*.stz;*.mtm;*.ult;*.snd;*.as;*.hmp;*.rns
+Аудио	Нотные форматы	*.kar;*.midi;*.mid;*.mod;*.669;*.hmi;*.xmi;*.mss;*.mus;*.cmf;*.gmd;*.mids;*.hmz
+Видео	Сжатое видео	*.avi;*.mpg;*.ra;*.ram;*.wmv;*.asf;*.divx;*.enc;*.m1v;*.m2v;*.mov;*.mpe;*.mpeg;*.qt;*.vob;*.wm;*.mkv;*.mp4;*.ogm;*.rmvb
+Видео	DVD	*.vob
+Видео	HD-видео	*.ts;*.m2ts
+Flash	Flash common	*.swf
+Flash	Flash video	*.flv
+Изображения	Bitmaps	*.bmp
+Изображения	Популярные форматы	*.gif;*.jpg;*.png;*.psd;*.jpe;*.jpeg
+Изображения	Векторная графика	*.cdr;*.wmf;*.ai;*.cmx;*.svg;*.emf
+Изображения	Иконки	*.ico;*.icl
+Изображения	Курсоры	*.cur;*.ani
+Изображения	Редкие форматы	*.dds;*.tif;*.tiff;*.tga;*.pcx;*.pic;*.jpc;*.jp2;*.j2k;*.mng;*.psp;*.xbm;*.xpm;*.dib;*.rle;*.lbm;*.iff;*.pbm;*.pgm;*.ppm;*.ras;*.sgi;*.rgb;*.bw;*.wbmp;*.dcx;*.cel;*.flc;*.fli;*.spr;*.fpx
+Исполняемые	Исполняемые	*.exe;*.com;*.cpl;*.scr
+Исполняемые	Скрипты	*.bat;*.cmd;*.vbs;*.js;*.msc;*.scf;*.scp;*.vbe;*.jse;*.wsf;*.wsh;*.sh
+Исполняемые	Библиотеки	*.dll;*.lib;*.class;*.so;*.theme;*.acm;*.acx;*.fmt;*.ax;*.cnv;*.qtx;*.vdf
+Исполняемые	Плагины TC	*.wcx;*.wfx;*.wlx;*.wdx
+Исполняемые	Системные	*.sys;*.drv;*.ocx;*.vxd;*.tlb
+Бинарные	Образы CD/DVD	*.iso;*.nrg;*.mdf
+Бинарные	Временные файлы	*.~*;*.bak;*.$$$;*.tmp;$*.*;*.old;thumbs.db;*.*tmp
+Бинарные	Файлы паролей Windows/Unix	sam;*.pwl;passwd
+Бинарные	Дампы и файлы подкачки	*.swp;pagefile.sys;hybernate.sys;*.dos;*.bin;*.win
+Бинарные	Базы данных	*.db;*.dbf;*.mbt;*.pdb;*.ncb;*.frm;*.myd;*.myi;*.accdb;*.mdb;*.mde
+Архивы	RAR	*.rar
+Архивы	ZIP	*.zip
+Архивы	Популярные форматы	*.jar;*.7z;*.uc2;*.pak;*.wmz;*.gz;*.gzip;*.bzip;*.tar.gz;*.targz;*.tgz;*.bz2;*.ha;*.lha;*.arj;*.tar;*.ace;*.lzh;*.7zip
+Архивы	Редкие форматы	*.cpio;*.imp;*.sxw;*.wsz;*.zzz;*.wal;*.wba;*.sqx
+Архивы	Инсталляционные архивы	*.rpm;*.deb;*.msi;*.cab;*.qpr;*.grp;*.ppm
+Архивы	Содержимое инсталляционного архива	*.??_
+Почта	База данных Outlook	*.pst
+Почта	Сохранённое сообщение	*.msg
+MS Office	Word	*.doc;*.rtf;*.wri;*.docx;*.dot
+MS Office	Excel	*.xlsx;*.xlt;*.xls;*.xlk;*.xlsb;*.xslm;*.xltm
+MS Office	Power Point	*.pps;*.ppt;*.pptx
+MS Office	Other	*.dot;*.lex;*.pip;*.wiz;*.mcw
+Документ	Adobe PDF	*.pdf
+Документ	DeJaVu	*.djvu
+Документ	Книги FictionBook	*.fb2
+Документ	OpenOffice	*.stw;*.sxw;*.sti;*.sxi;*.sdc;*.stc;*.sxc;*.odf;*.odt;*.ott;*.odg;*.otg;*.odp;*.otp;*.ods;*.ots;*.odc;*.odi;*.oti;*.otf;*.odm;*.oth
+Гипертекст	WEB-архивы	*.mht;*.hta;*.htz;*.chm;*.mhtml
+Гипертекст	XML	*.xml;*.manifest;*.xsd;*.xsl;*.xslt
+Гипертекст	HTML	*.htm;*.html;*.htt;*.mhtml;*.shtml;*.xhtml
+Гипертекст	Индексные страницы	index.htm;index.html;main.htm;main.html;default.htm;default.html;index.asp;main.asp;default.asp;index.php;default.php;main.php;index.pl;main.pl;default.pl
+Гипертекст	Таблицы стилей	*.css
+Текст	Текст	*.asc;*.txt;*.prn
+Текст	Субтитры	*.srt;*.ass;*.sub
+Текст	Плейлисты	*.lap;*.m3u;*.pls;*.m3u8
+Текст	Прочее	*.lng;*.dic;*.err;*.lan;*.mnu;*.properties;*.tcx;*.ttb;*.hgl;*.hrc
+Конфигурационные файлы	Конфигурационные файлы	*.cfg;*.ini;*.inf;*.prf;*.config;*.conf
+Конфигурационные файлы	Ключ реестра	*.reg;*.key|wincmd.key
+Конфигурационные файлы	wincmd.ini	wincmd.ini
+Справка	Справочный файл	*.hlp
+Справка	Индекс справки	*.cnt;*.gid;*.chw
+Программирование	Delphi units	*.dcu
+Программирование	Pascal units	*.tpu;*.bgi
+Программирование	Perl	*.pl
+Программирование	PHP	*.php;*.php?
+Программирование	ASP	*.asp
+Программирование	Код Delphi/Pascal	*.pas
+Программирование	SQL-запрос	*.sql
+Программирование	Код Assembler	*.asm
+Программирование	Код Basic	*.bas
+Программирование	Код C/C++	*.c;*.c++;makefile;*.cpp;*.h;*.ide;*.cc;*.hh;*.hpp;*.cod;*.cxx;*.def;*.ex
+Программирование	Код Dark Basic	*.dba
+Программирование	Код C#	*.cs;*.csproj;*.csdproj
+Программирование	Код JAVA	*.java
+Программирование	Код LISP	*.lsp
+Программирование	Код Prolog	*.pro
+Программирование	Объектные файлы	*.obj;*.map
+Программирование	Файлы ресурсов	*.rc;*.res;*.tds
+Программирование	Файлы Borland C++ IDE	*.dsp;*.dsw;*.owl
+Программирование	Файлы дополнительного кода	*.inc;*.mak
+Программирование	Файлы проектов Delphi	*.bpg;*.dfm;*.dpk;*.dpr;*.xfm;*.int;*.bdsproj;*.dproj;*.dproj.local
+Ссылки	Интернет-ссылки	*.url
+Ссылки	Ярлык	*.lnk;*.pif
+Virtual Machines	VMWare HDD	*.vmdk;*.dsk
+Virtual Machines	VHD	*.vhd
+Шрифты	Шрифты	*.fnt;*.ttf;*.fon;*.pfm;*.pfb;*.chr
+DVD-descriptor	DVD-descriptor	*.ifo
+DVD-descriptor	DVD-descriptor backup	*.bup
+Кодированные файлы	Кодированные файлы	*.b64;*.uue;*.xxe
+Хэш-файлы	Хэш-файлы	*.sfv;*.md5;*.torrent
+Текст	Описания	*.ru;readme;*.1st;*.me;*.me!;*.ion;*.diz;*.nfo;*.rus;*.eng;*.bbs;@;*.cue;*.!!!;*.info
+Текст	Отчёты	*.log
+Программирование	Файлы BDS IDE	*.bpi;*.bpk;*.bpl;*.dcp;*.dof;*.ddp;*.dcr
+3D-модель	3D-модели	*.3dmf;*.3ds;*.max;*.blend;*.lwo;*.lws;*.md2;*.md3

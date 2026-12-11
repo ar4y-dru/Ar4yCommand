@@ -140,6 +140,34 @@ def key(*keys):
     sp.run([send_keys, *keys], check=True, timeout=5)
 
 
+def open_journal():
+    focus(MAIN)
+    button(MAIN, "Настройки")
+    menu = find(MAIN, "Настройки", Atspi.Role.MENU)
+    items = [node for node in nodes(menu) if node.get_role() == Atspi.Role.MENU_ITEM]
+    item = next((item for item in items if item.get_name() == "Журнал операций…"), None)
+    if item is not None:
+        assert item.get_action_iface().do_action(0)
+    else:
+        # Some GTK4 versions expose menu items but not their names.
+        # Navigate from the first item; the journal is the fifth.
+        key("Home")
+        for _ in range(4):
+            key("Down")
+        key("Return")
+    focus("Журнал операций")
+
+
+def open_tabs(index):
+    click(MAIN, find(MAIN, "Вкладки", Atspi.Role.PUSH_BUTTON, index=index))
+
+
+def tab_button(label):
+    # The popover has its own X11 surface. The accessible click needs
+    # no translation from the coordinates of the main window.
+    return find(MAIN, label, Atspi.Role.PUSH_BUTTON, ready=True)
+
+
 def enter(title, value):
     focus(title)
     key("Control_L", "a")
@@ -194,12 +222,8 @@ def row_dialog(name, title, *keys):
     focus(title)  # Emit diagnostics on failure.
 
 
-def click_last_context_item(name):
-    # On X11 GTK exposes the popover as a separate surface, without its
-    # actions in AT-SPI. Click rather than scroll to catch a clipped last row.
-    focus(MAIN)
+def context_popup():
     main_id = window_id(MAIN)
-    x("mousemove", *point(MAIN, cell(name)), "click", 3)
 
     def popup():
         try:
@@ -214,7 +238,23 @@ def click_last_context_item(name):
             pass
         return None
 
-    rect = wait_for(popup, "context menu")
+    return wait_for(popup, "context menu")
+
+
+def assert_context_next_to(row, popup):
+    row_y = point(MAIN, row)[1]
+    top = int(popup["Y"])
+    bottom = top + int(popup["HEIGHT"])
+    # GTK may flip a popover above the row if there is no room below it.
+    assert min(abs(top - row_y), abs(bottom - row_y)) <= 36, (row_y, popup)
+
+
+def click_last_context_item(name):
+    # On X11 GTK exposes the popover as a separate surface, without its
+    # actions in AT-SPI. Click rather than scroll to catch a clipped last row.
+    focus(MAIN)
+    x("mousemove", *point(MAIN, cell(name)), "click", 3)
+    rect = context_popup()
     x("mousemove", int(rect["X"]) + int(rect["WIDTH"]) // 2,
       int(rect["Y"]) + int(rect["HEIGHT"]) - 25, "click", 1)
 
@@ -329,6 +369,107 @@ def file_flows(binary, base):
         stop(app)
 
 
+def search_templates_flow(binary, base):
+    left, right, target = (base / path for path in ("left", "right", "target"))
+    for path in (left, right, target):
+        path.mkdir()
+    (left / "decoy.php").touch()
+    matches = [target / "index.php", target / "script.PHP8"]
+    for path in [*matches, target / "index.php.bak", target / "long.php88", target / "text.txt"]:
+        path.touch()
+    empty = [target / "folder.php", target / "empty"]
+    for path in [*empty, target / "not-empty"]:
+        path.mkdir()
+    (target / "not-empty" / ".hidden").touch()
+    title = "Поиск файлов"
+    profile = base / "config" / "ar4yCommander" / "settings.ini"
+
+    def field(name):
+        return find(title, name, Atspi.Role.TEXT)
+
+    def fill(name, value):
+        assert field(name).get_editable_text_iface().set_text_contents(value)
+
+    def text(name):
+        entry = field(name)
+        return Atspi.Text.get_text(entry, 0, Atspi.Text.get_character_count(entry))
+
+    def tab(name):
+        click(title, find(title, name, Atspi.Role.PAGE_TAB))
+
+    def press(label):
+        # Activate through AT-SPI: dialog button bounds can include a GTK margin.
+        control = find(title, label, Atspi.Role.PUSH_BUTTON, ready=True)
+        assert control.get_action_iface().do_action(0), label
+
+    def open_dialog():
+        focus(MAIN)
+        click(MAIN, cell("decoy.php"))
+        key("Alt_L", "F7")
+        focus(title)
+        fill("Папка поиска", str(target))
+
+    def filter_catalog(value):
+        entry = find(title, "Фильтр шаблонов PowerUser")
+        assert entry.get_editable_text_iface().set_text_contents(value)
+
+    def apply_preset(filter_text, preset):
+        filter_catalog(filter_text)
+        find(title, preset, Atspi.Role.LABEL)
+        press("Применить шаблон")
+        find(title, f"Применён шаблон «{preset}».", Atspi.Role.LABEL)
+        root = text("Папка поиска")
+        assert root == str(target), (root, target)
+
+    def run_search(expected):
+        press("Начать поиск")
+        find(title, f"Найдено: {len(expected)}. Не прочитано: 0.", Atspi.Role.LABEL)
+        for path in expected:
+            find(title, str(path), Atspi.Role.LABEL)
+
+    app = start(binary, base, left, right)
+    try:
+        open_dialog()
+        fill("Текст или HEX", "criterion-that-cannot-match")
+        tab("Шаблоны поиска")
+        find(title, "Встроенные шаблоны PowerUser", Atspi.Role.LABEL)
+        filter_catalog("missing-template-3805")
+        find(title, "Нет подходящих шаблонов", Atspi.Role.LABEL)
+        assert not find(title, "Применить шаблон", Atspi.Role.PUSH_BUTTON).get_state_set().contains(
+            Atspi.StateType.SENSITIVE)
+        apply_preset(".php?", "PHP")
+        assert text("Имя файла или маска") == "*.php;*.php?"
+        assert text("Текст или HEX") == ""
+        run_search(matches)
+        tab("Шаблоны поиска")
+        fill("Имя шаблона", "PHP")  # The same title is allowed for a personal copy.
+        press("Сохранить")
+        wait_for(lambda: profile.exists() and "[Search UEhQ]" in profile.read_text(encoding="utf-8"),
+                 "saved personal PHP template")
+        assert profile.read_text(encoding="utf-8").count("[Search ") == 1
+    finally:
+        stop(app)
+
+    app = start(binary, base, left, right)
+    try:
+        open_dialog()
+        tab("Шаблоны поиска")
+        apply_preset("пустой каталог", "Пустой каталог")
+        run_search(empty)
+        tab("Шаблоны поиска")
+        press("Загрузить")
+        find(title, "Загружен шаблон «PHP».", Atspi.Role.LABEL)
+        run_search(matches)  # The old empty-directory filter must not remain set.
+        tab("Шаблоны поиска")
+        press("Удалить")
+        find(title, "Личный шаблон удалён.", Atspi.Role.LABEL)
+        assert "[Search " not in profile.read_text(encoding="utf-8")
+        apply_preset("Программирование PHP", "PHP")
+        run_search(matches)  # Deleting a personal copy must not delete the built-in.
+    finally:
+        stop(app)
+
+
 def queue_flow(binary, base):
     left, right = base / "left", base / "right"
     left.mkdir()
@@ -409,12 +550,8 @@ def recovery_flow(binary, base):
         title = "Журнал операций"
         find(MAIN, "Продолжить", Atspi.Role.PUSH_BUTTON)
         assert not (right / third.name).exists()
-        click(MAIN, find(MAIN, "В очереди: 1"))
-        # GTK positions the popover in a separate X11 surface. Invoke the
-        # button's accessible action rather than using its window coordinates.
-        action = find(MAIN, "Открыть журнал операций", Atspi.Role.PUSH_BUTTON, ready=True)
-        assert action.get_action_iface().do_action(0)
-        focus(title)
+        find(MAIN, "В очереди: 1", Atspi.Role.PUSH_BUTTON)
+        open_journal()
         window = find(title, title)
         labels = [
             node.get_name() for node in nodes(window) if node.get_role() == Atspi.Role.LABEL
@@ -840,10 +977,11 @@ def command_palette_navigation_flow(binary, base):
     try:
         click(MAIN, cell("left-home.txt"))
         key("Control_L", "t")
-        find(MAIN, "×", Atspi.Role.PUSH_BUTTON, ready=True)
         navigate_from("left-home.txt", tab)
         cell("blue.txt")
-        button(MAIN, left.name)
+        open_tabs(0)
+        tab_button("Закрыть вкладку")
+        assert tab_button(left.name).get_action_iface().do_action(0)
         cell("left-home.txt")
         click(MAIN, cell("right-home.txt"))
 
@@ -924,10 +1062,11 @@ def workspace_flow(binary, base):
         ]:
             click(MAIN, cell(marker))
             key("Control_L", "t")
-            find(MAIN, "×", Atspi.Role.PUSH_BUTTON, ready=True,
-                 index=int(marker == "right-root"))
             navigate_from(marker, folder)
             cell(new_marker)
+            open_tabs(int(marker == "right-root"))
+            tab_button("Закрыть вкладку")
+            key("Escape")
         open_manager()
         editor = find(title, "Название нового набора", Atspi.Role.TEXT)
         click(title, editor)
@@ -1079,6 +1218,176 @@ def filter_panel_flow(binary, base):
         stop(app)
 
 
+def central_panel_flow(binary, base):
+    left, right = base / "left", base / "right"
+    folder, desktop = left / "folder", right / ".test-desktop"
+    folder.mkdir(parents=True)
+    desktop.mkdir(parents=True)
+    payload = b"central panel fixture\n"
+    (left / "chosen.txt").write_bytes(payload)
+    (right / "right-marker.txt").touch()
+    (folder / "child-marker.txt").touch()
+    profile = base / "config"
+    profile.mkdir()
+    (profile / "user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/.test-desktop"\n')
+    settings = profile / "ar4yCommander" / "settings.ini"
+    settings.parent.mkdir()
+    settings.write_text("[Options]\ndrives=true\ndual-drives=true\n")
+
+    places = "Показать файловые команды"
+    tools = "Показать быстрые переходы"
+    preferences = "Настройки ar4yCommander"
+    parent_label = "Показывать «На уровень выше» (..) в списке файлов"
+    journal = "Журнал операций"
+
+    def width(caption):
+        control = find(MAIN, caption, Atspi.Role.PUSH_BUTTON)
+        return control.get_component_iface().get_extents(Atspi.CoordType.WINDOW).width
+
+    def visible_cells(name):
+        return [
+            node
+            for node in nodes(find(MAIN, MAIN, Atspi.Role.FRAME))
+            if node.get_role() == Atspi.Role.TABLE_CELL
+            and node.get_name() == name
+            and node.get_state_set().contains(Atspi.StateType.VISIBLE)
+        ]
+
+    def activate_cell(name):
+        x("mousemove", *point(MAIN, cell(name)), "click", "--repeat", 2, "1")
+
+    app = start(binary, base, left, right)
+    try:
+        cell("chosen.txt")
+        cell("right-marker.txt")
+        for index in (0, 1):
+            disk = find(MAIN, "/", Atspi.Role.PUSH_BUTTON, index=index)
+            height = disk.get_component_iface().get_extents(Atspi.CoordType.WINDOW).height
+            assert 0 < height <= 26, height
+        power = find(MAIN, "Питание и сеть", Atspi.Role.PUSH_BUTTON)
+        settings_button = find(MAIN, "Настройки", Atspi.Role.PUSH_BUTTON)
+        assert abs(point(MAIN, power)[1] - point(MAIN, settings_button)[1]) <= 4
+        assert not visible_cells("..")
+        assert not any(
+            node.get_name() == journal and node.get_role() == Atspi.Role.PUSH_BUTTON
+            for node in nodes(find(MAIN, MAIN, Atspi.Role.FRAME))
+        )
+        original = width(places)
+        open_journal()
+        find(journal, "Записей пока нет.", Atspi.Role.LABEL)
+        button(journal, "Закрыть")
+        wait_for(lambda: visible_window(journal) is None, "closed empty journal")
+
+        activate_action("view-settings")
+        focus(preferences)
+        find(preferences, "Рабочая область", Atspi.Role.LABEL)
+        parent = backup_option(preferences, parent_label)
+        click(preferences, parent)
+        backup_option(preferences, parent_label, checked=True)
+        spinner = find(preferences, "Ширина центральной панели, пиксели", Atspi.Role.SPIN_BUTTON)
+        value = spinner.get_value_iface()
+        assert value.get_current_value() == 44
+        assert value.set_current_value(76)
+        x("mousemove", *point(preferences, find(preferences, "Ширина центральной панели, пкс")),
+          "click", "--repeat", 7, "5")
+        button(preferences, "Применить")
+        wait_for(lambda: visible_window(preferences) is None, "preferences applied")
+
+        wide = original + 32
+        wait_for(lambda: width(places) == wide, "wider central panel")
+        button(MAIN, places)
+        assert width(tools) == wide
+        find(MAIN, "Объектов: 2", Atspi.Role.LABEL)
+        click(MAIN, cell("chosen.txt"))
+        key("Control_L", "a")
+        find(MAIN, "Выбрано: 2 из 2", Atspi.Role.LABEL)
+        parent_row = cell("..").get_parent()
+        assert not parent_row.get_state_set().contains(Atspi.StateType.SELECTED)
+        activate_cell("folder")
+        cell("child-marker.txt")
+        activate_cell("..")
+        cell("chosen.txt")
+        activate_cell("folder")
+        click(MAIN, cell("child-marker.txt"))
+        key("Home")
+        key("Return")
+        cell("chosen.txt")
+
+        click(MAIN, cell("chosen.txt"))
+        (left / "00-new.txt").touch()
+        button(MAIN, "Обновить активную панель с сохранением выделения")
+        cell("00-new.txt")
+        find(MAIN, "Выбрано: 1 из 3", Atspi.Role.LABEL)
+        button(MAIN, "Показать контекстное меню")
+        assert_context_next_to(cell("chosen.txt"), context_popup())
+        key("Escape")
+        button(MAIN, "Копировать в буфер обмена")
+        find(MAIN, "Объектов в буфере обмена: 1", Atspi.Role.LABEL)
+        click(MAIN, cell("right-marker.txt"))
+        button(MAIN, "Вставить из буфера обмена")
+        button("Скопировать файлы?", "Скопировать")
+        copied = right / "chosen.txt"
+        wait_for(copied.exists, "pasted the retained selection")
+        assert copied.read_bytes() == payload
+
+        click(MAIN, cell("right-marker.txt"))
+        key("Shift_L", "F10")
+        assert_context_next_to(cell("right-marker.txt"), context_popup())
+        key("Escape")
+
+        click(MAIN, cell("chosen.txt"))
+        button(MAIN, "Упаковать…")
+        enter("Упаковать: укажите имя с .tar.gz или .zip", "from-rail.zip")
+        archive = right / "from-rail.zip"
+        cell(archive.name)
+        click(MAIN, cell(archive.name))
+        button(MAIN, "Распаковать…")
+        enter("Распаковать в новую папку", "from-rail")
+        result = left / "from-rail" / "chosen.txt"
+        wait_for(result.exists, "archive extracted using the central panel")
+        assert result.read_bytes() == payload
+
+        button(MAIN, "Файловая полка…")
+        button("Файловая полка", "Закрыть")
+        click(MAIN, cell(folder.name))
+        button(MAIN, "Создать ярлык папки на рабочем столе")
+        find(MAIN, "Ярлык папки создан на рабочем столе.", Atspi.Role.LABEL)
+        assert (desktop / folder.name).readlink() == folder
+
+        navigate_from(folder.name, "/")
+        cell("etc")
+        assert len(visible_cells("..")) == 1  # Only the right panel has a parent.
+        button(MAIN, tools)
+        assert width(places) == wide
+    finally:
+        stop(app)
+
+    # Scrolling away from a selected item must not leave the menu anchored
+    # to the wrong row (or to the bottom of the file view).
+    for index in range(96):
+        (left / f"row-{index:03}.txt").touch()
+    app = start(binary, base, left, right)
+    try:
+        cell("right-marker.txt")
+        assert width(places) == wide
+        cell("..")
+        selected = cell(folder.name)
+        click(MAIN, selected)
+        wait_for(lambda: selected.get_state_set().contains(Atspi.StateType.SELECTED),
+                 "selected the folder before scrolling")
+        button(MAIN, places)
+        x("mousemove", *point(MAIN, selected), "click", "--repeat", 20, "5")
+        wait_for(lambda: not visible_cells(folder.name), "selected folder scrolled out of view")
+        button(MAIN, "Показать контекстное меню")
+        popup = context_popup()
+        restored = cell(folder.name)
+        assert restored.get_state_set().contains(Atspi.StateType.SELECTED)
+        assert_context_next_to(restored, popup)
+        key("Escape")
+    finally:
+        stop(app)
+
+
 def file_shelf_flow(binary, base):
     left, right = base / "left", base / "right"
     second_folder = left / "second-folder"
@@ -1112,6 +1421,9 @@ def file_shelf_flow(binary, base):
         add(second)
         add(remove)
 
+        # The dialog opens under the pointer in Xvfb. Keep a row tooltip
+        # from appearing over the next click while the dialog opens.
+        x("mousemove", 0, 0)
         key("Control_L", "k")
         focus("Палитра команд")
         x("type", "--", "shelf")
@@ -1797,6 +2109,7 @@ if __name__ == "__main__":
     parser.add_argument("--bench-large-panels", action="store_true")
     parser.add_argument("--repeats", type=int, default=7, help="timed trials per size (after warm-up)")
     parser.add_argument("--settings-only", action="store_true", help="only run settings backup checks")
+    parser.add_argument("--search-templates-only", action="store_true", help="only run search template checks")
     parser.add_argument("--with-keyring", action="store_true", help="test password backup using a temporary keyring")
     parser.add_argument("--settings-keyring-child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -1817,11 +2130,14 @@ if __name__ == "__main__":
             tests = (settings_keyring_flow,)
         elif args.settings_only:
             tests = (settings_backup_flow,)
+        elif args.search_templates_only:
+            tests = (search_templates_flow,)
         else:
-            tests = (file_flows, queue_flow, recovery_flow, panel_flows,
+            tests = (file_flows, search_templates_flow, queue_flow, recovery_flow, panel_flows,
                      cross_volume_flow, preview_flow, command_palette_flow,
                      command_palette_navigation_flow, workspace_flow, linked_panels_flow,
-                     filter_panel_flow, file_shelf_flow, rename_undo_flow, settings_backup_flow)
+                     filter_panel_flow, central_panel_flow, file_shelf_flow,
+                     rename_undo_flow, settings_backup_flow)
         if args.with_keyring:
             tests = (*tests, run_settings_keyring_flow)
         for test in tests:

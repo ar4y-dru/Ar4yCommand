@@ -1,19 +1,21 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use gtk::{gdk, gio, glib, pango, prelude::*};
 
-use crate::locations::{Entry, Kind, Listing, Location};
+use crate::locations::{Entry, Kind, Listing, Location, RemoteUri};
 
 pub struct Panel {
     pub name: &'static str,
     pub root: gtk::Box,
     pub bar: gtk::Box,
+    pub title_bar: gtk::Box,
+    pub path_bar: gtk::Box,
     pub options_nav: gtk::Box,
     pub address: gtk::Entry,
     pub up: gtk::Button,
@@ -22,18 +24,64 @@ pub struct Panel {
     pub selection: gtk::MultiSelection,
     cursor: Rc<RowCursor>,
     mouse: Rc<MouseSelection>,
+    name_cells: NameCells,
     pub location: RefCell<Option<Location>>,
     pub pending: RefCell<Option<glib::JoinHandle<()>>>,
     pub request: Cell<u64>,
     pub loading: Cell<bool>,
     store: gio::ListStore,
     filtered: gtk::FilterListModel,
+    show_parent: Cell<bool>,
     scroller: gtk::ScrolledWindow,
     filter_bar: gtk::Box,
     filter_entry: gtk::SearchEntry,
     filter_query: Rc<RefCell<String>>,
     info: gtk::Label,
     indicator: gtk::Label,
+}
+
+enum Row {
+    Parent,
+    File(Entry),
+}
+
+impl Row {
+    fn entry(&self) -> Option<&Entry> {
+        match self {
+            Self::Parent => None,
+            Self::File(entry) => Some(entry),
+        }
+    }
+
+    fn is_parent(object: &glib::Object) -> bool {
+        object
+            .downcast_ref::<glib::BoxedAnyObject>()
+            .is_some_and(|object| matches!(*object.borrow::<Self>(), Self::Parent))
+    }
+}
+
+// A refresh compares rows within the same location, so an archive member's
+// path is sufficient to identify it within that archive index.
+#[derive(Eq, PartialEq, Hash)]
+enum RowPath<'a> {
+    Local(&'a Path),
+    Remote(&'a RemoteUri),
+    Archive(&'a Path),
+}
+
+fn row_path(entry: &Entry) -> Option<RowPath<'_>> {
+    match &entry.location {
+        Location::Local(path) => Some(RowPath::Local(path)),
+        Location::Remote(uri) => Some(RowPath::Remote(uri)),
+        Location::Archive(_, path) => Some(RowPath::Archive(path)),
+        Location::Results(_) => None,
+    }
+}
+
+fn indices(bits: &gtk::Bitset) -> impl Iterator<Item = u32> + '_ {
+    gtk::BitsetIter::init_first(bits)
+        .into_iter()
+        .flat_map(|(rest, first)| std::iter::once(first).chain(rest))
 }
 
 #[derive(Default)]
@@ -67,6 +115,7 @@ struct MouseSelection {
 }
 
 type ContextHandler = Box<dyn Fn(Option<u32>, &gtk::Widget, f64, f64)>;
+type NameCells = Rc<RefCell<HashMap<glib::BoxedAnyObject, glib::WeakRef<gtk::Box>>>>;
 
 impl Panel {
     pub fn new(name: &'static str) -> Self {
@@ -86,6 +135,7 @@ impl Panel {
         bar_title.append(&indicator);
         bar.append(&bar_title);
 
+        let path_bar = gtk::Box::new(gtk::Orientation::Vertical, 7);
         let nav = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let up = icon_button("go-up-symbolic", "На уровень выше (Alt+↑)");
         let address = gtk::Entry::builder()
@@ -97,10 +147,11 @@ impl Panel {
         address.add_css_class("pane-path");
         nav.append(&up);
         nav.append(&address);
-        bar.append(&nav);
+        path_bar.append(&nav);
         let options_nav = gtk::Box::new(gtk::Orientation::Horizontal, 3);
         options_nav.set_visible(false);
-        bar.append(&options_nav);
+        path_bar.append(&options_nav);
+        bar.append(&path_bar);
         root.append(&bar);
 
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -109,10 +160,9 @@ impl Panel {
         let filter = gtk::CustomFilter::new(move |item| {
             item.downcast_ref::<glib::BoxedAnyObject>()
                 .is_some_and(|item| {
-                    item.borrow::<Entry>()
-                        .name
-                        .to_lowercase()
-                        .contains(query.borrow().as_str())
+                    item.borrow::<Row>().entry().is_none_or(|entry| {
+                        entry.name.to_lowercase().contains(query.borrow().as_str())
+                    })
                 })
         });
         let filtered = gtk::FilterListModel::new(Some(store.clone()), None::<gtk::Filter>);
@@ -120,6 +170,13 @@ impl Panel {
         let cursor = Rc::new(RowCursor::default());
         let cursor_on_selection = cursor.clone();
         selection.connect_selection_changed(move |selection, first, count| {
+            // GTK's bulk/range selection can bypass ListItem::selectable.
+            if first == 0
+                && selection.is_selected(0)
+                && selection.item(0).as_ref().is_some_and(Row::is_parent)
+            {
+                selection.unselect_item(0);
+            }
             if let Some(position) = (first..first.saturating_add(count))
                 .find(|&position| selection.is_selected(position))
             {
@@ -130,9 +187,10 @@ impl Panel {
         view.set_show_row_separators(true);
         view.add_css_class("file-list");
         let mouse = Rc::new(MouseSelection::default());
+        let name_cells = NameCells::default();
         let name_column = gtk::ColumnViewColumn::new(
             Some("Имя"),
-            Some(name_factory(&selection, &cursor, &mouse)),
+            Some(name_factory(&selection, &cursor, &mouse, &name_cells)),
         );
         name_column.set_expand(true);
         name_column.set_resizable(true);
@@ -232,6 +290,8 @@ impl Panel {
             name,
             root,
             bar,
+            title_bar: bar_title,
+            path_bar,
             options_nav,
             address,
             up,
@@ -240,12 +300,14 @@ impl Panel {
             selection,
             cursor,
             mouse,
+            name_cells,
             location: RefCell::new(None),
             pending: RefCell::new(None),
             request: Cell::new(0),
             loading: Cell::new(false),
             store,
             filtered,
+            show_parent: Cell::new(false),
             scroller,
             filter_bar,
             filter_entry,
@@ -274,18 +336,56 @@ impl Panel {
         self.indicator.set_visible(active);
     }
 
+    pub fn set_parent_row(&self, enabled: bool) {
+        self.show_parent.set(enabled);
+        let had_parent = self.is_parent_row(0);
+        let has_parent = enabled
+            && self
+                .location
+                .borrow()
+                .as_ref()
+                .and_then(Location::parent)
+                .is_some();
+        if had_parent == has_parent {
+            return;
+        }
+        let shift = |row: u32| {
+            if has_parent {
+                Some(row + 1)
+            } else {
+                row.checked_sub(1)
+            }
+        };
+        let cursor = self.cursor.get().and_then(shift);
+        let mut marked = self.mouse.marked.borrow_mut();
+        *marked = marked.iter().copied().filter_map(shift).collect();
+        drop(marked);
+        if has_parent {
+            self.store
+                .insert(0, &glib::BoxedAnyObject::new(Row::Parent));
+        } else {
+            self.store.remove(0);
+        }
+        self.cursor.set(cursor);
+        self.update_info();
+    }
+
     pub fn set_listing(&self, listing: Listing) {
         let same = self.location.borrow().as_ref() == Some(&listing.location);
+        let had_parent = self.is_parent_row(0);
+        let has_parent = self.show_parent.get() && listing.location.parent().is_some();
+        let prefix = u32::from(has_parent);
         // An explicit refresh and a monitor event may read the same directory.
         // Avoid discarding the focused row if neither its path nor metadata changed.
         if same
             && matches!(listing.location, Location::Local(_))
-            && self.store.n_items() as usize == listing.entries.len()
+            && had_parent == has_parent
+            && (self.store.n_items() - prefix) as usize == listing.entries.len()
             && listing.entries.iter().enumerate().all(|(row, entry)| {
                 self.store
-                    .item(row as u32)
+                    .item(row as u32 + prefix)
                     .and_downcast::<glib::BoxedAnyObject>()
-                    .is_some_and(|current| *current.borrow::<Entry>() == *entry)
+                    .is_some_and(|current| current.borrow::<Row>().entry() == Some(entry))
             })
         {
             return;
@@ -296,38 +396,31 @@ impl Panel {
         if !same {
             self.filter_entry.set_text("");
         }
-        let selected: HashMap<_, _> = if same {
-            self.selected_files().into_iter().collect()
-        } else {
-            HashMap::new()
-        };
-        let marked: HashMap<_, _> = if same {
-            self.mouse
-                .marked
-                .borrow()
-                .iter()
-                .filter_map(|&row| self.item(row))
-                .filter_map(|entry| {
-                    Some((entry.location.local_path()?.to_path_buf(), entry.identity?))
-                })
-                .collect()
-        } else {
-            HashMap::new()
-        };
-        let cursor = self
-            .cursor
-            .get()
-            .filter(|_| same)
-            .and_then(|row| self.item(row))
-            .and_then(|entry| Some((entry.location.local_path()?.to_path_buf(), entry.identity?)));
         let restore = gtk::Bitset::new_empty();
         let mut new_cursor = None;
-        {
-            let mut new_marks = self.mouse.marked.borrow_mut();
-            new_marks.clear();
+        let marked = self.mouse.marked.take();
+        let mut new_marks = self.mouse.marked.borrow_mut();
+        if same {
+            let selected = self.selected_rows();
+            let cursor = self.cursor.get();
+            if had_parent && has_parent && cursor == Some(0) {
+                new_cursor = Some(0);
+            }
+            let interesting = selected.copy();
+            for row in marked.iter().copied().chain(cursor) {
+                interesting.add(row);
+            }
+            let old: Vec<_> = indices(&interesting)
+                .filter_map(|row| self.item(row).map(|entry| (row, entry)))
+                .collect();
+            let by_path: HashMap<_, _> = old
+                .iter()
+                .filter_map(|(row, entry)| Some((row_path(entry)?, (*row, entry))))
+                .collect();
             // A fresh load has nothing to restore. For a refresh, matching
-            // by path in maps keeps even a Select All refresh linear.
-            if !selected.is_empty() || !marked.is_empty() || cursor.is_some() {
+            // by path keeps even a Select All refresh linear. Do not carry
+            // the selection over to a different object at the same path.
+            if !by_path.is_empty() {
                 let filter = self.filter_query.borrow();
                 for (row, entry) in listing
                     .entries
@@ -337,31 +430,37 @@ impl Panel {
                     })
                     .enumerate()
                 {
-                    if let Some((path, identity)) = entry.location.local_path().zip(entry.identity)
+                    if let Some(&(old, _)) = row_path(entry)
+                        .and_then(|path| by_path.get(&path))
+                        .filter(|(_, prev)| {
+                            prev.kind == entry.kind
+                                && prev.identity == entry.identity
+                                && prev.remote_identity == entry.remote_identity
+                        })
                     {
-                        let row = row as u32;
-                        if selected.get(path) == Some(&identity) {
+                        let row = row as u32 + prefix;
+                        if selected.contains(old) {
                             restore.add(row);
                         }
-                        if marked.get(path) == Some(&identity) {
+                        if marked.contains(&old) {
                             new_marks.insert(row);
                         }
-                        if cursor.as_ref().is_some_and(|(old_path, old_id)| {
-                            old_path == path && *old_id == identity
-                        }) {
+                        if cursor == Some(old) {
                             new_cursor = Some(row);
                         }
                     }
                 }
             }
         }
+        drop(new_marks);
         if !same {
             self.address.set_text(&listing.location.label());
         }
         *self.location.borrow_mut() = Some(listing.location);
-        let rows: Vec<_> = listing
-            .entries
+        let rows: Vec<_> = has_parent
+            .then_some(Row::Parent)
             .into_iter()
+            .chain(listing.entries.into_iter().map(Row::File))
             .map(glib::BoxedAnyObject::new)
             .collect();
         self.store.splice(0, self.store.n_items(), &rows);
@@ -409,8 +508,8 @@ impl Panel {
         } else if self.location.borrow().is_none() {
             "Нет открытого каталога".into()
         } else {
-            let total = self.filtered.n_items();
-            let selected = self.selection.selection().size();
+            let total = self.file_count();
+            let selected = self.selected_rows().size();
             if total == 0 {
                 if self
                     .location
@@ -430,13 +529,27 @@ impl Panel {
         });
     }
 
+    pub fn is_parent_row(&self, index: u32) -> bool {
+        index == 0 && self.filtered.item(0).as_ref().is_some_and(Row::is_parent)
+    }
+
+    fn file_count(&self) -> u32 {
+        self.filtered.n_items() - u32::from(self.is_parent_row(0))
+    }
+
+    pub fn selected_rows(&self) -> gtk::Bitset {
+        let start = u32::from(self.is_parent_row(0));
+        self.selection
+            .selection_in_range(start, self.filtered.n_items() - start)
+    }
+
     pub fn item(&self, index: u32) -> Option<Entry> {
         let item = self
             .filtered
             .item(index)?
             .downcast::<glib::BoxedAnyObject>()
             .ok()?;
-        Some(item.borrow::<Entry>().clone())
+        item.borrow::<Row>().entry().cloned()
     }
 
     pub fn local_dir(&self) -> Option<PathBuf> {
@@ -450,7 +563,7 @@ impl Panel {
     pub fn select_matching(&self, files_only: bool, mode: gdk::Key) {
         let selection = gtk::Bitset::new_empty();
         let mask = gtk::Bitset::new_range(0, self.filtered.n_items());
-        for index in 0..self.filtered.n_items() {
+        for index in u32::from(self.is_parent_row(0))..self.filtered.n_items() {
             let selected = self.selection.is_selected(index);
             let eligible = !files_only
                 || self
@@ -473,6 +586,53 @@ impl Panel {
 
     pub fn cursor_index(&self) -> Option<u32> {
         self.cursor.get()
+    }
+
+    pub fn row_menu_anchor(&self, position: u32) -> Option<gdk::Rectangle> {
+        // ColumnView recycles cells on scroll; the bound object, not its
+        // numeric position, identifies a cell across insertions and filters.
+        let item = self
+            .filtered
+            .item(position)
+            .and_downcast::<glib::BoxedAnyObject>()?;
+        let cell = self.name_cells.borrow().get(&item)?.upgrade()?;
+        if !cell.is_mapped() {
+            return None;
+        }
+        let bounds = cell.compute_bounds(&self.view)?;
+        let top = (bounds.y().ceil() as i32).max(self.list_top());
+        let bottom = ((bounds.y() + bounds.height()).floor() as i32).min(self.view.height());
+        (bottom > top).then(|| gdk::Rectangle::new(self.menu_x(), top, 1, bottom - top))
+    }
+
+    pub fn list_menu_anchor(&self) -> gdk::Rectangle {
+        gdk::Rectangle::new(self.menu_x(), self.list_top(), 1, 1)
+    }
+
+    fn menu_x(&self) -> i32 {
+        (self.view.width() / 3).min(150)
+    }
+
+    fn list_top(&self) -> i32 {
+        self.view
+            .first_child()
+            .filter(|child| child.css_name() == "header" && child.is_mapped())
+            .and_then(|header| header.compute_bounds(&self.view))
+            .map_or(0, |bounds| (bounds.y() + bounds.height()).ceil() as i32)
+    }
+
+    pub fn scroll_to_row(&self, position: u32) -> bool {
+        // GtkColumnView::scroll_to needs GTK 4.12; the list action is also
+        // available on the older GTK used by our Debian 12 package.
+        let arg = position.to_variant();
+        let scroll = |widget: &gtk::Widget| {
+            widget
+                .activate_action("list.scroll-to-item", Some(&arg))
+                .is_ok()
+        };
+        scroll(self.view.upcast_ref())
+            || std::iter::successors(self.view.first_child(), |child| child.next_sibling())
+                .any(|child| scroll(&child))
     }
 
     pub fn connect_cursor_changed(&self, changed: impl Fn() + 'static) {
@@ -512,10 +672,12 @@ impl Panel {
             .filter(|&position| position < count)
             .unwrap_or(0);
         self.mouse.marked.borrow_mut().remove(&position);
-        if self.selection.is_selected(position) {
-            self.selection.unselect_item(position);
-        } else {
-            self.selection.select_item(position, false);
+        if !self.is_parent_row(position) {
+            if self.selection.is_selected(position) {
+                self.selection.unselect_item(position);
+            } else {
+                self.selection.select_item(position, false);
+            }
         }
         self.mouse.insert_mode.set(true);
         self.move_insert_cursor_to((position + 1).min(count - 1));
@@ -540,12 +702,17 @@ impl Panel {
         let _ = self
             .view
             .activate_action("list.scroll-to-item", Some(&next.to_variant()));
-        if let Some(entry) = self.item(next) {
+        let name = if self.is_parent_row(next) {
+            Some("..".to_owned())
+        } else {
+            self.item(next).map(|entry| entry.name)
+        };
+        if let Some(name) = name {
             self.report_info(&format!(
                 "Выбрано: {} из {} · Курсор: {}",
-                self.selection.selection().size(),
-                self.filtered.n_items(),
-                entry.name
+                self.selected_rows().size(),
+                self.file_count(),
+                name
             ));
         }
     }
@@ -593,9 +760,9 @@ impl Panel {
     }
 
     pub fn document_entry(&self) -> Option<Entry> {
-        let index = self.cursor_index().or_else(|| {
-            gtk::BitsetIter::init_first(&self.selection.selection()).map(|(_, first)| first)
-        })?;
+        let index = self
+            .cursor_index()
+            .or_else(|| indices(&self.selected_rows()).next())?;
         let entry = self.item(index)?;
         (entry.kind == Kind::File).then_some(entry)
     }
@@ -617,13 +784,9 @@ impl Panel {
     }
 
     pub fn selected_entries(&self) -> Vec<Entry> {
-        let bits = self.selection.selection();
-        gtk::BitsetIter::init_first(&bits).map_or_else(Vec::new, |(rest, first)| {
-            std::iter::once(first)
-                .chain(rest)
-                .filter_map(|index| self.item(index))
-                .collect()
-        })
+        indices(&self.selected_rows())
+            .filter_map(|index| self.item(index))
+            .collect()
     }
 }
 
@@ -689,12 +852,15 @@ fn row_context(
             return;
         }
         focused.set(Some(position));
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        if item.item().as_ref().is_some_and(Row::is_parent) {
+            return;
+        }
         mouse_options
             .marked
             .borrow_mut()
             .retain(|&row| selection.is_selected(row));
         mouse_options.marked.borrow_mut().insert(position);
-        gesture.set_state(gtk::EventSequenceState::Claimed);
         if !mouse_options.right.get() {
             if !selection.is_selected(position) {
                 selection.select_item(position, true);
@@ -756,6 +922,7 @@ fn name_factory(
     selection: &gtk::MultiSelection,
     cursor: &Rc<RowCursor>,
     mouse: &Rc<MouseSelection>,
+    cells: &NameCells,
 ) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let selection = selection.downgrade();
@@ -784,8 +951,11 @@ fn name_factory(
         let row = item.downgrade();
         drag.connect_prepare(move |_, _, _| {
             let selection = source.upgrade()?;
-            let position = row.upgrade()?.position();
-            if position == gtk::INVALID_LIST_POSITION {
+            let row = row.upgrade()?;
+            let position = row.position();
+            if position == gtk::INVALID_LIST_POSITION
+                || row.item().as_ref().is_some_and(Row::is_parent)
+            {
                 return None;
             }
             let selected = if selection.is_selected(position) {
@@ -801,8 +971,8 @@ fn name_factory(
                 .chain(rest)
                 .map(|row| {
                     let object = selection.item(row).and_downcast::<glib::BoxedAnyObject>()?;
-                    let entry = object.borrow::<Entry>();
-                    Some(gio::File::for_path(entry.location.local_path()?).uri())
+                    let row = object.borrow::<Row>();
+                    Some(gio::File::for_path(row.entry()?.location.local_path()?).uri())
                 })
                 .collect();
             let list = uris?.join("\r\n") + "\r\n";
@@ -830,7 +1000,9 @@ fn name_factory(
             }
             if let (Some(item), Some(selection)) = (weak_item.upgrade(), weak_selection.upgrade()) {
                 let position = item.position();
-                if position == gtk::INVALID_LIST_POSITION {
+                if position == gtk::INVALID_LIST_POSITION
+                    || item.item().as_ref().is_some_and(Row::is_parent)
+                {
                     return;
                 }
                 if selection.is_selected(position) {
@@ -844,23 +1016,39 @@ fn name_factory(
         image.add_controller(icon);
     });
     let rows = mouse.clone();
+    let bound = cells.clone();
     factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
-        let entry = object.borrow::<Entry>();
+        let row = object.borrow::<Row>();
+        let entry = row.entry();
         let cell = item.child().and_downcast::<gtk::Box>().unwrap();
         let image = cell.first_child().and_downcast::<gtk::Image>().unwrap();
         let label = cell.last_child().and_downcast::<gtk::Label>().unwrap();
-        image.set_icon_name(Some(match entry.kind {
-            Kind::Directory => "folder-symbolic",
-            Kind::Network => "network-server-symbolic",
-            Kind::File => "text-x-generic-symbolic",
-            Kind::Link => "emblem-symbolic-link-symbolic",
-            Kind::Other => "unknown-symbolic",
+        item.set_selectable(entry.is_some());
+        image.set_icon_name(Some(match entry.map(|entry| entry.kind) {
+            None => "go-up-symbolic",
+            Some(Kind::Directory) => "folder-symbolic",
+            Some(Kind::Network) => "network-server-symbolic",
+            Some(Kind::File) => "text-x-generic-symbolic",
+            Some(Kind::Link) => "emblem-symbolic-link-symbolic",
+            Some(Kind::Other) => "unknown-symbolic",
         }));
-        label.set_text(&entry.name);
-        label.set_tooltip_text(Some(&entry.name));
+        label.set_text(entry.map_or("..", |entry| &entry.name));
+        label.set_tooltip_text(Some(entry.map_or("На уровень выше", |entry| &entry.name)));
         paint_row(item, &rows);
+        drop(row);
+        bound.borrow_mut().insert(object, cell.downgrade());
+    });
+    let unbound = cells.clone();
+    factory.connect_unbind(move |_, item| {
+        if let Some(object) = item
+            .downcast_ref::<gtk::ListItem>()
+            .and_then(gtk::ListItem::item)
+            .and_downcast::<glib::BoxedAnyObject>()
+        {
+            unbound.borrow_mut().remove(&object);
+        }
     });
     factory
 }
@@ -891,7 +1079,10 @@ fn text_factory(
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
         let label = item.child().and_downcast::<gtk::Label>().unwrap();
-        label.set_text(&format(&object.borrow::<Entry>()));
+        let row = object.borrow::<Row>();
+        let entry = row.entry();
+        item.set_selectable(entry.is_some());
+        label.set_text(&entry.map_or_else(String::new, &format));
     });
     factory
 }

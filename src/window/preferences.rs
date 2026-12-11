@@ -21,7 +21,7 @@ use gtk::{gdk, gio, glib, pango, prelude::*};
 mod backup;
 
 struct Navigation {
-    tabs: gtk::Box,
+    tabs: gtk::MenuButton,
     paths: RefCell<Vec<Location>>,
     tab: Cell<usize>,
     history: RefCell<VecDeque<Location>>,
@@ -32,7 +32,6 @@ struct Navigation {
 pub(super) struct Preferences {
     pub settings: Settings,
     appearance_css: gtk::CssProvider,
-    rail: gtk::Box,
     strip: gtk::Box,
     split: gtk::Paned,
     drive_header: gtk::Box,
@@ -75,7 +74,6 @@ impl Preferences {
         content: &gtk::Box,
         split: &gtk::Paned,
         strip: &gtk::Box,
-        rail: &gtk::Box,
         panes: &[Panel; 2],
     ) -> Self {
         let settings = Settings::load();
@@ -93,12 +91,17 @@ impl Preferences {
         drive_header.append(&shared_drives);
         content.prepend(&drive_header);
         let pane = std::array::from_fn(|i| {
-            let tabs = row();
+            let tabs = gtk::MenuButton::builder()
+                .label("Вкладки")
+                .tooltip_text("Вкладки папок (Ctrl+T — новая, Ctrl+W — закрыть)")
+                .css_classes(["flat", "pane-tab-menu"])
+                .visible(false)
+                .build();
             let shortcuts = gtk::MenuButton::builder()
                 .label("История и избранное")
                 .build();
             let crumbs = gtk::MenuButton::builder().label("Цепочка пути").build();
-            panes[i].root.prepend(&tabs);
+            panes[i].title_bar.append(&tabs);
             panes[i].options_nav.append(&shortcuts);
             panes[i].options_nav.append(&crumbs);
             let history = if settings.get(KeepHistory) {
@@ -146,7 +149,6 @@ impl Preferences {
         Self {
             settings,
             appearance_css: gtk::CssProvider::new(),
-            rail: rail.clone(),
             strip: strip.clone(),
             split: split.clone(),
             drive_header,
@@ -292,6 +294,11 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
             "Избранные подключения…",
             super::network_favorites::open as fn(&Rc<Commander>),
         ),
+        (
+            "job-history",
+            "Журнал операций…",
+            Commander::show_job_history,
+        ),
         ("about", "О программе…", super::diagnostics::open),
     ] {
         let action = gio::SimpleAction::new(id, None);
@@ -379,6 +386,40 @@ fn confirm_reset(state: &Rc<Commander>) {
     dialog.present();
 }
 
+fn option_section(
+    state: &Commander,
+    heading: &str,
+    definitions: &[settings::Item],
+    controls: &mut Vec<(settings::OptionId, gtk::CheckButton)>,
+) -> gtk::Box {
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    section.append(
+        &gtk::Label::builder()
+            .label(heading)
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build(),
+    );
+    section.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    for &(id, label, _, parent) in definitions {
+        let check = gtk::CheckButton::with_label(label);
+        check.set_active(state.preferences.settings.get(id));
+        if let Some((_, parent)) =
+            parent.and_then(|parent| controls.iter().find(|(candidate, _)| *candidate == parent))
+        {
+            check.set_margin_start(parent.margin_start() + 22);
+            let weak = check.downgrade();
+            parent.connect_toggled(move |parent| update_child(parent, &weak));
+            let weak = check.downgrade();
+            parent.connect_sensitive_notify(move |parent| update_child(parent, &weak));
+            update_child(parent, &check.downgrade());
+        }
+        section.append(&check);
+        controls.push((id, check));
+    }
+    section
+}
+
 fn dialog(state: &Rc<Commander>, page: u32) {
     let Some(window) = state.window.upgrade() else {
         return;
@@ -411,6 +452,15 @@ fn dialog(state: &Rc<Commander>, page: u32) {
     );
     let transparency =
         transparency_control(&window, state.preferences.settings.window_transparency());
+    let rail_width = gtk::SpinButton::with_range(
+        f64::from(settings::MIN_RAIL_WIDTH),
+        f64::from(settings::MAX_RAIL_WIDTH),
+        1.0,
+    );
+    rail_width.set_value(f64::from(state.preferences.settings.rail_width()));
+    rail_width.update_property(&[gtk::accessible::Property::Label(
+        "Ширина центральной панели, пиксели",
+    )]);
     let mut families: Vec<_> = window
         .pango_context()
         .list_families()
@@ -450,6 +500,21 @@ fn dialog(state: &Rc<Commander>, page: u32) {
         content.set_margin_start(20);
         content.set_margin_end(20);
         if title == settings::VIEW {
+            let workspace = option_section(
+                state,
+                "Рабочая область",
+                settings::WORK_AREA_OPTIONS,
+                &mut controls,
+            );
+            let rail_row = row();
+            let label = gtk::Label::new(Some("Ширина центральной панели, пкс"));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            rail_row.append(&label);
+            rail_row.append(&rail_width);
+            workspace.append(&rail_row);
+            content.append(&workspace);
+
             let appearance_row = row();
             let label = gtk::Label::new(Some("Тема оформления"));
             label.set_xalign(0.0);
@@ -492,33 +557,7 @@ fn dialog(state: &Rc<Commander>, page: u32) {
             }
         }
         for (heading, definitions) in groups {
-            let section = gtk::Box::new(gtk::Orientation::Vertical, 3);
-            let title = gtk::Label::builder()
-                .label(*heading)
-                .xalign(0.0)
-                .css_classes(["heading"])
-                .build();
-            section.append(&title);
-            section.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            for &(id, label, _, parent) in *definitions {
-                let check = gtk::CheckButton::with_label(label);
-                check.set_active(state.preferences.settings.get(id));
-                if let Some(parent) = parent {
-                    if let Some((_, parent)) =
-                        controls.iter().find(|(candidate, _)| *candidate == parent)
-                    {
-                        check.set_margin_start(parent.margin_start() + 22);
-                        let weak = check.downgrade();
-                        parent.connect_toggled(move |parent| update_child(parent, &weak));
-                        let weak = check.downgrade();
-                        parent.connect_sensitive_notify(move |parent| update_child(parent, &weak));
-                        update_child(parent, &check.downgrade());
-                    }
-                }
-                section.append(&check);
-                controls.push((id, check));
-            }
-            content.append(&section);
+            content.append(&option_section(state, heading, definitions, &mut controls));
         }
         if title == settings::BEHAVIOR {
             let history_row = row();
@@ -581,6 +620,11 @@ fn dialog(state: &Rc<Commander>, page: u32) {
                     .preferences
                     .settings
                     .set_window_transparency(transparency.value().round() as i32);
+                rail_width.update();
+                state
+                    .preferences
+                    .settings
+                    .set_rail_width(rail_width.value_as_int());
                 apply(&state);
                 if let Some(window) = state.window.upgrade() {
                     state.set_status("Настройки применены.");
@@ -748,7 +792,8 @@ pub(super) fn apply(state: &Rc<Commander>) {
     let get = |id| p.settings.get(id);
     state.hidden.set_visible(get(Toolbar));
     state.refresh.set_visible(get(Toolbar));
-    p.rail.set_visible(get(Rail));
+    state.rail.root.set_visible(get(Rail));
+    state.rail.root.set_width_request(p.settings.rail_width());
     p.strip.set_visible(get(FunctionKeys));
     p.command.set_visible(get(Command));
     state.status.set_visible(get(Status));
@@ -766,12 +811,14 @@ pub(super) fn apply(state: &Rc<Commander>) {
         }
     }
     for (i, pane) in state.panes.iter().enumerate() {
-        pane.bar.set_visible(get(PathBar));
+        pane.bar.set_visible(get(PathBar) || get(Tabs));
+        pane.path_bar.set_visible(get(PathBar));
         pane.options_nav
             .set_visible(get(History) || get(Breadcrumbs));
         p.pane[i].shortcuts.set_visible(get(History));
         p.pane[i].crumbs.set_visible(get(Breadcrumbs));
         p.pane[i].tabs.set_visible(get(Tabs));
+        pane.set_parent_row(get(ParentRow));
         pane.view.set_single_click_activate(get(SingleClick));
         pane.set_mouse_selection(get(RightSelection), get(IconSelection), get(TouchIcons));
         if let Some(header) = pane
@@ -819,9 +866,11 @@ pub(super) fn connect(state: &Rc<Commander>) {
             if let Some(state) = weak.upgrade() {
                 state.set_active(i);
                 let view = &state.panes[i].view;
-                let point =
-                    widget.compute_point(view, &gtk::graphene::Point::new(x as f32, y as f32));
-                super::context_menu::show(&state, row, point, false);
+                if let Some(point) =
+                    widget.compute_point(view, &gtk::graphene::Point::new(x as f32, y as f32))
+                {
+                    super::context_menu::show_at_pointer(&state, row, point);
+                }
             }
         });
         let motion = gtk::EventControllerMotion::new();
@@ -843,7 +892,10 @@ pub(super) fn connect(state: &Rc<Commander>) {
         focus.connect_leave(move |_| {
             if let Some(state) = weak.upgrade() {
                 if !state.preferences.settings.get(PathBar) {
-                    state.panes[i].bar.set_visible(false);
+                    state.panes[i].path_bar.set_visible(false);
+                    state.panes[i]
+                        .bar
+                        .set_visible(state.preferences.settings.get(Tabs));
                 }
             }
         });
@@ -929,6 +981,7 @@ fn update_drives(state: &Rc<Commander>) {
         }
         for (label, location) in &locations {
             let item = button(label, &location.label());
+            item.add_css_class("drive-button");
             if p.settings.get(FlatDrives) {
                 item.add_css_class("flat");
             }
@@ -1059,18 +1112,22 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
         locations.reverse();
         paths_menu(&nav.crumbs, locations, navigate);
     }
-    clear(&nav.tabs);
     if !p.settings.get(Tabs) {
         return;
     }
-    let tab_list = row();
+    let popover = gtk::Popover::new();
+    let tab_list = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .hexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_width(160)
+        .max_content_height(260)
+        .propagate_natural_height(true)
         .child(&tab_list)
         .build();
-    nav.tabs.append(&scroll);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    body.append(&scroll);
+    body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    popover.set_child(Some(&body));
     for (index, location) in nav.paths.borrow().iter().enumerate() {
         let title = location
             .local_path()
@@ -1078,11 +1135,16 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
             .map(files::display)
             .unwrap_or_else(|| location.label());
         let item = button(&title, &location.label());
+        item.add_css_class("flat");
         if index == nav.tab.get() {
             item.add_css_class("suggested-action");
         }
         let weak = Rc::downgrade(state);
+        let popup = popover.downgrade();
         item.connect_clicked(move |_| {
+            if let Some(popup) = popup.upgrade() {
+                popup.popdown();
+            }
             if let Some(state) = weak.upgrade() {
                 switch_tab(&state, i, index, false);
             }
@@ -1090,23 +1152,29 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
         tab_list.append(&item);
     }
     for (label, tip, add) in [
-        ("+", "Новая вкладка (Ctrl+T)", true),
-        ("×", "Закрыть вкладку (Ctrl+W)", false),
+        ("Новая вкладка", "Новая вкладка (Ctrl+T)", true),
+        ("Закрыть вкладку", "Закрыть вкладку (Ctrl+W)", false),
     ] {
         let item = button(label, tip);
+        item.add_css_class("flat");
         item.set_sensitive(if add {
             nav.paths.borrow().len() < MAX_TABS
         } else {
             nav.paths.borrow().len() > 1
         });
         let weak = Rc::downgrade(state);
+        let popup = popover.downgrade();
         item.connect_clicked(move |_| {
+            if let Some(popup) = popup.upgrade() {
+                popup.popdown();
+            }
             if let Some(state) = weak.upgrade() {
                 change_tabs(&state, i, add);
             }
         });
-        nav.tabs.append(&item);
+        body.append(&item);
     }
+    nav.tabs.set_popover(Some(&popover));
 }
 
 pub(super) fn switch_tab(state: &Rc<Commander>, i: usize, tab: usize, close_previous: bool) {
@@ -1240,6 +1308,7 @@ pub(super) fn key(state: &Rc<Commander>, key: gdk::Key, modifiers: gdk::Modifier
         (K::p | K::P, mask) if mask == M::CONTROL_MASK | M::SHIFT_MASK => dialog(state, 0),
         (K::l | K::L, M::CONTROL_MASK) if !p.settings.get(PathBar) => {
             state.panes[i].bar.set_visible(true);
+            state.panes[i].path_bar.set_visible(true);
             state.panes[i].address.grab_focus();
             state.panes[i].address.select_region(0, -1);
         }

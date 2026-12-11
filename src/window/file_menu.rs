@@ -192,8 +192,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         return;
     }
     if matches!(command, Context | ContextOne) {
-        let row = state.panes[state.active.get()].cursor_index();
-        super::context_menu::show(state, row, None, command == ContextOne);
+        super::context_menu::show_for_selection(state, command == ContextOne);
         return;
     }
     if state.busy.get() {

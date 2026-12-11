@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     io::Read,
     path::{Path, PathBuf},
     rc::Rc,
@@ -126,23 +127,79 @@ impl Menu {
     }
 }
 
-pub(super) fn show(
-    state: &Rc<Commander>,
-    row: Option<u32>,
-    point: Option<graphene::Point>,
-    single: bool,
-) {
+pub(super) fn show_at_pointer(state: &Rc<Commander>, row: Option<u32>, point: graphene::Point) {
+    let anchor = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
+    show(state, row, anchor, false);
+}
+
+pub(super) fn show_for_selection(state: &Rc<Commander>, single: bool) {
     let i = state.active.get();
     let pane = &state.panes[i];
     if pane.loading.get() {
         return;
     }
-    let row = if point.is_none() && row.is_none() {
-        let selected = pane.selection.selection();
-        (!selected.is_empty()).then(|| selected.minimum())
+    let selected = pane.selected_rows();
+    let first = (!selected.is_empty()).then(|| selected.minimum());
+    let cursor = pane.cursor_index().filter(|&row| pane.item(row).is_some());
+    let row = if single {
+        cursor.or(first)
     } else {
-        row
+        cursor
+            .filter(|&row| selected.contains(row))
+            .or(first)
+            .or(cursor)
     };
+    let Some(row) = row else {
+        show(state, None, pane.list_menu_anchor(), single);
+        return;
+    };
+    if let Some(anchor) = pane.row_menu_anchor(row) {
+        show(state, Some(row), anchor, single);
+        return;
+    }
+    let target = pane.selection.item(row);
+    if target.is_none() || !pane.scroll_to_row(row) {
+        show(state, Some(row), pane.list_menu_anchor(), single);
+        return;
+    }
+
+    // An off-screen row is only bound/allocated after GTK lays out the new
+    // viewport. Cancel if navigation or a model refresh replaced the row.
+    let weak = Rc::downgrade(state);
+    let was_selected = selected.contains(row);
+    let frames = Cell::new(0);
+    pane.view.add_tick_callback(move |_, _| {
+        let Some(state) = weak.upgrade().filter(|state| state.active.get() == i) else {
+            return glib::ControlFlow::Break;
+        };
+        let pane = &state.panes[i];
+        if pane.loading.get()
+            || pane.selection.item(row) != target
+            || (was_selected && !pane.selection.is_selected(row))
+        {
+            return glib::ControlFlow::Break;
+        }
+        let anchor = pane.row_menu_anchor(row);
+        frames.set(frames.get() + 1);
+        if anchor.is_none() && frames.get() < 8 {
+            return glib::ControlFlow::Continue;
+        }
+        show(
+            &state,
+            Some(row),
+            anchor.unwrap_or_else(|| pane.list_menu_anchor()),
+            single,
+        );
+        glib::ControlFlow::Break
+    });
+}
+
+fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single: bool) {
+    let i = state.active.get();
+    let pane = &state.panes[i];
+    if pane.loading.get() {
+        return;
+    }
     let entry = row.and_then(|row| pane.item(row));
     let selected_entries = if entry.is_some() {
         pane.selected_entries()
@@ -530,14 +587,7 @@ pub(super) fn show(
     popover.set_has_arrow(false);
     popover.insert_action_group("context", Some(&menu.actions));
     popover.set_parent(&pane.view);
-    if let Some(point) = point {
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(
-            point.x() as i32,
-            point.y() as i32,
-            1,
-            1,
-        )));
-    }
+    popover.set_pointing_to(Some(&anchor));
     popover.connect_closed(|menu| {
         let menu = menu.clone();
         glib::idle_add_local_once(move || {
@@ -680,7 +730,7 @@ pub(super) fn key(state: &Rc<Commander>, key: gdk::Key, modifiers: gdk::Modifier
     true
 }
 
-fn set_clipboard(state: &Commander, items: Vec<Selected>, cut: bool) {
+pub(super) fn set_clipboard(state: &Commander, items: Vec<Selected>, cut: bool) {
     if items.is_empty() {
         return;
     }
@@ -712,7 +762,7 @@ fn set_clipboard(state: &Commander, items: Vec<Selected>, cut: bool) {
     }
 }
 
-fn paste(state: &Rc<Commander>, target: PathBuf) {
+pub(super) fn paste(state: &Rc<Commander>, target: PathBuf) {
     if state.busy.get() {
         return;
     }

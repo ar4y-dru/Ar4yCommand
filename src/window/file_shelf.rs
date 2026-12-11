@@ -174,7 +174,7 @@ fn factory() -> gtk::SignalListItemFactory {
     factory
 }
 
-fn open(state: &Rc<Commander>) {
+pub(super) fn open(state: &Rc<Commander>) {
     if let Some(dialog) = state.shelf.dialog.upgrade().filter(|d| d.is_visible()) {
         dialog.present();
         return;

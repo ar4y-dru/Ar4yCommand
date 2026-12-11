@@ -19,6 +19,7 @@ pub struct NetworkFavorite {
 
 pub const VIEW: &str = "Вид окна";
 pub const BEHAVIOR: &str = "Основные функции";
+pub(crate) const SEARCH_VALUE_COUNT: usize = 25;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OptionId {
@@ -34,6 +35,7 @@ pub enum OptionId {
     HoverCrumbs,
     History,
     Columns,
+    ParentRow,
     Status,
     Command,
     CommandFocus,
@@ -59,19 +61,26 @@ pub enum OptionId {
 }
 
 use OptionId::*;
-type Item = (OptionId, &'static str, bool, Option<OptionId>);
+pub(crate) type Item = (OptionId, &'static str, bool, Option<OptionId>);
+
+pub const WORK_AREA_OPTIONS: &[Item] = &[(
+    ParentRow,
+    "Показывать «На уровень выше» (..) в списке файлов",
+    false,
+    None,
+)];
 
 pub const VIEW_OPTIONS: &[(&str, &[Item])] = &[
     (
         "Компоненты окна",
         &[
             (Toolbar, "Главная панель инструментов", true, None),
-            (Rail, "Вертикальная панель инструментов", true, None),
+            (Rail, "Центральная панель инструментов", true, None),
             (Drives, "Кнопки дисков", false, None),
             (DualDrives, "Две панели кнопок дисков", false, Some(Drives)),
             (FlatDrives, "Плоские кнопки дисков", true, Some(Drives)),
             (DriveMenu, "Выпадающий список дисков", false, None),
-            (Tabs, "Вкладки папок", false, None),
+            (Tabs, "Меню вкладок в заголовках панелей", false, None),
             (
                 PathBar,
                 "Заголовок файловой панели с текущим путём",
@@ -219,6 +228,15 @@ pub const BEHAVIOR_OPTIONS: &[(&str, &[Item])] = &[
     ),
 ];
 
+fn options() -> impl Iterator<Item = &'static Item> {
+    WORK_AREA_OPTIONS.iter().chain(
+        VIEW_OPTIONS
+            .iter()
+            .chain(BEHAVIOR_OPTIONS)
+            .flat_map(|(_, items)| *items),
+    )
+}
+
 impl OptionId {
     fn key(self) -> &'static str {
         match self {
@@ -234,6 +252,7 @@ impl OptionId {
             HoverCrumbs => "hover-crumbs",
             History => "history-buttons",
             Columns => "columns",
+            ParentRow => "parent-row",
             Status => "status",
             Command => "command-line",
             CommandFocus => "command-focus",
@@ -260,10 +279,7 @@ impl OptionId {
     }
 
     fn default_value(self) -> bool {
-        VIEW_OPTIONS
-            .iter()
-            .chain(BEHAVIOR_OPTIONS)
-            .flat_map(|(_, group)| *group)
+        options()
             .find_map(|&(id, _, value, _)| (id == self).then_some(value))
             .unwrap_or(false)
     }
@@ -276,7 +292,11 @@ pub struct Settings {
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 const TEXT_COLOR_KEY: &str = "text-color";
 const WINDOW_TRANSPARENCY_KEY: &str = "window-transparency";
+const RAIL_WIDTH_KEY: &str = "rail-width";
 pub const MAX_WINDOW_TRANSPARENCY: i32 = 90;
+pub const MIN_RAIL_WIDTH: i32 = 36;
+pub const MAX_RAIL_WIDTH: i32 = 120;
+pub const DEFAULT_RAIL_WIDTH: i32 = 44;
 const LAYOUT_KEYS: [&str; 6] = [
     "width",
     "height",
@@ -444,6 +464,21 @@ impl Settings {
             "Options",
             WINDOW_TRANSPARENCY_KEY,
             percent.clamp(0, MAX_WINDOW_TRANSPARENCY),
+        );
+    }
+
+    pub fn rail_width(&self) -> i32 {
+        self.data
+            .integer("Options", RAIL_WIDTH_KEY)
+            .unwrap_or(DEFAULT_RAIL_WIDTH)
+            .clamp(MIN_RAIL_WIDTH, MAX_RAIL_WIDTH)
+    }
+
+    pub fn set_rail_width(&self, width: i32) {
+        self.data.set_integer(
+            "Options",
+            RAIL_WIDTH_KEY,
+            width.clamp(MIN_RAIL_WIDTH, MAX_RAIL_WIDTH),
         );
     }
 
@@ -633,7 +668,7 @@ impl Settings {
 
     pub fn search_values(&self, title: &str) -> Vec<String> {
         let group = format!("Search {}", glib::base64_encode(title.as_bytes()));
-        (0..24)
+        (0..SEARCH_VALUE_COUNT)
             .map_while(|index| self.data.string(&group, &index.to_string()).ok())
             .map(|value| value.to_string())
             .collect()
@@ -643,7 +678,7 @@ impl Settings {
         let group = format!("Search {}", glib::base64_encode(title.as_bytes()));
         let _ = self.data.remove_group(&group);
         if let Some(values) = values {
-            for (index, value) in values.iter().take(24).enumerate() {
+            for (index, value) in values.iter().take(SEARCH_VALUE_COUNT).enumerate() {
                 self.data.set_string(&group, &index.to_string(), value);
             }
         }

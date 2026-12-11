@@ -28,6 +28,8 @@ fn source() -> Settings {
         "[Options]\ntabs=true\nrail=false\nappearance=4\nfont-family=Sans\ntext-color=#bce5ff\n",
     );
     settings.set_window_transparency(35);
+    settings.set_rail_width(78);
+    settings.set(OptionId::ParentRow, true);
     settings.set_number("history-limit", 35);
     settings.set_number("font-scale", 115);
     settings.set_shortcut("copy", "<Control>g");
@@ -98,6 +100,9 @@ fn portable_settings_round_trip_without_history_plugins_or_network() -> io::Resu
     assert_eq!(settings(&saved).text_color(), dest.text_color());
     assert_eq!(dest.window_transparency(), 35);
     assert_eq!(settings(&saved).window_transparency(), 35);
+    assert_eq!(dest.rail_width(), 78);
+    assert_eq!(settings(&saved).rail_width(), 78);
+    assert!(settings(&saved).get(OptionId::ParentRow));
     assert_eq!(dest.number("font-scale"), Some(115));
     assert_eq!(dest.history_limit(), 35);
     assert_eq!(dest.shortcut("copy").as_deref(), Some("<Control>g"));
@@ -134,6 +139,23 @@ fn portable_settings_round_trip_without_history_plugins_or_network() -> io::Resu
     assert!(saved.contains("unknown-key=my value"));
     assert!(!saved.contains(HEADER));
     assert!(!saved.contains("old-favorite"));
+    Ok(())
+}
+
+#[test]
+fn personal_search_template_preserves_extended_search_values_in_backup() -> io::Result<()> {
+    let source = settings("");
+    let mut values = vec![String::new(); SEARCH_VALUE_COUNT];
+    values[0] = "*.txt;*.md|draft*".into();
+    values[1] = "/home/user".into();
+    values[8] = "5 мин".into();
+    values[10] = "2".into(); // Mask-list mode in the old regex slot.
+    values[24] = "4".into(); // Do not match symlinks.
+    source.set_search("My copy", Some(&values));
+    let raw = source.export_backup(layout(), false)?;
+    let backup = SettingsBackup::from_bytes(raw.as_bytes())?;
+    assert_eq!(backup.profile.search_names(), ["My copy"]);
+    assert_eq!(backup.profile.search_values("My copy"), values);
     Ok(())
 }
 
@@ -215,6 +237,38 @@ fn older_backup_restores_an_opaque_window() -> io::Result<()> {
 }
 
 #[test]
+fn panel_preferences_use_safe_limits_and_default_when_missing() -> io::Result<()> {
+    use crate::settings::{DEFAULT_RAIL_WIDTH, MAX_RAIL_WIDTH, MIN_RAIL_WIDTH};
+
+    let profile = settings("");
+    assert_eq!(profile.rail_width(), DEFAULT_RAIL_WIDTH);
+    assert!(!profile.get(OptionId::ParentRow));
+    profile.set_rail_width(0);
+    assert_eq!(profile.rail_width(), MIN_RAIL_WIDTH);
+    profile
+        .data
+        .set_integer("Options", RAIL_WIDTH_KEY, i32::MAX);
+    let raw = profile.export_backup(layout(), false)?;
+    let backup = SettingsBackup::from_bytes(raw.as_bytes())?;
+    assert_eq!(backup.profile.rail_width(), MAX_RAIL_WIDTH);
+
+    let raw = settings("").export_backup(layout(), false)?;
+    let legacy = SettingsBackup::from_bytes(raw.as_bytes())?;
+    profile.set(OptionId::ParentRow, true);
+    let dir = tempfile::tempdir()?;
+    profile.import_backup_at(&legacy, false, &dir.path().join("settings.ini"))?;
+    assert_eq!(profile.rail_width(), DEFAULT_RAIL_WIDTH);
+    assert!(!profile.get(OptionId::ParentRow));
+
+    profile.set_rail_width(120);
+    profile.set(OptionId::ParentRow, true);
+    profile.reset_preferences();
+    assert_eq!(profile.rail_width(), DEFAULT_RAIL_WIDTH);
+    assert!(!profile.get(OptionId::ParentRow));
+    Ok(())
+}
+
+#[test]
 fn network_backup_requires_opt_in_for_restore_and_does_not_replay_unrelated_groups()
 -> io::Result<()> {
     let source = source();
@@ -252,6 +306,7 @@ fn rejects_truncated_foreign_malformed_and_oversized_backups() -> io::Result<()>
         raw.replace("version=1", "version=2"),
         raw.replace("tabs=true", "tabs=invalid"),
         raw.replace("window-transparency=35", "window-transparency=invalid"),
+        raw.replace("rail-width=78", "rail-width=invalid"),
         raw.replace("width=918", "width=not a number"),
         raw.replace("file:///not-installed/", "https://external.example/"),
         format!("{raw}\0"),

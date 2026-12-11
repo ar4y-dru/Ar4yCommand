@@ -10,14 +10,65 @@ use std::{
 
 use gtk::glib;
 
+pub mod templates;
+
 const CONTENT_LIMIT: u64 = 16 * 1024 * 1024;
 const RESULT_LIMIT: usize = 10_000;
+
+#[derive(Clone, Copy, Default)]
+pub enum NameMode {
+    #[default]
+    Text,
+    Regex,
+    Masks,
+}
+
+impl NameMode {
+    pub fn from_index(index: u32) -> Self {
+        match index {
+            1 => Self::Regex,
+            2 => Self::Masks,
+            _ => Self::Text,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ObjectProperty {
+    #[default]
+    Any,
+    Hidden,
+    EmptyDirectory,
+    HardLink,
+    NotSymlink,
+    UnreadableDirectory,
+}
+
+impl ObjectProperty {
+    pub const ALL: [Self; 6] = [
+        Self::Any,
+        Self::Hidden,
+        Self::EmptyDirectory,
+        Self::HardLink,
+        Self::NotSymlink,
+        Self::UnreadableDirectory,
+    ];
+
+    pub fn from_index(index: u32) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
+    fn checks_directory(self) -> bool {
+        matches!(self, Self::EmptyDirectory | Self::UnreadableDirectory)
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Query {
     pub roots: Vec<PathBuf>,
+    pub omit_root_directory: bool,
     pub name: String,
-    pub name_regex: bool,
+    pub name_mode: NameMode,
     pub depth: Option<usize>,
     pub text: String,
     pub case: bool,
@@ -32,6 +83,7 @@ pub struct Query {
     pub since: Option<SystemTime>,
     pub until: Option<SystemTime>,
     pub kind: u32,
+    pub property: ObjectProperty,
     pub hidden: bool,
     pub readonly: bool,
     pub duplicates: u32,
@@ -78,6 +130,85 @@ fn wildcard(name: &str) -> String {
     }
     pattern.push('$');
     pattern
+}
+
+enum Filename {
+    Pattern(glib::Regex),
+    Masks {
+        include: Option<regex::Regex>,
+        exclude: Option<regex::Regex>,
+    },
+}
+
+impl Filename {
+    fn new(name: &str, mode: NameMode, case: bool) -> Result<Self, String> {
+        match mode {
+            NameMode::Text => Ok(Self::Pattern(regex(&wildcard(name), case)?)),
+            NameMode::Regex => Ok(Self::Pattern(regex(name, case)?)),
+            NameMode::Masks => {
+                if name.len() > 4096 {
+                    return Err("Список масок слишком длинный.".into());
+                }
+                let (include, exclude) = name.split_once('|').unwrap_or((name, ""));
+                if exclude.contains('|') {
+                    return Err("После одного знака | укажите исключения через ;.".into());
+                }
+                let include = mask_pattern(include, case)?;
+                let exclude = mask_pattern(exclude, case)?;
+                if include.is_none() && exclude.is_none() && !name.trim().is_empty() {
+                    return Err("Укажите хотя бы одну маску.".into());
+                }
+                Ok(Self::Masks { include, exclude })
+            }
+        }
+    }
+
+    fn matches(&self, name: &std::ffi::OsStr) -> bool {
+        match self {
+            Self::Pattern(pattern) => matches(pattern, &crate::files::display(name)),
+            Self::Masks { include, exclude } => {
+                let name = name.to_string_lossy();
+                include
+                    .as_ref()
+                    .is_none_or(|pattern| pattern.is_match(&name))
+                    && !exclude
+                        .as_ref()
+                        .is_some_and(|pattern| pattern.is_match(&name))
+            }
+        }
+    }
+}
+
+fn mask_pattern(masks: &str, case: bool) -> Result<Option<regex::Regex>, String> {
+    let mut masks = masks
+        .split(';')
+        .map(str::trim)
+        .filter(|mask| !mask.is_empty())
+        .peekable();
+    if masks.peek().is_none() {
+        return Ok(None);
+    }
+    let mut pattern = String::from(r"\A(?:");
+    for (index, mask) in masks.enumerate() {
+        if index > 0 {
+            pattern.push('|');
+        }
+        let mut start = 0;
+        for (index, wildcard) in mask.match_indices(['*', '?']) {
+            pattern.push_str(&regex::escape(&mask[start..index]));
+            pattern.push_str(if wildcard == "*" { ".*" } else { "." });
+            start = index + 1;
+        }
+        pattern.push_str(&regex::escape(&mask[start..]));
+    }
+    pattern.push_str(r")\z");
+    regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!case)
+        .dot_matches_new_line(true)
+        .size_limit(1024 * 1024)
+        .build()
+        .map(Some)
+        .map_err(|_| "Не удалось обработать список масок.".into())
 }
 
 fn hex(text: &str) -> Result<Vec<u8>, String> {
@@ -202,12 +333,7 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
             return Err(error);
         }
     }
-    let name_pattern = if query.name_regex {
-        query.name.clone()
-    } else {
-        wildcard(&query.name)
-    };
-    let name = regex(&name_pattern, query.case)?;
+    let name = Filename::new(&query.name, query.name_mode, query.case)?;
     let text = if !query.text.is_empty() && !query.hex {
         let pattern = if query.text_regex {
             query.text.clone()
@@ -232,6 +358,8 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
     let mut visited = HashSet::new();
     let mut duplicates: HashMap<Vec<u8>, Vec<PathBuf>> = HashMap::new();
     let mut report = Report::default();
+    let include_hidden = query.hidden || query.property == ObjectProperty::Hidden;
+    let inspect_directory = query.property.checks_directory();
     while let Some((path, level)) = pending.pop_front() {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -243,29 +371,63 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
         };
         let filename = path.file_name().unwrap_or(path.as_os_str());
         let is_hidden = filename.as_bytes().starts_with(b".");
-        if level > 0 && is_hidden && !query.hidden {
+        if level > 0 && is_hidden && !include_hidden {
             continue;
         }
-        if meta.is_dir()
+        let descend = meta.is_dir()
             && query.depth.is_none_or(|depth| level <= depth)
-            && visited.insert((meta.dev(), meta.ino()))
-        {
+            && visited.insert((meta.dev(), meta.ino()));
+        let mut directory_matches = false;
+        if descend || (inspect_directory && meta.is_dir()) {
             match fs::read_dir(&path) {
                 Ok(entries) => {
-                    for entry in entries {
-                        if cancel.load(Ordering::Relaxed) {
-                            break;
+                    let mut entries = entries.peekable();
+                    if inspect_directory {
+                        let first = entries.peek();
+                        directory_matches = match query.property {
+                            ObjectProperty::EmptyDirectory => first.is_none(),
+                            ObjectProperty::UnreadableDirectory => first
+                                .and_then(|entry| entry.as_ref().err())
+                                .is_some_and(|error| {
+                                    error.kind() == io::ErrorKind::PermissionDenied
+                                }),
+                            _ => false,
+                        };
+                        if !descend && first.is_some_and(Result::is_err) {
+                            report.unread += 1;
                         }
-                        match entry {
-                            Ok(entry) => pending.push_back((entry.path(), level + 1)),
-                            Err(_) => report.unread += 1,
+                    }
+                    if descend {
+                        for entry in entries {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            match entry {
+                                Ok(entry) => pending.push_back((entry.path(), level + 1)),
+                                Err(_) => report.unread += 1,
+                            }
                         }
                     }
                 }
-                Err(_) => report.unread += 1,
+                Err(error) => {
+                    directory_matches = query.property == ObjectProperty::UnreadableDirectory
+                        && error.kind() == io::ErrorKind::PermissionDenied;
+                    report.unread += 1;
+                }
             }
         }
-        if !matches(&name, &crate::files::display(filename))
+        let property_matches = match query.property {
+            ObjectProperty::Any => true,
+            ObjectProperty::Hidden => is_hidden,
+            ObjectProperty::HardLink => meta.is_file() && meta.nlink() > 1,
+            ObjectProperty::NotSymlink => !meta.is_symlink(),
+            ObjectProperty::EmptyDirectory | ObjectProperty::UnreadableDirectory => {
+                directory_matches
+            }
+        };
+        if (query.omit_root_directory && level == 0 && meta.is_dir())
+            || !property_matches
+            || !name.matches(filename)
             || (query.kind == 1 && !meta.is_file())
             || (query.kind == 2 && !meta.is_dir())
             || (query.readonly && !meta.permissions().readonly())
@@ -402,6 +564,244 @@ pub fn date(text: &str, end: bool) -> Result<Option<SystemTime>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        ffi::OsStr,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::Path,
+    };
+
+    fn in_directory(root: &Path, query: Query) -> Report {
+        run(
+            Query {
+                roots: vec![root.to_path_buf()],
+                omit_root_directory: true,
+                ..query
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn mask_lists_match_whole_names_and_keep_extensions_literal() {
+        let preset = |title| {
+            templates::catalog()
+                .into_iter()
+                .find(|p| p.name == title)
+                .unwrap()
+        };
+        let cpp = Filename::new(preset("Код C/C++").masks, NameMode::Masks, false).unwrap();
+        for name in ["Makefile", "source.c++", "source.CPP", "HEADER.HPP"] {
+            assert!(cpp.matches(OsStr::new(name)), "{name}");
+        }
+        for name in [
+            "another-makefile",
+            "Makefile.bak",
+            "source.c++.txt",
+            "source_c++",
+        ] {
+            assert!(!cpp.matches(OsStr::new(name)), "{name}");
+        }
+        let php = Filename::new(preset("PHP").masks, NameMode::Masks, true).unwrap();
+        for (name, matches) in [
+            ("index.php", true),
+            ("index.php7", true),
+            ("index.PHP", false),
+            ("index.php78", false),
+        ] {
+            assert_eq!(php.matches(OsStr::new(name)), matches, "{name}");
+        }
+        let literal = Filename::new("draft[1].txt", NameMode::Masks, false).unwrap();
+        assert!(literal.matches(OsStr::new("draft[1].txt")));
+        assert!(!literal.matches(OsStr::new("draft1.txt")));
+        // Legacy text mode still accepts an unanchored substring.
+        let text = Filename::new("makefile", NameMode::Text, false).unwrap();
+        assert!(text.matches(OsStr::new("my-Makefile.bak")));
+    }
+
+    #[test]
+    fn mask_lists_exclude_names_before_reporting_matches() {
+        let stage = tempfile::tempdir().unwrap();
+        let root = stage.path();
+        let first = root.join("data.Reg");
+        let second = root.join("other.key");
+        for path in [
+            &first,
+            &second,
+            &root.join("WINCMD.KEY"),
+            &root.join("data.reg.bak"),
+        ] {
+            fs::write(path, "").unwrap();
+        }
+        fs::create_dir(root.join("directory.reg")).unwrap();
+        let template = templates::catalog()
+            .into_iter()
+            .find(|p| p.name == "Ключ реестра")
+            .unwrap();
+        let report = in_directory(
+            root,
+            Query {
+                name: template.masks.into(),
+                name_mode: NameMode::Masks,
+                kind: 1,
+                ..Query::default()
+            },
+        );
+        assert_eq!(report.paths, [first, second]);
+        let excludes = Filename::new("| *.bak; draft?.reg", NameMode::Masks, false).unwrap();
+        assert!(excludes.matches(OsStr::new("readme")));
+        assert!(!excludes.matches(OsStr::new("registry.BAK")));
+        assert!(!excludes.matches(OsStr::new("draft1.reg")));
+        assert!(Filename::new("*|a|b", NameMode::Masks, false).is_err());
+        assert!(Filename::new(";;|;", NameMode::Masks, false).is_err());
+        assert!(Filename::new(&"*".repeat(4097), NameMode::Masks, false).is_err());
+    }
+
+    #[test]
+    fn native_object_filters_distinguish_hidden_entries_links_and_empty_directories() {
+        let stage = tempfile::tempdir().unwrap();
+        let root = stage.path();
+        let empty = root.join("empty");
+        let populated = root.join("populated");
+        let hidden = populated.join(".hidden");
+        let first = root.join("first");
+        let second = root.join("second");
+        let symlink_path = root.join("symlink");
+        fs::create_dir(&empty).unwrap();
+        fs::create_dir(&populated).unwrap();
+        fs::write(&hidden, "").unwrap();
+        fs::write(&first, "").unwrap();
+        fs::hard_link(&first, &second).unwrap();
+        symlink(&empty, &symlink_path).unwrap();
+        let find = |property| {
+            in_directory(
+                root,
+                Query {
+                    property,
+                    depth: Some(0),
+                    ..Query::default()
+                },
+            )
+            .paths
+        };
+        // Direct children are inspected even at the depth limit. A hidden
+        // child makes the directory nonempty even if it would not be listed.
+        assert_eq!(find(ObjectProperty::EmptyDirectory), [empty]);
+        assert_eq!(find(ObjectProperty::HardLink), [first, second]);
+        assert!(!find(ObjectProperty::NotSymlink).contains(&symlink_path));
+        assert_eq!(
+            in_directory(
+                root,
+                Query {
+                    property: ObjectProperty::Hidden,
+                    ..Query::default()
+                }
+            )
+            .paths,
+            [hidden]
+        );
+    }
+
+    #[test]
+    fn inaccessible_directories_do_not_count_as_empty() {
+        let stage = tempfile::tempdir().unwrap();
+        let root = stage.path();
+        let blocked = root.join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join("content"), "").unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+        let access_denied = fs::read_dir(&blocked)
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+        let find = |property| {
+            in_directory(
+                root,
+                Query {
+                    property,
+                    ..Query::default()
+                },
+            )
+        };
+        let unreadable = find(ObjectProperty::UnreadableDirectory);
+        let empty = find(ObjectProperty::EmptyDirectory);
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(empty.paths.is_empty());
+        if access_denied {
+            assert_eq!(unreadable.paths, [blocked]);
+            assert_eq!(unreadable.unread, 1);
+        } else {
+            // Elevated users can read the directory on Linux.
+            assert!(unreadable.paths.is_empty());
+        }
+    }
+
+    #[test]
+    fn matches_modification_age_and_size_boundaries_within_scope() {
+        let stage = tempfile::tempdir().unwrap();
+        let root = stage.path();
+        let now = SystemTime::now();
+        let mib = 1024 * 1024;
+        for (name, size, minutes) in [
+            ("recent.mkv", 2, 1),
+            ("new.txt", 0, 1),
+            ("old.mkv", 10, 8),
+            ("exact.mkv", 20 * mib, 8),
+            ("large.mkv", 4096 * mib + 1, 10),
+            ("equal.mkv", 4096 * mib, 8),
+        ] {
+            let file = fs::File::create(root.join(name)).unwrap();
+            file.set_len(size).unwrap();
+            file.set_times(
+                fs::FileTimes::new().set_modified(now - Duration::from_secs(minutes * 60)),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            in_directory(
+                root,
+                Query {
+                    since: Some(now - Duration::from_secs(5 * 60)),
+                    ..Query::default()
+                }
+            )
+            .paths,
+            [root.join("new.txt"), root.join("recent.mkv")]
+        );
+        assert_eq!(
+            in_directory(
+                root,
+                Query {
+                    max_size: Some(20 * mib - 1),
+                    ..Query::default()
+                }
+            )
+            .paths,
+            [
+                root.join("new.txt"),
+                root.join("old.mkv"),
+                root.join("recent.mkv")
+            ]
+        );
+        let hdrip = templates::catalog()
+            .into_iter()
+            .find(|p| p.name == "HDRip-видео")
+            .unwrap();
+        let templates::Filter::MinimumSize(min_size) = hdrip.filter else {
+            panic!("HDRip size filter")
+        };
+        assert_eq!(
+            in_directory(
+                root,
+                Query {
+                    min_size: Some(min_size),
+                    name: hdrip.masks.into(),
+                    name_mode: NameMode::Masks,
+                    ..Query::default()
+                }
+            )
+            .paths,
+            [root.join("large.mkv")]
+        );
+    }
 
     #[test]
     fn searches_names_content_depth_and_duplicates() {

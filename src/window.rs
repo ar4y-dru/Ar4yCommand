@@ -36,6 +36,7 @@ mod network_copy;
 mod network_download;
 mod network_favorites;
 mod preferences;
+mod rail;
 mod recovery;
 mod remote_actions;
 mod rename_undo;
@@ -414,7 +415,7 @@ struct Commander {
     panes: [Panel; 2],
     actions: [gtk::Button; 6],
     bindings: RefCell<[shortcuts::Binding; shortcuts::COMMANDS.len()]>,
-    places: [gtk::Button; 6],
+    rail: rail::Rail,
     destinations: [Location; 6],
     status: gtk::Label,
     progress: gtk::ProgressBar,
@@ -476,9 +477,9 @@ pub fn build(app: &gtk::Application) {
     let panes = [Panel::new("Левая панель"), Panel::new("Правая панель")];
     let home = glib::home_dir();
     let destinations = Place::ALL.map(|place| place.location(&home));
-    let (rail, places) = places_rail(window.upcast_ref());
+    let rail = rail::Rail::new(window.upcast_ref());
     let right = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    right.append(&rail);
+    right.append(&rail.root);
     panes[1].root.set_hexpand(true);
     right.append(&panes[1].root);
     let split = gtk::Paned::builder()
@@ -492,16 +493,17 @@ pub fn build(app: &gtk::Application) {
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     // Give the two file views equal space, independently of their labels and the rail.
-    let rail_ref = rail.downgrade();
+    let rail_ref = rail.root.downgrade();
     split.add_tick_callback(move |split, _| {
         let Some(rail) = rail_ref.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        if split.width() <= 0 || rail.width() <= 0 {
+        if split.width() <= 0 || (rail.is_visible() && rail.width() <= 0) {
             return glib::ControlFlow::Continue;
         }
         if !split.is_position_set() {
-            split.set_position((split.width() - rail.width()) / 2);
+            let rail_width = if rail.is_visible() { rail.width() } else { 0 };
+            split.set_position((split.width() - rail_width) / 2);
         }
         glib::ControlFlow::Break
     });
@@ -574,7 +576,7 @@ pub fn build(app: &gtk::Application) {
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.append(&status);
     content.append(&footer);
-    let preferences = preferences::Preferences::new(&content, &split, &strip, &rail, &panes);
+    let preferences = preferences::Preferences::new(&content, &split, &strip, &panes);
     let workspaces = workspaces::Controls::new(&preferences.settings);
     let bindings = RefCell::new(shortcuts::load(&preferences.settings));
     preferences.restore_layout(&window, &panes);
@@ -596,7 +598,7 @@ pub fn build(app: &gtk::Application) {
         panes,
         actions,
         bindings,
-        places,
+        rail,
         destinations,
         status,
         progress,
@@ -639,9 +641,7 @@ pub fn build(app: &gtk::Application) {
         style_menu(&button);
         header.pack_start(&button);
     }
-    rail.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    rail.append(&workspaces::link_toggle());
-    content.prepend(&system_actions::menu(&state, &window));
+    header.pack_end(&system_actions::menu(&state, &window));
     state.connect(&window);
     state.refresh_recovery();
     state.update_queue();
@@ -671,38 +671,6 @@ fn style_menu(button: &gtk::MenuButton) {
         popover.set_has_arrow(false);
         popover.add_css_class("window-menu");
     }
-}
-
-fn places_rail(window: &gtk::Widget) -> (gtk::Box, [gtk::Button; 6]) {
-    let rail = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    rail.add_css_class("places-rail");
-    rail.update_property(&[gtk::accessible::Property::Label("Быстрые переходы")]);
-    let icons = gtk::IconTheme::for_display(&window.display());
-    let mut index = 0;
-    let buttons = Place::ALL.map(|place| {
-        index += 1;
-        if matches!(place, Place::Network) {
-            rail.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        }
-        let (colored, symbolic) = place.icon();
-        let image = gtk::Image::from_icon_name(if icons.has_icon(colored) {
-            colored
-        } else {
-            symbolic
-        });
-        image.set_pixel_size(20);
-        let button = gtk::Button::builder()
-            .child(&image)
-            .focus_on_click(false)
-            .build();
-        button.add_css_class("flat");
-        let hint = format!("{} (Alt+{index})", place.label());
-        button.set_tooltip_text(Some(&hint));
-        button.update_property(&[gtk::accessible::Property::Label(&hint)]);
-        rail.append(&button);
-        button
-    });
-    (rail, buttons)
 }
 
 fn action_button(key: &str, caption: &str) -> gtk::Button {
@@ -769,6 +737,7 @@ async fn read_location(
 impl Commander {
     fn connect(self: &Rc<Self>, window: &gtk::ApplicationWindow) {
         inline_preview::connect(self);
+        rail::connect(self);
         // The window owns this handler and thereby keeps the controller alive. All other handlers use weak refs.
         let state = self.clone();
         window.connect_close_request(move |window| {
@@ -872,14 +841,6 @@ impl Commander {
             pane.view.connect_activate(move |_, row| {
                 if let Some(state) = weak.upgrade() {
                     state.open_row(i, row);
-                }
-            });
-        }
-        for (index, button) in self.places.iter().enumerate() {
-            let weak = Rc::downgrade(self);
-            button.connect_clicked(move |_| {
-                if let Some(state) = weak.upgrade() {
-                    state.open_place(index);
                 }
             });
         }
@@ -1047,26 +1008,23 @@ impl Commander {
         let ready = can_navigate
             && !panel.loading.get()
             && current.as_ref().is_some_and(Location::is_local_source);
-        let selected = ready && !panel.selection.selection().is_empty();
+        let has_selection = !panel.selected_rows().is_empty();
+        let selected = ready && has_selection;
         let transfer = selected && !peer.loading.get() && local(&other) && *current != *other;
         let file = !panel.loading.get() && panel.document_target().is_some();
         let archive = !panel.loading.get() && matches!(*current, Some(Location::Archive(..)));
         let remote =
             !panel.loading.get() && current.as_ref().is_some_and(Location::is_transfer_remote);
-        let remote_selection = remote && !panel.selection.selection().is_empty();
+        let remote_selection = remote && has_selection;
         for (button, enabled) in self.actions.iter().zip([
             file || archive && panel.document_entry().is_some(),
             idle && file,
             transfer
-                || can_navigate
-                    && archive
-                    && !peer.loading.get()
-                    && local(&other)
-                    && !panel.selection.selection().is_empty()
+                || can_navigate && archive && !peer.loading.get() && local(&other) && has_selection
                 || (can_navigate
                     && !panel.loading.get()
                     && !peer.loading.get()
-                    && !panel.selection.selection().is_empty()
+                    && has_selection
                     && accepts_network_copy(current.as_ref(), other.as_ref())),
             idle && (transfer
                 || remote_selection
@@ -1086,14 +1044,7 @@ impl Commander {
                 .is_some();
             p.up.set_sensitive(can_navigate && !p.loading.get() && has_parent);
         }
-        for (button, destination) in self.places.iter().zip(&self.destinations) {
-            button.set_sensitive(can_navigate);
-            if current.as_ref() == Some(destination) {
-                button.add_css_class("current-place");
-            } else {
-                button.remove_css_class("current-place");
-            }
-        }
+        self.rail.update_buttons(self, current.as_ref());
         self.refresh
             .set_sensitive(can_navigate && self.panes.iter().all(|p| !p.loading.get()));
         self.hidden.set_sensitive(self.refresh.is_sensitive());
@@ -1320,6 +1271,10 @@ impl Commander {
 
     fn open_row(self: &Rc<Self>, i: usize, row: u32) {
         if !self.can_navigate() || self.panes[i].loading.get() {
+            return;
+        }
+        if self.panes[i].is_parent_row(row) {
+            self.go_up(i);
             return;
         }
         let Some(entry) = self.panes[i].item(row) else {
@@ -1704,14 +1659,13 @@ impl Commander {
             self.queue_rows.remove(&row);
         }
         let queue = self.copy_queue.borrow();
-        let has_history = !self.job_history.borrow().is_empty() || self.has_recovery();
+        self.queue_button.set_visible(!queue.is_empty());
+        if queue.is_empty() {
+            self.queue_button.popdown();
+            return;
+        }
         self.queue_button
-            .set_visible(!queue.is_empty() || has_history);
-        self.queue_button.set_label(&if queue.is_empty() {
-            "Журнал операций".into()
-        } else {
-            format!("В очереди: {}", queue.len())
-        });
+            .set_label(&format!("В очереди: {}", queue.len()));
         let transient = self.transient_queued();
         if transient != 0 {
             let note = gtk::Label::new(Some(&format!("Только до закрытия окна: {transient}")));
@@ -1753,17 +1707,6 @@ impl Commander {
             });
             row.append(&remove);
             self.queue_rows.append(&row);
-        }
-        if has_history {
-            let show = gtk::Button::with_label("Открыть журнал операций");
-            let weak = Rc::downgrade(self);
-            show.connect_clicked(move |_| {
-                if let Some(state) = weak.upgrade() {
-                    state.queue_button.popdown();
-                    state.show_job_history();
-                }
-            });
-            self.queue_rows.append(&show);
         }
     }
 

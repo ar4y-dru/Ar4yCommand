@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.11" date="2026-12-11">
+      <description>
+        <p>Search with 103 built-in PowerUser templates. Compact panel controls leave more space for files. Switch between shortcuts and file actions in the center bar, set its width, and optionally show a parent-folder row. Open the operation journal from Settings.</p>
+        <p xml:lang="ru">Ищите файлы со 103 встроенными шаблонами PowerUser. Компактные элементы управления освобождают место для списка файлов. Переключайте быстрые переходы и файловые команды, настраивайте ширину центральной панели и включайте строку перехода в родительскую папку. Журнал операций открывается из настроек.</p>
+      </description>
+    </release>
     <release version="0.2.10" date="2026-12-11">
       <description>
         <p>Find open tabs, favorites, and history in the command palette. Collect files from several folders on the File Shelf and undo the last local rename. Transfer application settings and, optionally, saved SMB/SFTP passwords in an encrypted backup. Customize the interface with the Neon theme, a text color, and window transparency.</p>

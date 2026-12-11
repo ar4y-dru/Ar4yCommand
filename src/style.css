@@ -5,11 +5,11 @@
 }
 .pane-title { font-weight: 700; }
 .pane-indicator { font-size: 0.9em; font-weight: 600; opacity: 0.8; }
+.pane-tab-menu > button { min-height: 22px; padding: 1px 7px; }
 .pane-path { font-family: monospace; }
 .file-list row { min-height: 25px; }
 .file-list.compact-list row { min-height: 18px; }
 .file-list.compact-list row cell { padding-top: 0; padding-bottom: 0; }
-.system-actions { padding: 2px 8px; }
 popover.window-menu > contents,
 .appearance-picker popover > contents {
   margin: 0;
@@ -44,7 +44,7 @@ row.palette-destination:selected .dim-label { opacity: 1; }
   background: alpha(@theme_fg_color, 0.055);
   border-right: 1px solid alpha(@theme_fg_color, 0.13);
 }
-.places-rail button { min-width: 30px; min-height: 30px; padding: 2px; border-radius: 6px; }
+.places-rail button { min-width: 22px; min-height: 30px; padding: 2px; border-radius: 6px; }
 .places-rail button.current-place { background: alpha(@theme_selected_bg_color, 0.17); }
 .places-rail button.current-place:hover { background: alpha(@theme_selected_bg_color, 0.25); }
 .places-rail separator { margin: 4px 4px; }
@@ -53,7 +53,9 @@ row.palette-destination:selected .dim-label { opacity: 1; }
 .system-background .places-rail,
 .system-background .drive-bar { background: @theme_bg_color; }
 .flat-layout .pane-bar, .flat-layout .pane-info { background: transparent; border-bottom-color: transparent; }
-.drive-bar { padding: 3px 8px; }
+.drive-bar { padding: 0 8px; }
+.drive-button,
+.drive-bar > menubutton > button { min-height: 20px; padding: 0 6px; }
 .file-list .file-name-cell { padding-left: 6px; }
 .file-list .file-name-cell.right-selection {
   box-shadow: inset 2px 0 alpha(@theme_selected_fg_color, 0.85);
