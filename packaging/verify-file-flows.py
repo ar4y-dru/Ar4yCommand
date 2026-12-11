@@ -47,7 +47,7 @@ def nodes(root):
             yield from nodes(root.get_child_at_index(i))
 
 
-def find(title, name=None, role=None, *, ready=False, index=0, timeout=10):
+def find(title, name=None, role=None, *, ready=False, focused=False, index=0, timeout=10):
     def match():
         windows = (
             node
@@ -73,6 +73,7 @@ def find(title, name=None, role=None, *, ready=False, index=0, timeout=10):
             and (role is None or node.get_role() == role)
             and node.get_state_set().contains(visibility)
             and (not ready or node.get_state_set().contains(Atspi.StateType.SENSITIVE))
+            and (not focused or node.get_state_set().contains(Atspi.StateType.FOCUSED))
         )
         for i, node in enumerate(matches):
             if i == index:
@@ -1183,8 +1184,9 @@ def rename_undo_flow(binary, base):
 
         # Ctrl+Z while typing belongs to GTK's entry, not the file list.
         focus(MAIN)
+        click(MAIN, cell(renamed.name))
         key("Control_L", "l")
-        address = find(MAIN, "Путь к каталогу (Ctrl+L)", Atspi.Role.TEXT)
+        address = find(MAIN, "Путь к каталогу (Ctrl+L)", Atspi.Role.TEXT, focused=True)
 
         def address_value():
             return Atspi.Text.get_text(address, 0, Atspi.Text.get_character_count(address))
@@ -1782,7 +1784,10 @@ def run_settings_keyring_flow(binary, base):
         folder = base / name.lower()
         folder.mkdir(mode=0o700)
         env[name] = str(folder)
-    sp.run(["dbus-run-session", "--", sys.executable, str(Path(__file__).resolve()),
+    # AT-SPI can discover the parent accessibility bus through the X display.
+    # Use a fresh display as well as a fresh session bus for the keyring test.
+    sp.run(["xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -noreset",
+            "dbus-run-session", "--", sys.executable, str(Path(__file__).resolve()),
             binary, "--settings-keyring-child"], env=env, check=True, timeout=150)
 
 
