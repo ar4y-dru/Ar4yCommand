@@ -285,6 +285,20 @@ fn project(source: &Settings, network: bool) -> io::Result<Settings> {
     profile.set_favorites(favorites.iter().map(|path| path.as_path()));
 
     if network {
+        let enabled = optional(data.boolean("KeePass", "enabled"))?;
+        let database = optional(data.string("KeePass", "database"))?;
+        if let Some(database) = database.as_ref() {
+            if super::valid_keepass_path(database).is_none() {
+                return Err(invalid());
+            }
+            profile.set_keepass_database(Some(Path::new(database)));
+        }
+        if enabled == Some(true) && database.is_none() {
+            return Err(invalid());
+        }
+        if let Some(enabled) = enabled {
+            profile.set_keepass_enabled(enabled);
+        }
         let favorites = source.network_favorites();
         if data
             .groups()
@@ -361,10 +375,13 @@ fn replace_profile(target: &glib::KeyFile, source: &glib::KeyFile, network: bool
     for (group, key) in [("Command palette", "pinned"), ("Workspaces", "sets-v1")] {
         let _ = target.remove_key(group, key);
     }
+    if network {
+        let _ = target.remove_group("KeePass");
+    }
     for group in target.groups().iter() {
         if group == "Favorites"
             || group.starts_with("Search ")
-            || network && group.starts_with(NETWORK_GROUP)
+            || network && (group.starts_with(NETWORK_GROUP) || group == "KeePass")
         {
             let _ = target.remove_group(group);
         }

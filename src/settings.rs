@@ -7,9 +7,13 @@ use crate::locations::{Location, RemoteUri};
 use gtk::{gio, glib};
 
 mod backup;
+pub(crate) mod network_keepass;
 mod network_passwords;
 pub use backup::{EncryptedBackup, SettingsBackup};
-pub use network_passwords::{PasswordScope, SavedPassword, restore_passwords};
+pub use network_passwords::{
+    NetworkCredential, PasswordScope, SavedPassword, lookup_system_password, restore_passwords,
+    store_system_password,
+};
 
 pub struct NetworkFavorite {
     pub name: String,
@@ -286,6 +290,7 @@ impl OptionId {
     }
 }
 
+#[derive(Clone)]
 pub struct Settings {
     data: glib::KeyFile,
 }
@@ -294,6 +299,9 @@ const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 const TEXT_COLOR_KEY: &str = "text-color";
 const WINDOW_TRANSPARENCY_KEY: &str = "window-transparency";
 const RAIL_WIDTH_KEY: &str = "rail-width";
+const KEEPASS_ENABLED_KEY: &str = "enabled";
+const KEEPASS_DATABASE_KEY: &str = "database";
+const KEEPASS_GROUP: &str = "KeePass";
 pub const MAX_WINDOW_TRANSPARENCY: i32 = 90;
 pub const MIN_RAIL_WIDTH: i32 = 36;
 pub const MAX_RAIL_WIDTH: i32 = 120;
@@ -345,6 +353,36 @@ impl Settings {
         let _ = self.data.remove_group("Options");
         let _ = self.data.remove_group("Session");
         let _ = self.data.remove_group("Shortcuts");
+    }
+
+    pub fn keepass_enabled(&self) -> bool {
+        self.data
+            .boolean(KEEPASS_GROUP, KEEPASS_ENABLED_KEY)
+            .unwrap_or(false)
+    }
+
+    pub fn set_keepass_enabled(&self, enabled: bool) {
+        self.data
+            .set_boolean(KEEPASS_GROUP, KEEPASS_ENABLED_KEY, enabled);
+    }
+
+    pub fn keepass_database(&self) -> Option<PathBuf> {
+        self.data
+            .string(KEEPASS_GROUP, KEEPASS_DATABASE_KEY)
+            .ok()
+            .and_then(|value| valid_keepass_path(&value))
+    }
+
+    pub fn set_keepass_database(&self, path: Option<&Path>) {
+        if let Some(path) = path
+            .and_then(Path::to_str)
+            .filter(|path| valid_keepass_path(path).is_some())
+        {
+            self.data
+                .set_string(KEEPASS_GROUP, KEEPASS_DATABASE_KEY, path);
+        } else {
+            let _ = self.data.remove_key(KEEPASS_GROUP, KEEPASS_DATABASE_KEY);
+        }
     }
 
     pub fn shortcut(&self, id: &str) -> Option<glib::GString> {
@@ -707,6 +745,18 @@ impl Settings {
         fs::create_dir_all(parent)?;
         write_private(path, data.as_bytes())
     }
+}
+
+fn valid_keepass_path(value: &str) -> Option<PathBuf> {
+    let path = Path::new(value);
+    (value.len() <= 4096
+        && !value.chars().any(char::is_control)
+        && path.is_absolute()
+        && path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("kdbx")))
+    .then(|| path.to_path_buf())
 }
 
 fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {

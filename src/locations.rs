@@ -156,7 +156,7 @@ impl RemoteUri {
         gio::File::for_uri(&self.0)
     }
 
-    fn is_network_root(&self) -> bool {
+    pub(crate) fn is_network_root(&self) -> bool {
         self.0 == NETWORK_URI
     }
 
@@ -451,37 +451,14 @@ pub struct Listing {
     pub vanished: usize,
 }
 
-pub async fn scan_remote(
-    uri: RemoteUri,
-    show_hidden: bool,
-    mount_window: Option<glib::WeakRef<gtk::ApplicationWindow>>,
-) -> Result<Listing, glib::Error> {
+pub async fn scan_remote(uri: RemoteUri, show_hidden: bool) -> Result<Listing, glib::Error> {
     let file = uri.file();
     let attributes = format!(
         "{REMOTE_IDENTITY_ATTRIBUTES},standard::name,standard::display-name,standard::is-hidden,standard::target-uri"
     );
     let enumerate =
         || file.enumerate_children_future(&attributes, REMOTE_QUERY_FLAGS, glib::Priority::DEFAULT);
-    let enumerator = match enumerate().await {
-        Err(error) if error.matches(gio::IOErrorEnum::NotMounted) && !uri.is_network_root() => {
-            let mount = {
-                let Some(window) = mount_window.and_then(|window| window.upgrade()) else {
-                    return Err(error);
-                };
-                gtk::MountOperation::new(Some(&window))
-            };
-            match file
-                .mount_enclosing_volume_future(gio::MountMountFlags::NONE, Some(&mount))
-                .await
-            {
-                Ok(()) => (),
-                Err(error) if error.matches(gio::IOErrorEnum::AlreadyMounted) => (),
-                Err(error) => return Err(error),
-            }
-            enumerate().await?
-        }
-        result => result?,
-    };
+    let enumerator = enumerate().await?;
     let location = Location::Remote(uri);
     let guard_entries = location.is_transfer_remote();
     let mut rows = Vec::new();

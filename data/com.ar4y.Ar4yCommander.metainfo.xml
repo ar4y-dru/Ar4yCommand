@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.13" date="2026-12-13">
+      <description>
+        <p>Use KeePass for automatic SMB and SFTP password lookup and saving, with Secret Service fallback and database backups. The KeePass master password stays in memory only and is excluded from application backups.</p>
+        <p xml:lang="ru">Используйте KeePass для автоматического поиска и сохранения паролей SMB и SFTP с откатом на Secret Service и резервной копией базы. Мастер-пароль KeePass хранится только в памяти и не попадает в резервные копии приложения.</p>
+      </description>
+    </release>
     <release version="0.2.12" date="2026-12-13">
       <description>
         <p>Save SMB, SFTP, and Synology NAS connections in Settings and optionally pin them to the center bar. Resume copy queues after restart, refresh and search large folders faster, clear the File Shelf, and preserve selection and scroll position when refreshing panels.</p>

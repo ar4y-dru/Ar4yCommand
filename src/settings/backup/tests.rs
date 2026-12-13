@@ -300,6 +300,42 @@ fn network_backup_requires_opt_in_for_restore_and_does_not_replay_unrelated_grou
 }
 
 #[test]
+fn network_backup_preserves_keepass_configuration_but_not_a_master_password() -> io::Result<()> {
+    let source = source();
+    source.set_keepass_database(Some(Path::new("/home/test/vault.kdbx")));
+    source.set_keepass_enabled(true);
+    let raw = source.export_backup(layout(), true)?;
+    assert!(raw.contains("[KeePass]"));
+    assert!(raw.contains("database=/home/test/vault.kdbx"));
+    assert!(raw.contains("enabled=true"));
+    assert!(!raw.to_lowercase().contains("master"));
+    assert!(!raw.contains("password"));
+
+    let backup = SettingsBackup::from_bytes(raw.as_bytes())?;
+    let dest = settings("");
+    let dir = tempfile::tempdir()?;
+    dest.import_backup_at(&backup, true, &dir.path().join("settings.ini"))?;
+    assert!(dest.keepass_enabled());
+    assert_eq!(
+        dest.keepass_database(),
+        Some(Path::new("/home/test/vault.kdbx").to_path_buf())
+    );
+    Ok(())
+}
+
+#[test]
+fn keepass_enabled_without_a_database_is_rejected() {
+    let mut raw = source().export_backup(layout(), true).unwrap();
+    raw.push_str(
+        "
+[KeePass]
+enabled=true
+",
+    );
+    assert!(SettingsBackup::from_bytes(raw.as_bytes()).is_err());
+}
+
+#[test]
 fn rejects_truncated_foreign_malformed_and_oversized_backups() -> io::Result<()> {
     let raw = source().export_backup(layout(), false)?;
     let truncated = raw.split_once(&format!("[{HEADER}]")).unwrap().0;

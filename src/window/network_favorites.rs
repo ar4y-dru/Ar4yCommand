@@ -120,6 +120,29 @@ pub(super) fn open(state: &Rc<Commander>) {
     let preset = gtk::Button::with_label("Шаблон Synology NAS");
     let feedback = gtk::Label::builder().xalign(0.0).wrap(true).build();
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let keepass = gtk::CheckButton::with_label("Использовать KeePass для паролей SMB и SFTP");
+    let keepass_path = gtk::Entry::builder()
+        .placeholder_text("/home/пользователь/Passwords.kdbx")
+        .hexpand(true)
+        .build();
+    keepass_path.set_text(
+        &settings_keepass_path(state)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
+    keepass.set_active(state.preferences.settings.keepass_enabled());
+    let browse_keepass = gtk::Button::with_label("Выбрать базу…");
+    let apply_keepass = gtk::Button::with_label("Применить KeePass");
+    let forget_master = gtk::Button::with_label("Забыть мастер-пароль");
+    let keepass_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    keepass_buttons.append(&apply_keepass);
+    keepass_buttons.append(&forget_master);
+    let keepass_hint = gtk::Label::builder()
+        .label("Мастер-пароль не сохраняется на диск и запрашивается один раз за сеанс. Если KeePass отключён или база недоступна, используется системное хранилище Secret Service.")
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label"])
+        .build();
 
     if let Some(location) = state.panes[i]
         .location
@@ -276,6 +299,85 @@ pub(super) fn open(state: &Rc<Commander>) {
         buttons.append(&button);
     }
 
+    {
+        let weak = Rc::downgrade(state);
+        let window = window.clone();
+        let keepass = keepass.clone();
+        let keepass_path = keepass_path.clone();
+        let feedback = feedback.clone();
+        browse_keepass.connect_clicked(move |_| {
+            let Some(state) = weak.upgrade() else { return };
+            let window = window.clone();
+            let keepass = keepass.clone();
+            let keepass_path = keepass_path.clone();
+            let feedback = feedback.clone();
+            gtk::glib::spawn_future_local(async move {
+                if let Some(path) = choose_keepass_database(&window).await {
+                    keepass.set_active(true);
+                    keepass_path.set_text(&path.to_string_lossy());
+                    feedback.set_text("Нажмите «Применить KeePass», чтобы проверить базу и запомнить мастер-пароль.");
+                }
+                let _ = state;
+            });
+        });
+    }
+
+    {
+        let weak = Rc::downgrade(state);
+        let window = window.clone();
+        let keepass = keepass.clone();
+        let keepass_path = keepass_path.clone();
+        let feedback = feedback.clone();
+        apply_keepass.connect_clicked(move |_| {
+            let Some(state) = weak.upgrade() else { return };
+            let path_text = keepass_path.text().to_string();
+            let path =
+                (!path_text.trim().is_empty()).then(|| std::path::PathBuf::from(path_text.trim()));
+            if keepass.is_active()
+                && path
+                    .as_ref()
+                    .is_none_or(|path| !path.is_absolute() || !path.is_file())
+            {
+                feedback.set_text("Выберите существующую базу KeePass в формате KDBX4.");
+                return;
+            }
+            let settings = &state.preferences.settings;
+            settings.set_keepass_database(path.as_deref());
+            settings.set_keepass_enabled(keepass.is_active());
+            if let Err(error) = settings.save() {
+                feedback.set_text(&error.to_string());
+                return;
+            }
+            if !keepass.is_active() {
+                state.network_credentials.forget_master();
+                feedback
+                    .set_text("KeePass отключён. Пароли будут храниться в системном хранилище.");
+                return;
+            }
+            let window = window.clone();
+            let feedback = feedback.clone();
+            let settings = settings.clone();
+            let credentials = state.network_credentials.clone();
+            gtk::glib::spawn_future_local(async move {
+                feedback.set_text("Проверяю базу KeePass…");
+                match credentials.unlock(&settings, &window).await {
+                    Ok(()) => feedback
+                        .set_text("KeePass подключён. Мастер-пароль сохранён только в памяти."),
+                    Err(error) => feedback.set_text(&error.to_string()),
+                }
+            });
+        });
+    }
+
+    {
+        let credentials = state.network_credentials.clone();
+        let feedback = feedback.clone();
+        forget_master.connect_clicked(move |_| {
+            credentials.forget_master();
+            feedback.set_text("Мастер-пароль KeePass удалён из памяти.");
+        });
+    }
+
     let content = dialog.content_area();
     content.set_spacing(8);
     content.set_margin_top(12);
@@ -287,9 +389,53 @@ pub(super) fn open(state: &Rc<Commander>) {
     content.append(&pinned);
     content.append(&preset);
     content.append(&buttons);
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    content.append(
+        &gtk::Label::builder()
+            .label("KeePass")
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build(),
+    );
+    content.append(&keepass);
+    let keepass_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    keepass_row.append(&keepass_path);
+    keepass_row.append(&browse_keepass);
+    content.append(&keepass_row);
+    content.append(&keepass_buttons);
+    content.append(&keepass_hint);
     content.append(&feedback);
     dialog.connect_response(|dialog, _| dialog.close());
     dialog.present();
+}
+
+fn settings_keepass_path(state: &Commander) -> Option<std::path::PathBuf> {
+    state.preferences.settings.keepass_database()
+}
+
+async fn choose_keepass_database(window: &gtk::ApplicationWindow) -> Option<std::path::PathBuf> {
+    let dialog = gtk::FileChooserDialog::new(
+        Some("Выберите базу KeePass"),
+        Some(window),
+        gtk::FileChooserAction::Open,
+        &[
+            ("Отмена", gtk::ResponseType::Cancel),
+            ("Выбрать", gtk::ResponseType::Accept),
+        ],
+    );
+    dialog.set_modal(true);
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Базы KeePass (*.kdbx)"));
+    filter.add_pattern("*.kdbx");
+    filter.add_pattern("*.KDBX");
+    dialog.add_filter(&filter);
+    let result = dialog.run_future().await;
+    let path = (result == gtk::ResponseType::Accept)
+        .then(|| dialog.file())
+        .flatten()
+        .and_then(|file| file.path());
+    dialog.close();
+    path
 }
 
 #[cfg(test)]

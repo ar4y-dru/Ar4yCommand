@@ -31,16 +31,24 @@ pub struct SavedPassword {
     password: Zeroizing<String>,
 }
 
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
-struct Endpoint {
-    scheme: String,
-    host: String,
-    port: Option<String>,
-    login: Option<String>,
+#[derive(Clone)]
+pub struct NetworkCredential {
+    pub username: Option<String>,
+    pub domain: Option<String>,
+    pub password: Zeroizing<String>,
+}
+
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Endpoint {
+    pub(super) scheme: String,
+    pub(super) host: String,
+    pub(super) port: Option<String>,
+    pub(super) login: Option<String>,
+    pub(super) path: String,
 }
 
 impl Endpoint {
-    fn parse(address: &RemoteUri) -> Option<Self> {
+    pub(super) fn parse(address: &RemoteUri) -> Option<Self> {
         let uri = glib::Uri::parse(address.as_str(), glib::UriFlags::ENCODED).ok()?;
         let scheme = uri.scheme();
         if !matches!(scheme.as_str(), "smb" | "sftp") {
@@ -56,10 +64,19 @@ impl Endpoint {
             },
             port: (uri.port() > 0).then(|| uri.port().to_string()),
             login: uri.userinfo().map(|value| value.to_string()),
+            path: uri.path().to_string(),
         })
     }
 
     fn query(&self) -> HashMap<&str, &str> {
+        self.query_with(None, None)
+    }
+
+    fn query_with<'a>(
+        &'a self,
+        username: Option<&'a str>,
+        domain: Option<&'a str>,
+    ) -> HashMap<&'a str, &'a str> {
         let mut query = [
             (SCHEMA_KEY, SCHEMA),
             ("server", self.host.as_str()),
@@ -70,13 +87,49 @@ impl Endpoint {
         if let Some(port) = self.port.as_deref() {
             query.insert("port", port);
         }
-        if let Some(login) = self.login.as_deref() {
+        if let Some(login) = username.or(self.login.as_deref()) {
             query.insert("user", login);
+        }
+        if let Some(domain) = domain {
+            query.insert("domain", domain);
         }
         if self.scheme == "sftp" {
             query.insert("authtype", "password");
         }
         query
+    }
+
+    pub(super) fn display_host(&self) -> String {
+        match self.port.as_deref() {
+            Some(port) => format!("{}:{port}", self.host),
+            None => self.host.clone(),
+        }
+    }
+
+    pub(super) fn url(&self, username: Option<&str>, root: bool) -> String {
+        let login = username
+            .filter(|value| !value.is_empty())
+            .map(|value| format!("{value}@"))
+            .unwrap_or_default();
+        let port = self
+            .port
+            .as_deref()
+            .map(|value| format!(":{value}"))
+            .unwrap_or_default();
+        let path = if root {
+            if self.scheme == "smb" {
+                self.path
+                    .split('/')
+                    .find(|part| !part.is_empty())
+                    .map(|share| format!("/{share}"))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            }
+        } else {
+            self.path.trim_end_matches('/').to_string()
+        };
+        format!("{}://{login}{}{port}{path}", self.scheme, self.host)
     }
 
     fn matches(&self, attributes: &Attributes) -> bool {
@@ -181,6 +234,137 @@ impl PasswordScope {
         }
         Ok(records)
     }
+}
+
+pub async fn lookup_system_password(address: &RemoteUri) -> io::Result<Option<NetworkCredential>> {
+    let Some(endpoint) = Endpoint::parse(address) else {
+        return Ok(None);
+    };
+    let service = open_service().await?;
+    let Some(collection) = default_collection(&service).await? else {
+        return Ok(None);
+    };
+    let mut items = collection
+        .search_future(None, endpoint.query(), SearchFlags::ALL)
+        .await
+        .map_err(|_| read_error())?;
+    items.sort_by_key(|item| Reverse(item.modified()));
+    let item = items.into_iter().find(|item| {
+        let attributes = item.attributes().into_iter().collect::<Attributes>();
+        endpoint.matches(&attributes)
+    });
+    let Some(item) = item else {
+        return Ok(None);
+    };
+    unlock(&service, &collection).await?;
+    item.load_secret_future().await.map_err(|_| read_error())?;
+    let secret = item.secret().ok_or_else(read_error)?;
+    let bytes = Zeroizing::new(secret.get());
+    let password = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|password| valid_password(password))
+        .ok_or_else(read_error)?;
+    let attributes = item.attributes().into_iter().collect::<Attributes>();
+    let username = attributes
+        .get("user")
+        .filter(|value| valid_identity(value))
+        .cloned();
+    let domain = attributes
+        .get("domain")
+        .filter(|value| valid_identity(value))
+        .cloned();
+    Ok(Some(NetworkCredential {
+        username,
+        domain,
+        password: Zeroizing::new(password.to_owned()),
+    }))
+}
+
+pub async fn store_system_password(
+    address: &RemoteUri,
+    credential: &NetworkCredential,
+) -> io::Result<()> {
+    let endpoint = Endpoint::parse(address).ok_or_else(read_error)?;
+    if !valid_identity_opt(credential.username.as_deref())
+        || !valid_identity_opt(credential.domain.as_deref())
+        || !valid_password(&credential.password)
+    {
+        return Err(read_error());
+    }
+    let service = open_service().await?;
+    let collection = match default_collection(&service).await? {
+        Some(collection) => collection,
+        None => Collection::create_future(
+            Some(&service),
+            "ar4yCommander",
+            Some("default"),
+            CollectionCreateFlags::NONE,
+        )
+        .await
+        .map_err(|_| unavailable())?,
+    };
+    unlock(&service, &collection).await?;
+    let attributes = credential_attributes(&endpoint, credential);
+    let query = attributes
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect::<HashMap<_, _>>();
+    let existing = collection
+        .search_future(None, query, SearchFlags::ALL)
+        .await
+        .map_err(|_| unavailable())?
+        .into_iter()
+        .find(|item| {
+            item.attributes()
+                .into_iter()
+                .collect::<Attributes>()
+                .iter()
+                .all(|(key, value)| attributes.get(key) == Some(value))
+        });
+    let secret = Value::new(&credential.password, "text/plain");
+    if let Some(item) = existing {
+        return item
+            .set_secret_future(&secret)
+            .await
+            .map_err(|_| unavailable());
+    }
+    let label = format!(
+        "ar4yCommander — {}://{}",
+        endpoint.scheme,
+        endpoint.display_host()
+    );
+    Item::create_future(
+        &collection,
+        None,
+        attributes
+            .iter()
+            .map(|(key, value)| (key.clone(), value.as_str()))
+            .collect(),
+        &label,
+        &secret,
+        ItemCreateFlags::NONE,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|_| unavailable())
+}
+
+fn credential_attributes(endpoint: &Endpoint, credential: &NetworkCredential) -> Attributes {
+    let mut attributes = endpoint
+        .query_with(credential.username.as_deref(), credential.domain.as_deref())
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect::<Attributes>();
+    attributes.insert(SCHEMA_KEY.into(), SCHEMA.into());
+    attributes
+}
+
+fn valid_identity(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
+}
+
+fn valid_identity_opt(value: Option<&str>) -> bool {
+    value.is_none_or(valid_identity)
 }
 
 #[derive(Default)]

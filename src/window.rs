@@ -33,6 +33,7 @@ mod file_shelf;
 mod inline_preview;
 mod live_panels;
 mod network_copy;
+mod network_credentials;
 mod network_download;
 mod network_favorites;
 mod preferences;
@@ -444,6 +445,7 @@ struct Commander {
     recovery_notes: RefCell<Vec<recovery::Note>>,
     recovery_warning: RefCell<Option<String>>,
     preferences: preferences::Preferences,
+    network_credentials: Rc<network_credentials::Manager>,
     workspaces: workspaces::Controls,
     system_actions: system_actions::SystemActions,
     clipboard_transfer: RefCell<Option<context_menu::Transfer>>,
@@ -647,6 +649,7 @@ pub async fn build(app: &gtk::Application) {
         recovery_notes: RefCell::new(recovery_notes),
         recovery_warning: RefCell::new(queue_warning.clone()),
         preferences,
+        network_credentials: Rc::new(network_credentials::Manager::default()),
         workspaces,
         system_actions: Default::default(),
         clipboard_transfer: RefCell::new(None),
@@ -723,6 +726,8 @@ async fn read_location(
     hidden: bool,
     window: glib::WeakRef<gtk::ApplicationWindow>,
     linked: Option<Folder>,
+    credentials: Rc<network_credentials::Manager>,
+    settings: crate::settings::Settings,
 ) -> Result<locations::Listing, String> {
     match location {
         Location::Local(path) => gio::spawn_blocking(move || match linked {
@@ -742,16 +747,32 @@ async fn read_location(
                 .map_err(|error| error.to_string())
         }
         Location::Remote(uri) => {
-            locations::scan_remote(uri, hidden, linked.is_none().then_some(window))
-                .await
-                .map_err(|error| {
-                    if error.matches(gio::IOErrorEnum::NotSupported) {
-                        "Сетевой протокол недоступен. Проверьте, что установлены модули GVfs."
-                            .into()
-                    } else {
-                        error.to_string()
-                    }
-                })
+            let first = locations::scan_remote(uri.clone(), hidden).await;
+            let result = match first {
+                Err(error)
+                    if error.matches(gio::IOErrorEnum::NotMounted)
+                        && !uri.is_network_root()
+                        && linked.is_none() =>
+                {
+                    let window = window
+                        .upgrade()
+                        .ok_or_else(|| "Окно сетевого подключения уже закрыто.".to_owned())?;
+                    credentials.mount(&settings, &window, &uri).await?;
+                    locations::scan_remote(uri, hidden).await
+                }
+                result => result,
+            };
+            result.map_err(|error| {
+                if error.matches(gio::IOErrorEnum::NotSupported) {
+                    "Сетевой протокол недоступен. Проверьте, что установлены модули GVfs."
+                        .into()
+                } else if error.matches(gio::IOErrorEnum::NotMounted) {
+                    "Сетевое подключение не смонтировано. Откройте его из диалога сетевых подключений."
+                        .into()
+                } else {
+                    error.to_string()
+                }
+            })
         }
     }
 }
@@ -1201,12 +1222,15 @@ impl Commander {
         let label = location.label();
         let weak = Rc::downgrade(self);
         let window = self.window.clone();
+        let credentials = self.network_credentials.clone();
+        let settings = self.preferences.settings.clone();
         let task = glib::spawn_future_local(async move {
             let linked = match &intent {
                 LoadIntent::Linked(root) => Some(root.clone()),
                 _ => None,
             };
-            let result = read_location(location, hidden, window, linked).await;
+            let result =
+                read_location(location, hidden, window, linked, credentials, settings).await;
             let Some(state) = weak.upgrade() else {
                 return;
             };

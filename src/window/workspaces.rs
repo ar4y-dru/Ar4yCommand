@@ -249,13 +249,22 @@ fn restore(state: &Rc<Commander>, name: &str) {
     let weak = Rc::downgrade(state);
     let window = state.window.clone();
     let hidden = state.hidden.is_active();
+    let credentials = state.network_credentials.clone();
+    let settings = state.preferences.settings.clone();
     let task = glib::spawn_future_local(async move {
         let read = async {
             let [left, right] = set.panes.each_ref().map(|pane| pane.current().location());
-            let left = read_location(left, hidden, window.clone(), None)
-                .await
-                .map_err(|error| format!("Левая панель: {error}"))?;
-            let right = read_location(right, hidden, window, None)
+            let left = read_location(
+                left,
+                hidden,
+                window.clone(),
+                None,
+                credentials.clone(),
+                settings.clone(),
+            )
+            .await
+            .map_err(|error| format!("Левая панель: {error}"))?;
+            let right = read_location(right, hidden, window, None, credentials, settings)
                 .await
                 .map_err(|error| format!("Правая панель: {error}"))?;
             Ok::<_, String>([left, right])
