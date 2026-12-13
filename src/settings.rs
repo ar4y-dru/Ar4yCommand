@@ -15,6 +15,7 @@ pub struct NetworkFavorite {
     pub name: String,
     pub root: RemoteUri,
     pub last: RemoteUri,
+    pub pinned: bool,
 }
 
 pub const VIEW: &str = "Вид окна";
@@ -571,7 +572,9 @@ impl Settings {
                 let group = format!("Network favorite {index}");
                 let name = self.data.string(&group, "name").ok()?.to_string();
                 let root = RemoteUri::parse(&self.data.string(&group, "root").ok()?)?;
-                if name.trim().is_empty() || !Location::Remote(root.clone()).is_transfer_remote() {
+                if name.trim().is_empty()
+                    || !Location::Remote(root.clone()).is_bookmarkable_remote()
+                {
                     return None;
                 }
                 use gio::prelude::FileExt;
@@ -582,7 +585,13 @@ impl Settings {
                     .and_then(|value| RemoteUri::parse(&value))
                     .filter(|uri| uri == &root || uri.file().has_prefix(&root.file()))
                     .unwrap_or_else(|| root.clone());
-                Some(NetworkFavorite { name, root, last })
+                let pinned = self.data.boolean(&group, "pinned").unwrap_or(false);
+                Some(NetworkFavorite {
+                    name,
+                    root,
+                    last,
+                    pinned,
+                })
             })
             .collect()
     }
@@ -594,6 +603,7 @@ impl Settings {
                 self.data.set_string(&group, "name", &item.name);
                 self.data.set_string(&group, "root", item.root.as_str());
                 self.data.set_string(&group, "last", item.last.as_str());
+                self.data.set_boolean(&group, "pinned", item.pinned);
             } else {
                 let _ = self.data.remove_group(&group);
             }

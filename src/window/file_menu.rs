@@ -195,7 +195,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         super::context_menu::show_for_selection(state, command == ContextOne);
         return;
     }
-    if state.busy.get() {
+    if state.file_operations_busy() {
         state.set_status("Дождитесь завершения файловой операции.");
         return;
     }
@@ -564,7 +564,7 @@ pub(super) fn run<T: Send + 'static>(
     op: impl FnOnce() -> io::Result<T> + Send + 'static,
     finish: impl FnOnce(&Commander, &str, T) + 'static,
 ) {
-    if state.busy.replace(true) {
+    if !state.try_start_file_operation() {
         return;
     }
     state.update_buttons();
@@ -584,6 +584,7 @@ pub(super) fn run<T: Send + 'static>(
             Ok(Err(error)) => state.show_error(&title, &error.to_string(), true),
             Err(_) => state.show_error(&title, "Фоновая операция прервалась.", true),
         }
+        state.schedule_next_copy();
     });
 }
 

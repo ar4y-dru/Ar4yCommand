@@ -230,9 +230,12 @@ pub(super) fn open(state: &Rc<Commander>) {
     let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let count = label();
     count.set_hexpand(true);
+    let clear = gtk::Button::with_label("Очистить список");
+    clear.set_sensitive(false);
     let remove = gtk::Button::with_label("Убрать выбранные");
     remove.set_sensitive(false);
     heading.append(&count);
+    heading.append(&clear);
     heading.append(&remove);
     content.append(&heading);
     content.append(&stack);
@@ -295,12 +298,16 @@ pub(super) fn open(state: &Rc<Commander>) {
 
     let update = {
         let copy = copy.downgrade();
+        let clear = clear.downgrade();
         let available = !targets.is_empty();
         move |num| {
             count.set_text(&format!("Файлов на полке: {num}"));
             stack.set_visible_child_name(if num == 0 { "empty" } else { "files" });
             if let Some(copy) = copy.upgrade() {
                 copy.set_sensitive(num != 0 && available);
+            }
+            if let Some(clear) = clear.upgrade() {
+                clear.set_sensitive(num != 0);
             }
         }
     };
@@ -311,6 +318,8 @@ pub(super) fn open(state: &Rc<Commander>) {
             remove.set_sensitive(!selection.selection().is_empty());
         }
     });
+    let update_remove = update.clone();
+    let store_remove = store.clone();
     let weak = Rc::downgrade(state);
     let notice = feedback.clone();
     remove.connect_clicked(move |remove| {
@@ -325,10 +334,28 @@ pub(super) fn open(state: &Rc<Commander>) {
             pos += 1;
             keep
         });
-        populate(&store, &items);
-        update(store.n_items());
+        populate(&store_remove, &items);
+        update_remove(store_remove.n_items());
         remove.set_sensitive(false);
         notice.set_visible(false);
+    });
+    let update_clear = update.clone();
+    let remove_clear = remove.downgrade();
+    let weak = Rc::downgrade(state);
+    let notice = feedback.clone();
+    clear.connect_clicked(move |clear| {
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        state.shelf.items.borrow_mut().clear();
+        populate(&store, &state.shelf.items.borrow());
+        update_clear(0);
+        clear.set_sensitive(false);
+        if let Some(remove) = remove_clear.upgrade() {
+            remove.set_sensitive(false);
+        }
+        notice.set_text("Файловая полка очищена. Файлы на диске не изменены.");
+        notice.set_visible(true);
     });
     let weak = Rc::downgrade(state);
     dialog.connect_response(move |dialog, response| {

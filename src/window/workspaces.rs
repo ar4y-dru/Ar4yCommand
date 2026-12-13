@@ -270,7 +270,7 @@ fn restore(state: &Rc<Commander>, name: &str) {
                 for (i, (saved, listing)) in set.panes.into_iter().zip(listings).enumerate() {
                     preferences::restore_tabs(&state, i, saved);
                     state.reveal[i].borrow_mut().take();
-                    state.install_listing(i, listing);
+                    state.install_listing(i, listing, false);
                 }
                 state.focus_pane(set.active);
                 state.set_status(&format!("Открыт набор «{}».", set.name));

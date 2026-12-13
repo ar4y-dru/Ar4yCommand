@@ -47,6 +47,7 @@ fn source() -> Settings {
         name: "My server".into(),
         root: super::super::RemoteUri::parse("sftp://login@nas.example/").unwrap(),
         last: super::super::RemoteUri::parse("sftp://login@nas.example/last").unwrap(),
+        pinned: true,
     }]);
     let local = json!({"tabs": ["file:///tmp/local"], "selected": 0});
     let mixed = json!({
@@ -289,6 +290,7 @@ fn network_backup_requires_opt_in_for_restore_and_does_not_replay_unrelated_grou
     assert_eq!(fresh.workspaces().len(), 1);
     fresh.import_backup_at(&backup, true, &target)?;
     assert_eq!(fresh.network_favorites()[0].name, "My server");
+    assert!(fresh.network_favorites()[0].pinned);
     assert_eq!(fresh.workspaces(), source.workspaces());
     assert!(fresh.commands().is_empty());
     assert!(fresh.wdx_plugins().is_empty());

@@ -11,15 +11,17 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 import gi
 
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi, GLib
+from gi.repository import Atspi, Gio, GLib
 
 
 def x(*args):
@@ -127,6 +129,11 @@ def click(title, node):
 
 def button(title, label):
     click(title, find(title, label, Atspi.Role.PUSH_BUTTON, ready=True))
+
+
+def invoke(title, label):
+    control = find(title, label, Atspi.Role.PUSH_BUTTON, ready=True)
+    assert control.get_action_iface().do_action(0), label
 
 
 MAIN = "ar4yCommander"
@@ -470,6 +477,93 @@ def search_templates_flow(binary, base):
         stop(app)
 
 
+def search_results_flow(binary, base):
+    left, right, many, small = (base / name for name in ("left", "right", "many", "small"))
+    for folder in (left, right, many, small):
+        folder.mkdir()
+    (left / "original-panel.txt").touch()
+    nested = small / "nested"
+    nested.mkdir()
+    first, second = small / "alpha.txt", nested / "ёж\\file.txt"
+    for path in (first, second):
+        path.touch()
+    for i in range(10_000):
+        (many / f"match-{i:05d}.txt").touch()
+
+    title = "Поиск файлов"
+
+    def fill(name, value):
+        entry = find(title, name, Atspi.Role.TEXT)
+        assert entry.get_editable_text_iface().set_text_contents(value)
+
+    def result(path):
+        return find(title, str(path).replace("\\", "\\\\"), Atspi.Role.LABEL)
+
+    def search(folder, count):
+        fill("Папка поиска", str(folder))
+        invoke(title, "Начать поиск")
+        find(title, f"Найдено: {count}. Не прочитано: 0.", Atspi.Role.LABEL)
+
+    app = start(binary, base, left, right)
+    try:
+        click(MAIN, cell("original-panel.txt"))
+        key("Alt_L", "F7")
+        focus(title)
+        fill("Имя файла или маска", "*.txt")
+        search(many, 10_000)
+        click(title, result(many / "match-00000.txt"))
+        key("Control_L", "End")
+        result(many / "match-09999.txt")
+        find(title, "Скопировать пути", Atspi.Role.PUSH_BUTTON, ready=True)
+
+        search(small, 2)
+        copy = find(title, "Скопировать пути", Atspi.Role.PUSH_BUTTON)
+        assert not copy.get_state_set().contains(Atspi.StateType.SENSITIVE)
+        click(title, result(first))
+        x("keydown", "Control_L")
+        try:
+            click(title, result(second))
+        finally:
+            x("keyup", "Control_L")
+        open_tab = "Открыть в новой вкладке"
+        assert not find(title, open_tab, Atspi.Role.PUSH_BUTTON).get_state_set().contains(
+            Atspi.StateType.SENSITIVE
+        )
+        invoke(title, "Скопировать пути")
+
+        def clipboard():
+            reply = sp.run(["xclip", "-selection", "clipboard", "-target", "UTF8_STRING", "-out"],
+                           capture_output=True, timeout=5, check=False)
+            return reply.stdout if reply.returncode == 0 else None
+
+        copied = wait_for(clipboard, "search results in the clipboard")
+        assert copied == f"{first}\n{second}".encode()
+        click(title, result(second))
+        invoke(title, open_tab)
+        wait_for(lambda: not visible_window(title), "closed result dialog")
+        revealed = cell(second.name.replace("\\", "\\\\"))
+        assert revealed.get_state_set().contains(Atspi.StateType.SELECTED)
+        open_tabs(0)
+        original_tab = tab_button(left.name)
+        assert original_tab.get_action_iface().do_action(0)
+        cell("original-panel.txt")
+    finally:
+        stop(app)
+
+
+def seed_waiting_copy(base, source, target):
+    state = base / "state" / "ar4ycommander"
+    state.mkdir(mode=0o700, parents=True)
+    queue = state / "copy-queue.json"
+    # The v1 format is still read by the application.
+    src, dst = source.stat(), target.stat()
+    ctime, nsec = divmod(src.st_ctime_ns, 1_000_000_000)
+    queue.write_text(json.dumps([1, [[list(os.fsencode(target)), [dst.st_dev, dst.st_ino],
+                                    False, None, [[list(os.fsencode(source)),
+                                                   [src.st_dev, src.st_ino, ctime, nsec]]]]]]))
+    return queue
+
+
 def queue_flow(binary, base):
     left, right = base / "left", base / "right"
     left.mkdir()
@@ -477,16 +571,8 @@ def queue_flow(binary, base):
     old, new = left / "waiting.txt", left / "added.txt"
     old.write_bytes(b"waiting job\n")
     new.write_bytes(b"added job\n")
-    state = base / "state" / "ar4ycommander"
-    state.mkdir(mode=0o700, parents=True)
-    queue = state / "copy-queue.json"
-    # A waiting job saved by the previous session: raw path bytes, dev, inode,
-    # and ctime. Add another copy in the UI, then restart before either runs.
-    src, dst = old.stat(), right.stat()
-    ctime, nsec = divmod(src.st_ctime_ns, 1_000_000_000)
-    queue.write_text(json.dumps([1, [[list(os.fsencode(right)), [dst.st_dev, dst.st_ino],
-                                    False, None, [[list(os.fsencode(old)),
-                                                   [src.st_dev, src.st_ino, ctime, nsec]]]]]]))
+    # Add another copy in the UI, then restart before either runs.
+    queue = seed_waiting_copy(base, old, right)
     app = start(binary, base, left, right)
     try:
         find(MAIN, "Продолжить", Atspi.Role.PUSH_BUTTON)
@@ -495,6 +581,7 @@ def queue_flow(binary, base):
         focus(title)
         key("F2")
         wait_for(lambda: len(json.loads(queue.read_text())[1]) == 2, "saved copy from F5")
+        find(MAIN, "В очереди: 2", Atspi.Role.PUSH_BUTTON)
         assert not any((right / source.name).exists() for source in (old, new))
         focus(MAIN)
         key("Control_L", "q")
@@ -514,6 +601,90 @@ def queue_flow(binary, base):
         stop(app)
 
 
+@contextmanager
+def block_queue_replace(queue):
+    # Make atomic rename fail without relying on permissions or root access.
+    saved = queue.with_name("saved-queue.json")
+    queue.rename(saved)
+    queue.mkdir()
+    try:
+        yield saved
+    finally:
+        queue.rmdir()
+        saved.rename(queue)
+
+
+def queue_write_failure_flow(binary, base, *, block=block_queue_replace, error=errno.EISDIR):
+    left, right = base / "left", base / "right"
+    left.mkdir()
+    right.mkdir()
+    old, new = left / "waiting.txt", left / "not-saved.txt"
+    old.write_bytes(b"already committed")
+    new.write_bytes(b"must not be copied")
+    queue = seed_waiting_copy(base, old, right)
+
+    def attempt_copy(detail):
+        title = f"Копировать — {new.name}?"
+        row_dialog(new.name, title, "F5")
+        invoke(title, "Копировать")
+
+        def error_label():
+            return next((node for node in nodes(Atspi.get_desktop(0))
+                         if node.get_role() == Atspi.Role.LABEL
+                         and node.get_name() == "Не удалось сохранить очередь"), None)
+
+        warning = wait_for(error_label, "queue write error")
+        dialog = warning.get_parent()
+        while dialog.get_role() not in (Atspi.Role.DIALOG, Atspi.Role.FRAME):
+            dialog = dialog.get_parent()
+        assert any(detail in node.get_name() for node in nodes(dialog))
+        close = next(node for node in nodes(dialog) if node.get_role() == Atspi.Role.PUSH_BUTTON)
+        assert close.get_action_iface().do_action(0)
+        wait_for(lambda: error_label() is None, "closed queue write error")
+        assert not (right / new.name).exists()
+
+    detail = os.strerror(error)
+    app = start(binary, base, left, right)
+    try:
+        snapshot = queue.read_bytes()
+        with block(queue) as old_snapshot:
+            attempt_copy(detail)
+            assert old_snapshot.read_bytes() == snapshot
+        find(MAIN, "В очереди: 1", Atspi.Role.PUSH_BUTTON)
+        focus(MAIN)
+        key("Control_L", "q")
+        assert app.wait(timeout=5) == 0
+    finally:
+        stop(app)
+    app = start(binary, base, left, right)
+    try:
+        invoke(MAIN, "Продолжить")
+        wait_for(lambda: json.loads(queue.read_text()) == [2, [], None], "flushed existing job")
+        assert (right / old.name).read_bytes() == old.read_bytes()
+        assert not (right / new.name).exists()
+        # An idle FIFO must not run a copy whose first commit failed, either.
+        snapshot = queue.read_bytes()
+        with block(queue) as old_snapshot:
+            attempt_copy(detail)
+            assert old_snapshot.read_bytes() == snapshot
+        assert set(right.iterdir()) == {right / old.name}
+    finally:
+        stop(app)
+
+
+def copy_until_conflict(first, second, third):
+    click(MAIN, cell(first.name))
+    x("keydown", "Control_L")
+    try:
+        click(MAIN, cell(second.name))
+        click(MAIN, cell(third.name))
+    finally:
+        x("keyup", "Control_L")
+    key("F5")
+    invoke("Копировать — объектов: 3?", "Копировать")
+    focus("Конфликт копирования")
+
+
 def recovery_flow(binary, base):
     left, right = base / "left", base / "right"
     left.mkdir()
@@ -527,16 +698,7 @@ def recovery_flow(binary, base):
     journal = base / "state" / "ar4ycommander"
     app = start(binary, base, left, right)
     try:
-        click(MAIN, cell(first.name))
-        try:
-            x("keydown", "Control_L")
-            click(MAIN, cell(second.name))
-            click(MAIN, cell(third.name))
-        finally:
-            x("keyup", "Control_L")
-        key("F5")
-        button("Копировать — объектов: 3?", "Копировать")
-        focus("Конфликт копирования")
+        copy_until_conflict(first, second, third)
         assert (right / first.name).read_bytes() == b"finished copy"
         assert not (right / third.name).exists()
         assert len(list(journal.glob("operation-*.json"))) == 1
@@ -573,6 +735,41 @@ def recovery_flow(binary, base):
         assert (right / third.name).read_bytes() == third.read_bytes()
         assert (right / first.name).read_bytes() == b"finished copy"
         assert existing.read_bytes() == b"keep existing data"
+    finally:
+        stop(app)
+
+
+def queue_cancel_conflict_flow(binary, base):
+    left, right = base / "left", base / "right"
+    left.mkdir()
+    right.mkdir()
+    first, second, third = (left / name for name in ("first.txt", "second.txt", "third.txt"))
+    first.write_bytes(b"finished before conflict")
+    second.write_bytes(b"do not overwrite")
+    third.write_bytes(b"cancel the rest")
+    existing = right / second.name
+    existing.write_bytes(b"original")
+    journal = base / "state" / "ar4ycommander"
+    app = start(binary, base, left, right)
+    try:
+        copy_until_conflict(first, second, third)
+        invoke("Конфликт копирования", "Отменить задание")
+        status_starts("Отменено. Завершено: 1.")
+        assert json.loads((journal / "copy-queue.json").read_text()) == [2, [], None]
+        assert not list(journal.glob("operation-*.json"))
+        assert (right / first.name).read_bytes() == first.read_bytes()
+        assert existing.read_bytes() == b"original"
+        assert not (right / third.name).exists()
+        focus(MAIN)
+        key("Control_L", "q")
+        assert app.wait(timeout=5) == 0
+    finally:
+        stop(app)
+    app = start(binary, base, left, right)
+    try:
+        cell(third.name)
+        assert not any(node.get_name() == "Продолжить" for node in nodes(find(MAIN, MAIN)))
+        assert set(right.iterdir()) == {right / first.name, existing}
     finally:
         stop(app)
 
@@ -1218,6 +1415,51 @@ def filter_panel_flow(binary, base):
         stop(app)
 
 
+def refresh_address_flow(binary, base):
+    left, right, target = (base / name for name in ("left", "right", "target"))
+    for folder in (left, right, target):
+        folder.mkdir()
+    for i in range(160):
+        (left / f"item-{i:03}.txt").touch()
+    (target / "destination-marker.txt").touch()
+    profile = base / "config/ar4yCommander/settings.ini"
+    profile.parent.mkdir(parents=True)
+    profile.write_text("[Options]\ncomplete-paths=true\ncomplete-names=true\n")
+    chosen = "item-070.txt"
+
+    app = start(binary, base, left, right)
+    try:
+        click(MAIN, cell("item-000.txt"))
+        x("key", "--repeat", 70, "--delay", 5, "Down")
+        selected = cell(chosen)
+        assert selected.get_state_set().contains(Atspi.StateType.SELECTED)
+        key("Control_L", "l")
+        address = find(MAIN, "Путь к каталогу (Ctrl+L)", Atspi.Role.TEXT)
+        x("type", "--", target)
+        key("Left")
+
+        def draft():
+            length = Atspi.Text.get_character_count(address)
+            return Atspi.Text.get_text(address, 0, length), Atspi.Text.get_caret_offset(address)
+
+        expected = str(target), len(str(target)) - 1
+        wait_for(lambda: draft() == expected, "draft address and caret")
+        before = point(MAIN, cell(chosen))[1]
+        # A new first file shifts the selected row's index while its viewport
+        # position should stay put. The file listing changes while editing.
+        (left / "00-added.txt").touch()
+        find(MAIN, "Выбрано: 1 из 161", Atspi.Role.LABEL)
+        assert draft() == expected
+        kept = cell(chosen)
+        assert kept.get_state_set().contains(Atspi.StateType.SELECTED)
+        assert abs(point(MAIN, kept)[1] - before) < 8
+        key("Return")
+        cell("destination-marker.txt")
+        assert draft()[0] == str(target)
+    finally:
+        stop(app)
+
+
 def central_panel_flow(binary, base):
     left, right = base / "left", base / "right"
     folder, desktop = left / "folder", right / ".test-desktop"
@@ -1461,6 +1703,27 @@ def file_shelf_flow(binary, base):
         assert (right / first.name).read_bytes() == first.read_bytes() == b"first original"
         assert existing.read_bytes() == b"do not replace"
         assert not (right / remove.name).exists()
+
+        activate_action("file-shelf")
+        focus(title)
+        find(title, "Файлов на полке: 2", Atspi.Role.LABEL)
+        button(title, "Очистить список")
+        find(title, "Файлов на полке: 0", Atspi.Role.LABEL)
+        find(title, "На полке пока нет файлов.", Atspi.Role.LABEL)
+        find(title, "Файловая полка очищена. Файлы на диске не изменены.",
+             Atspi.Role.LABEL)
+        assert first.read_bytes() == b"first original"
+        assert second.read_bytes() == b"second original"
+        assert remove.read_bytes() == b"do not copy"
+        button(title, "Закрыть")
+
+        # The cleared list must stay empty while this application window lives.
+        activate_action("file-shelf")
+        focus(title)
+        find(title, "Файлов на полке: 0", Atspi.Role.LABEL)
+        clear = find(title, "Очистить список", Atspi.Role.PUSH_BUTTON)
+        assert not clear.get_state_set().contains(Atspi.StateType.SENSITIVE)
+        button(title, "Закрыть")
     finally:
         stop(app)
 
@@ -1695,6 +1958,90 @@ def benchmark_large_panels(binary, base, repeats):
                   f"{repeats}/{repeats}", f"{correct_filter_counts}/{repeats}", flush=True)
     finally:
         stop(app)
+
+
+def benchmark_search(binary, base, repeats):
+    left, right, target = (base / name for name in ("left", "right", "targets"))
+    for folder in (left, right, target):
+        folder.mkdir()
+    (left / "initial.txt").touch()
+    for i in range(10_000):
+        (target / f"match-{i:05d}.txt").touch()
+
+    title = "Поиск файлов"
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+    def rss(pid):
+        with Path(f"/proc/{pid}/status").open() as status:
+            return int(next(line for line in status if line.startswith("VmRSS:")).split()[1])
+
+    measurements = []
+    for trial in range(repeats + 1):
+        app = start(binary, base, left, right)
+        try:
+            click(MAIN, cell("initial.txt"))
+            key("Alt_L", "F7")
+            focus(title)
+            scope = find(title, "Папка поиска", Atspi.Role.TEXT)
+            assert scope.get_editable_text_iface().set_text_contents(str(target))
+            name = find(title, "Имя файла или маска", Atspi.Role.TEXT)
+            assert name.get_editable_text_iface().set_text_contents("*.txt")
+            status = find(title, "Двойной щелчок открывает папку результата.", Atspi.Role.LABEL)
+            submit = find(title, "Начать поиск", Atspi.Role.PUSH_BUTTON, ready=True)
+            initial_kib = rss(app.pid)
+            done, ready = threading.Event(), threading.Event()
+            delays, memory, errors = [], [], []
+
+            def sample():
+                while not done.is_set():
+                    try:
+                        t0 = time.perf_counter()
+                        # The window action group replies on the GTK main loop.
+                        # Old builds can spend tens of seconds building rows.
+                        bus.call_sync("com.ar4y.Ar4yCommander", "/com/ar4y/Ar4yCommander/window/1",
+                                      "org.gtk.Actions", "List", None, None,
+                                      Gio.DBusCallFlags.NONE, 120_000, None)
+                        delays.append((time.perf_counter() - t0) * 1000)
+                        memory.append(rss(app.pid) - initial_kib)
+                    except (GLib.Error, OSError, StopIteration) as error:
+                        errors.append(error)
+                        break
+                    finally:
+                        ready.set()
+                    done.wait(0.01)
+
+            probe = threading.Thread(target=sample)
+            probe.start()
+
+            def search_finished():
+                # Do not walk the result list or reuse the cached idle label.
+                status.clear_cache()
+                return status.get_name() == "Найдено: 10000. Не прочитано: 0."
+
+            try:
+                assert ready.wait(6)
+                del delays[:]
+                del memory[:]
+                assert submit.get_action_iface().do_action(0)
+                try:
+                    wait_for(search_finished, "10,000 search results", interval=0.01, timeout=100)
+                except AssertionError:
+                    print(f"Search status: {status.get_name()!r}", flush=True)
+                    raise
+                # Let rendering and the accessibility bridge apply the model.
+                time.sleep(0.2)
+            finally:
+                done.set()
+                probe.join()
+            assert not errors, errors
+            if trial:
+                measurements.append((max(delays), max(memory) / 1024))
+        finally:
+            stop(app)
+
+    delay, mib = (statistics.median(column) for column in zip(*measurements))
+    print(f"10,000 results: median of {repeats} peak D-Bus replies {delay:.1f} ms; "
+          f"median peak RSS increase {mib:.1f} MiB (AT-SPI enabled)", flush=True)
 
 
 BACKUP_EXPORT = "Экспорт настроек"
@@ -2107,6 +2454,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--bench-large-panels", action="store_true")
+    parser.add_argument("--bench-search", action="store_true")
     parser.add_argument("--repeats", type=int, default=7, help="timed trials per size (after warm-up)")
     parser.add_argument("--settings-only", action="store_true", help="only run settings backup checks")
     parser.add_argument("--search-templates-only", action="store_true", help="only run search template checks")
@@ -2126,6 +2474,9 @@ if __name__ == "__main__":
         if args.bench_large_panels:
             benchmark_large_panels(binary, base, args.repeats)
             sys.exit(0)
+        if args.bench_search:
+            benchmark_search(binary, base, args.repeats)
+            sys.exit(0)
         if args.settings_keyring_child:
             tests = (settings_keyring_flow,)
         elif args.settings_only:
@@ -2133,10 +2484,11 @@ if __name__ == "__main__":
         elif args.search_templates_only:
             tests = (search_templates_flow,)
         else:
-            tests = (file_flows, search_templates_flow, queue_flow, recovery_flow, panel_flows,
-                     cross_volume_flow, preview_flow, command_palette_flow,
+            tests = (file_flows, search_templates_flow, search_results_flow, queue_flow,
+                     queue_write_failure_flow, recovery_flow, queue_cancel_conflict_flow,
+                     panel_flows, cross_volume_flow, preview_flow, command_palette_flow,
                      command_palette_navigation_flow, workspace_flow, linked_panels_flow,
-                     filter_panel_flow, central_panel_flow, file_shelf_flow,
+                     filter_panel_flow, refresh_address_flow, central_panel_flow, file_shelf_flow,
                      rename_undo_flow, settings_backup_flow)
         if args.with_keyring:
             tests = (*tests, run_settings_keyring_flow)

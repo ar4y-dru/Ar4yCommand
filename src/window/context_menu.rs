@@ -275,7 +275,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
 
     let manage = gio::Menu::new();
     if let Some(folder) = &folder {
-        if entry.is_none() && !state.busy.get() {
+        if entry.is_none() && !state.file_operations_busy() {
             menu.with_state(
                 &manage,
                 "Новая папка…",
@@ -287,7 +287,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         if let Some(path) = paste_here {
             let clip = pane.view.clipboard();
             let formats = clip.formats();
-            if !state.busy.get()
+            if !state.file_operations_busy()
                 && (formats.contain_mime_type(URIS) || formats.contain_mime_type(GNOME))
             {
                 let title = if entry
@@ -345,7 +345,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
             ("Копировать файлы", "edit-copy-symbolic", false),
             ("Вырезать файлы", "edit-cut-symbolic", true),
         ] {
-            if cut && state.busy.get() {
+            if cut && state.file_operations_busy() {
                 continue;
             }
             let items = items.clone();
@@ -380,7 +380,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
     add_section(&root, &manage);
 
     let tools = gio::Menu::new();
-    if !state.busy.get()
+    if !state.file_operations_busy()
         && pane
             .location
             .borrow()
@@ -462,7 +462,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
             move |state| favorite(state, &path, exists),
         );
     }
-    if !state.busy.get() && !selection.is_empty() {
+    if !state.file_operations_busy() && !selection.is_empty() {
         let archive = gio::Menu::new();
         if !single || selection.len() == 1 {
             add_command(
@@ -560,7 +560,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                 move |state| properties(state, path.clone())
             },
         );
-        if !state.busy.get() {
+        if !state.file_operations_busy() {
             if let Some(identity) = entry
                 .as_ref()
                 .filter(|entry| matches!(entry.kind, Kind::File | Kind::Directory))
@@ -716,7 +716,7 @@ pub(super) fn key(state: &Rc<Commander>, key: gdk::Key, modifiers: gdk::Modifier
     }
     match key {
         K::c | K::C | K::x | K::X => {
-            if !state.busy.get() || matches!(key, K::c | K::C) {
+            if !state.file_operations_busy() || matches!(key, K::c | K::C) {
                 set_clipboard(state, pane.selected_files(), matches!(key, K::x | K::X));
             }
         }
@@ -763,7 +763,7 @@ pub(super) fn set_clipboard(state: &Commander, items: Vec<Selected>, cut: bool) 
 }
 
 pub(super) fn paste(state: &Rc<Commander>, target: PathBuf) {
-    if state.busy.get() {
+    if state.file_operations_busy() {
         return;
     }
     let clipboard = state.panes[state.active.get()].view.clipboard();
@@ -874,7 +874,7 @@ fn submit_paste(
     cut: bool,
     via: &'static str,
 ) {
-    if !state.can_navigate() || state.busy.get() && cut {
+    if !state.can_navigate() || state.file_operations_busy() && cut {
         return;
     }
     let directory = match files::DirectoryIdentity::from_path(&target) {

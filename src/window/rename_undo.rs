@@ -7,7 +7,7 @@ pub(super) const ACTION: &str = "undo-rename";
 const TITLE: &str = "Отмена переименования";
 
 fn ready(state: &Commander) -> bool {
-    !state.busy.get() && !state.workspaces.is_restoring()
+    !state.file_operations_busy() && !state.workspaces.is_restoring()
 }
 
 pub(super) fn update_action(state: &Commander) {

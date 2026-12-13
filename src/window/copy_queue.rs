@@ -1,11 +1,13 @@
 use std::{
     ffi::OsString,
     fs::{File, OpenOptions},
+    future::Future,
     io::{self, Read, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     },
+    pin::Pin,
 };
 
 use rustix::fs::{FlockOperation, OFlags, flock};
@@ -35,7 +37,74 @@ type CopyRecord = (
 // journal with this ID tells which prefix of the active batch must not replay.
 type ActiveCopy = (String, CopyRecord);
 type DiskQueue = (u32, Vec<CopyRecord>, Option<ActiveCopy>);
-type DecodedQueue = (VecDeque<QueuedCopy>, Option<ActiveCopy>);
+pub(super) type Waiting = VecDeque<Arc<QueuedCopy>>;
+type DecodedQueue = (Waiting, Option<ActiveCopy>);
+
+// FIFO transactions hold the logical queue from taking its snapshot through
+// applying the worker's reply. The GTK thread never locks the disk store.
+#[derive(Default)]
+pub(super) struct Transactions {
+    pending: RefCell<VecDeque<Pin<Box<dyn Future<Output = ()>>>>>,
+    running: Cell<bool>,
+}
+
+impl Transactions {
+    pub fn is_running(&self) -> bool {
+        self.running.get()
+    }
+}
+
+pub(super) struct Disk {
+    store: Arc<Mutex<Store>>,
+    recovery: recovery::Store,
+    active_id: RefCell<Option<String>>,
+}
+
+impl Disk {
+    pub fn new(store: Store) -> Self {
+        Self {
+            recovery: store.recovery(),
+            active_id: RefCell::new(store.active_id()),
+            store: Arc::new(Mutex::new(store)),
+        }
+    }
+
+    pub fn recovery(&self) -> recovery::Store {
+        self.recovery.clone()
+    }
+
+    pub fn has_active(&self) -> bool {
+        self.active_id.borrow().is_some()
+    }
+
+    pub fn active_id(&self) -> Option<String> {
+        self.active_id.borrow().clone()
+    }
+
+    pub fn owns_note(&self, id: &str) -> bool {
+        self.active_id.borrow().as_deref() == Some(id)
+    }
+
+    pub async fn update<T: Send + 'static>(
+        &self,
+        perform: impl FnOnce(&Store) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let store = self.store.clone();
+        let (result, active_id) = gio::spawn_blocking(move || {
+            let store = store.lock().map_err(|_| queue_worker_error())?;
+            let result = perform(&store);
+            Ok::<_, io::Error>((result, store.active_id()))
+        })
+        .await
+        .map_err(|_| queue_worker_error())??;
+        self.active_id.replace(active_id);
+        result
+    }
+}
+
+fn queue_worker_error() -> io::Error {
+    io::Error::other("Сбой фонового сохранения очереди. Перезапустите приложение.")
+}
 
 pub(super) struct Store {
     dir: PathBuf,
@@ -48,7 +117,7 @@ pub(super) struct Store {
 }
 
 impl Store {
-    pub fn open() -> io::Result<(Self, VecDeque<QueuedCopy>)> {
+    pub fn open() -> io::Result<(Self, Waiting)> {
         let state = std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
@@ -56,7 +125,7 @@ impl Store {
         Self::open_at(state.join("ar4ycommander"))
     }
 
-    fn open_at(dir: PathBuf) -> io::Result<(Self, VecDeque<QueuedCopy>)> {
+    fn open_at(dir: PathBuf) -> io::Result<(Self, Waiting)> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -80,7 +149,7 @@ impl Store {
         }
         flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
         identity.verify(&dir)?;
-        let (mut queue, active) = match crate::file_commands::regular(&dir.join(FILE)) {
+        let (queue, active) = match crate::file_commands::regular(&dir.join(FILE)) {
             Ok(file) => Self::decode(file)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => (VecDeque::new(), None),
             Err(error) => return Err(error),
@@ -92,8 +161,6 @@ impl Store {
             settled_prefix: Cell::new(None),
             _lock: lock,
         };
-        // Resolve the reference before the UI can dismiss the linked note.
-        store.restore_active(&mut queue)?;
         Ok((store, queue))
     }
 
@@ -120,7 +187,7 @@ impl Store {
         }
         let queue = records
             .into_iter()
-            .map(decode_record)
+            .map(|record| decode_record(record).map(Arc::new))
             .collect::<io::Result<_>>()?;
         Ok((queue, active))
     }
@@ -129,7 +196,7 @@ impl Store {
         recovery::Store::new(self.dir.clone(), self.identity)
     }
 
-    pub fn save(&self, queue: &VecDeque<QueuedCopy>) -> io::Result<()> {
+    pub fn save(&self, queue: &Waiting) -> io::Result<()> {
         // Once rename succeeds the new waiting list is visible. Don't roll it
         // back in memory if the filesystem cannot sync the directory.
         let _ = self.write(queue, self.active.borrow().as_ref())?.sync_all();
@@ -140,18 +207,11 @@ impl Store {
         self.active.borrow().is_some()
     }
 
-    pub fn owns_note(&self, id: &str) -> bool {
-        self.active
-            .borrow()
-            .as_ref()
-            .is_some_and(|(active_id, _)| active_id == id)
+    pub fn active_id(&self) -> Option<String> {
+        self.active.borrow().as_ref().map(|(id, _)| id.clone())
     }
 
-    pub fn begin(
-        &self,
-        copy: &QueuedCopy,
-        waiting: &VecDeque<QueuedCopy>,
-    ) -> io::Result<Option<String>> {
+    pub fn begin(&self, copy: &QueuedCopy, waiting: &Waiting) -> io::Result<Option<String>> {
         if self.has_active() {
             return Err(io::Error::other("Сначала восстановите прерванное задание."));
         }
@@ -171,14 +231,14 @@ impl Store {
     }
 
     // Clear the active entry before allowing the worker's journal to be dropped.
-    pub fn clear_active(&self, waiting: &VecDeque<QueuedCopy>) -> io::Result<()> {
+    pub fn clear_active(&self, waiting: &Waiting) -> io::Result<()> {
         self.write(waiting, None)?.sync_all()?;
         self.active.take();
         self.settled_prefix.take();
         Ok(())
     }
 
-    pub fn restore_active(&self, waiting: &mut VecDeque<QueuedCopy>) -> io::Result<()> {
+    pub fn restore_active(&self, waiting: &mut Waiting) -> io::Result<()> {
         let mut copy = {
             let active = self.active.borrow();
             let Some((id, record)) = active.as_ref() else {
@@ -209,7 +269,7 @@ impl Store {
                 &copy.items,
                 &copy.job.copy_destination().expect("local copy"),
             );
-            waiting.push_front(copy);
+            waiting.push_front(Arc::new(copy));
         }
         if let Err(error) = self.clear_active(waiting) {
             if restored {
@@ -220,14 +280,17 @@ impl Store {
         Ok(())
     }
 
-    fn write(&self, queue: &VecDeque<QueuedCopy>, active: Option<&ActiveCopy>) -> io::Result<File> {
+    fn write(&self, queue: &Waiting, active: Option<&ActiveCopy>) -> io::Result<File> {
         self.identity.verify(&self.dir)?;
         let temp = tempfile::NamedTempFile::new_in(&self.dir)?;
         let limited = BoundedWriter {
             file: temp.as_file(),
             bytes: 0,
         };
-        let records = queue.iter().filter_map(record).collect::<Vec<_>>();
+        let records = queue
+            .iter()
+            .filter_map(|copy| record(copy))
+            .collect::<Vec<_>>();
         serde_json::to_writer(limited, &(VERSION, records, active))?;
         temp.as_file().sync_all()?;
         let directory = File::open(&self.dir)?;
@@ -366,11 +429,92 @@ fn record(copy: &QueuedCopy) -> Option<CopyRecord> {
 }
 
 impl Commander {
-    pub(super) fn persist_queue(&self) -> io::Result<()> {
+    pub(super) fn queue_task(self: &Rc<Self>, task: impl Future<Output = ()> + 'static) {
+        self.queue_transactions
+            .pending
+            .borrow_mut()
+            .push_back(Box::pin(task));
+        if self.queue_transactions.running.replace(true) {
+            return;
+        }
+        self.update_buttons();
+        let state = self.clone();
+        glib::spawn_future_local(async move {
+            loop {
+                let next = state.queue_transactions.pending.borrow_mut().pop_front();
+                let Some(task) = next else { break };
+                task.await;
+            }
+            state.queue_transactions.running.set(false);
+            state.update_buttons();
+        });
+    }
+
+    pub(super) async fn persist_queue(&self, waiting: &Waiting) -> io::Result<()> {
         if let Some(store) = &self.queue_store {
-            store.save(&self.copy_queue.borrow())?;
+            let waiting = waiting.clone();
+            store.update(move |store| store.save(&waiting)).await?;
         }
         Ok(())
+    }
+
+    pub(super) async fn finish_copy_checkpoint(
+        &self,
+        progress: Arc<JobProgress>,
+        count: usize,
+        result: &mut std::thread::Result<Report>,
+    ) {
+        let store = self.queue_store.as_ref().expect("durable copy store");
+        let mut waiting = self.copy_queue.borrow().clone();
+        match result {
+            Ok(report) if report.journal_error.is_none() => {
+                let finished = store
+                    .update(move |store| {
+                        // The final report covers the entire batch, including a cancelled tail.
+                        store.settle_prefix(count);
+                        store.clear_active(&waiting)?;
+                        progress
+                            .recovery
+                            .as_ref()
+                            .expect("durable copy journal")
+                            .finish()
+                    })
+                    .await;
+                if let Err(error) = finished {
+                    report.journal_error = Some(error.to_string());
+                    if store.has_active() {
+                        self.set_pause(true);
+                    }
+                }
+            }
+            incomplete => {
+                let reported = incomplete.is_ok();
+                let restored = store
+                    .update(move |store| {
+                        let journal = progress.recovery.as_ref().expect("durable copy journal");
+                        if reported {
+                            // No side effect occurred for the item whose checkpoint
+                            // failed. Its note may already have been renamed into place.
+                            store.settle_prefix(journal.checked());
+                        }
+                        store.restore_active(&mut waiting)?;
+                        let cleanup = if reported { journal.finish() } else { Ok(()) };
+                        Ok((waiting, cleanup))
+                    })
+                    .await;
+                self.set_pause(true);
+                let restored = match restored {
+                    Ok((waiting, cleanup)) => {
+                        self.copy_queue.replace(waiting);
+                        cleanup
+                    }
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = restored {
+                    self.show_error("Не удалось восстановить очередь", &error.to_string(), true);
+                }
+            }
+        }
     }
 
     pub(super) fn transient_queued(&self) -> usize {
@@ -400,7 +544,7 @@ mod tests {
         );
         let queue_path = root.path().join("queue");
         let (store, mut queue) = Store::open_at(queue_path.clone())?;
-        queue.push_back(QueuedCopy {
+        queue.push_back(Arc::new(QueuedCopy {
             job: Job::Copy {
                 directory: DirectoryIdentity::from_path(&target)?,
                 target,
@@ -408,7 +552,7 @@ mod tests {
             },
             items: vec![item.clone()],
             label: String::new(),
-        });
+        }));
         store.save(&queue)?;
         drop(store);
         let (_store, mut queue) = Store::open_at(queue_path)?;
@@ -438,7 +582,7 @@ mod tests {
         assert!(Store::open_at(path.clone()).is_err());
         let directory = DirectoryIdentity::from_path(&target)?;
         let identity = FileIdentity::from_path(&source)?;
-        queue.push_back(QueuedCopy {
+        queue.push_back(Arc::new(QueuedCopy {
             job: Job::Copy {
                 target: target.clone(),
                 directory,
@@ -446,12 +590,12 @@ mod tests {
             },
             items: vec![(Location::Local(source.clone()), Some(identity))],
             label: String::new(),
-        });
+        }));
         store.save(&queue)?;
         drop(store);
         fs::write(&source, "replacement")?;
         let (store, mut queue) = Store::open_at(path.clone())?;
-        let copy = queue.pop_front().unwrap();
+        let copy = Arc::unwrap_or_clone(queue.pop_front().unwrap());
         let id = store.begin(&copy, &queue)?.unwrap();
         let progress = JobProgress {
             recovery: Some(store.recovery().start_with_id(id, copy.label, 1)),
@@ -499,6 +643,7 @@ mod tests {
         drop(store);
 
         let (store, mut waiting) = Store::open_at(path.clone())?;
+        store.restore_active(&mut waiting)?;
         let restored = waiting.pop_front().unwrap();
         assert_eq!(restored.items, items);
         let id = store.begin(&restored, &waiting)?.unwrap();
@@ -507,7 +652,7 @@ mod tests {
             items: vec![items[0].clone()],
             label: "an explicitly queued later job".into(),
         };
-        waiting.push_back(later);
+        waiting.push_back(Arc::new(later));
         store.save(&waiting)?;
         let journal = store
             .recovery()
@@ -517,7 +662,8 @@ mod tests {
         journal.before_item(items[1].0.label())?;
         drop(store);
 
-        let (store, waiting) = Store::open_at(path.clone())?;
+        let (store, mut waiting) = Store::open_at(path.clone())?;
+        store.restore_active(&mut waiting)?;
         assert_eq!(waiting.len(), 2);
         assert_eq!(waiting[0].items, items[2..]);
         assert_eq!(waiting[1].items, items[..1]);
@@ -573,7 +719,7 @@ mod tests {
         fs::create_dir(&queue_file)?;
         assert!(store.restore_active(&mut waiting).is_err());
         assert!(waiting.is_empty());
-        assert!(store.owns_note(&id));
+        assert_eq!(store.active_id().as_deref(), Some(id.as_str()));
         assert!(store.recovery().load_one(&id)?.is_some());
         fs::remove_dir(&queue_file)?;
         fs::rename(saved, queue_file)?;

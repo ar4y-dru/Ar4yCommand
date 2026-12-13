@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libsecret-1-dev libx11-dev libarchive13t64 dpkg-dev xvfb xauth xdotool desktop-file-utils python3-gi weston at-spi2-core gir1.2-atspi-2.0 libxtst6 gnome-keyring libsecret-tools
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libsecret-1-dev libx11-dev libarchive13t64 dpkg-dev xvfb xauth xdotool xclip desktop-file-utils python3-gi weston at-spi2-core gir1.2-atspi-2.0 libxtst6 gnome-keyring libsecret-tools
           rustup update stable
           cargo fmt --check
           cargo test --locked

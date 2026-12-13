@@ -112,6 +112,13 @@ pub(super) fn collect(state: &Commander) -> Vec<Destination> {
             }
         }
     }
+    if let Some(location) = crate::locations::synology_drive(&state.home) {
+        items.push(Destination::new(
+            location,
+            Source::Favorite,
+            Some("Synology Drive"),
+        ));
+    }
     items.extend(
         prefs
             .settings

@@ -258,7 +258,7 @@ fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
                 .as_ref()
                 .and_then(|(dropdown, names)| names.get(dropdown.selected() as usize).cloned());
             match action {
-                Action::System(["systemctl", ..]) if state.busy.get() => {
+                Action::System(["systemctl", ..]) if state.file_operations_busy() => {
                     state.set_status("Дождитесь завершения файловой операции.");
                 }
                 Action::System(args) => run(&state, label, owned(args), |state, _| {
@@ -291,7 +291,7 @@ fn schedule_power(state: &Rc<Commander>, verb: &'static str, seconds: u32) {
     let timer = glib::timeout_add_local_once(Duration::from_secs(seconds.into()), move || {
         if let Some(state) = weak.upgrade() {
             state.system_actions.power_timer.take();
-            if state.busy.get() {
+            if state.file_operations_busy() {
                 state.show_error(
                     "Таймер питания",
                     "Команда отменена, потому что выполняется файловая операция.",

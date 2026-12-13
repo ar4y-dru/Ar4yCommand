@@ -15,6 +15,16 @@ impl Drop for Watch {
     }
 }
 
+// A manual read already covers events queued up before it starts. Changes
+// reported while it is reading still schedule the next pass.
+pub(super) fn cover_pending(state: &Commander, i: usize) {
+    if let Some(watch) = state.directory_watches[i].borrow_mut().as_mut() {
+        if let Some(source) = watch.pending.take() {
+            source.remove();
+        }
+    }
+}
+
 pub(super) fn watch(state: &Rc<Commander>, i: usize) {
     let path = state.panes[i].local_dir();
     let mut active = state.directory_watches[i].borrow_mut();
@@ -57,10 +67,8 @@ pub(super) fn watch(state: &Rc<Commander>, i: usize) {
                         watch.pending.take();
                         watch.path.clone()
                     });
-                if let Some(path) =
-                    path.filter(|path| state.panes[i].local_dir().as_ref() == Some(path))
-                {
-                    state.load(i, Location::Local(path));
+                if path.is_some() && path == state.panes[i].local_dir() {
+                    state.refresh_panel(i);
                 }
                 glib::ControlFlow::Break
             },

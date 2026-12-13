@@ -219,6 +219,7 @@ struct FileProgress {
     total: u64,
 }
 
+#[derive(Clone)]
 struct QueuedCopy {
     job: Job,
     items: Vec<JobItem>,
@@ -405,6 +406,7 @@ enum Action {
 
 enum LoadIntent {
     Independent,
+    Refresh,
     Navigate(u64),
     Tab { select: usize, close_previous: bool },
     Linked(Folder),
@@ -433,8 +435,9 @@ struct Commander {
     copying: Cell<bool>,
     paused: Cell<bool>,
     active_copy: RefCell<Option<Arc<JobProgress>>>,
-    copy_queue: RefCell<VecDeque<QueuedCopy>>,
-    queue_store: Option<copy_queue::Store>,
+    copy_queue: RefCell<copy_queue::Waiting>,
+    queue_store: Option<copy_queue::Disk>,
+    queue_transactions: copy_queue::Transactions,
     confirmed_close: Cell<bool>,
     copy_policy: Arc<Mutex<Option<files::CopyChoice>>>,
     job_history: RefCell<VecDeque<Rc<JobHistory>>>,
@@ -451,7 +454,32 @@ struct Commander {
     home: PathBuf,
 }
 
-pub fn build(app: &gtk::Application) {
+pub async fn build(app: &gtk::Application) {
+    let loaded = gio::spawn_blocking(|| {
+        let (store, mut queue) = copy_queue::Store::open()?;
+        let restore_warning = store.restore_active(&mut queue).err().map(|error| {
+            format!("Не удалось восстановить очередь: {error}. Очередь остаётся на паузе.")
+        });
+        let (notes, warning) =
+            recovery::read_notes(&store.recovery(), store.active_id().as_deref());
+        let warning = restore_warning.or(warning);
+        Ok::<_, io::Error>((store, queue, notes, warning))
+    })
+    .await
+    .unwrap_or_else(|_| Err(io::Error::other("Сбой фонового чтения очереди.")));
+    let (queue_store, queue, recovery_notes, queue_warning) = match loaded {
+        Ok((store, queue, notes, warning)) => {
+            (Some(copy_queue::Disk::new(store)), queue, notes, warning)
+        }
+        Err(error) => (
+            None,
+            VecDeque::new(),
+            Vec::new(),
+            Some(format!(
+                "Не удалось открыть очередь и журнал восстановления: {error}. Задания доступны только в этом окне."
+            )),
+        ),
+    };
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("ar4yCommander")
@@ -582,17 +610,11 @@ pub fn build(app: &gtk::Application) {
     preferences.restore_layout(&window, &panes);
     window.set_child(Some(&content));
 
-    let (queue_store, queue, queue_warning) = match copy_queue::Store::open() {
-        Ok((store, queue)) => (Some(store), queue, None),
-        Err(error) => (
-            None,
-            VecDeque::new(),
-            Some(format!(
-                "Не удалось открыть очередь и журнал восстановления: {error}. Задания доступны только в этом окне."
-            )),
-        ),
-    };
     let restored = queue.len();
+    let queue_paused = restored != 0
+        || queue_store
+            .as_ref()
+            .is_some_and(copy_queue::Disk::has_active);
     let state = Rc::new(Commander {
         window: window.downgrade(),
         panes,
@@ -614,14 +636,15 @@ pub fn build(app: &gtk::Application) {
         refresh,
         busy: Cell::new(false),
         copying: Cell::new(false),
-        paused: Cell::new(restored != 0),
+        paused: Cell::new(queue_paused),
         active_copy: RefCell::new(None),
         copy_queue: RefCell::new(queue),
         queue_store,
+        queue_transactions: Default::default(),
         confirmed_close: Cell::new(false),
         copy_policy: Default::default(),
         job_history: RefCell::new(VecDeque::new()),
-        recovery_notes: Default::default(),
+        recovery_notes: RefCell::new(recovery_notes),
         recovery_warning: RefCell::new(queue_warning.clone()),
         preferences,
         workspaces,
@@ -643,7 +666,6 @@ pub fn build(app: &gtk::Application) {
     }
     header.pack_end(&system_actions::menu(&state, &window));
     state.connect(&window);
-    state.refresh_recovery();
     state.update_queue();
     if let Some(warning) = queue_warning {
         state.set_status(&warning);
@@ -744,6 +766,9 @@ impl Commander {
             if state.busy.get() {
                 state.set_status("Дождитесь завершения файловой операции.");
                 glib::Propagation::Stop
+            } else if state.queue_transactions.is_running() {
+                state.set_status("Дождитесь сохранения очереди.");
+                glib::Propagation::Stop
             } else if state.system_actions.keep_window_open() {
                 state.set_status(
                     "Окно должно оставаться открытым до завершения системного таймера.",
@@ -785,8 +810,11 @@ impl Commander {
                     state.set_status(
                         "Копирование на паузе. Нажмите «Продолжить», чтобы возобновить.",
                     );
-                } else if !state.start_next_copy() && state.copying.get() {
-                    state.set_status("Продолжаю копирование…");
+                } else {
+                    if state.copying.get() {
+                        state.set_status("Продолжаю копирование…");
+                    }
+                    state.schedule_next_copy();
                 }
             }
         });
@@ -816,6 +844,28 @@ impl Commander {
                     state.enter_path(i, &entry.text());
                 }
             });
+            let focus = gtk::EventControllerFocus::new();
+            let weak = Rc::downgrade(self);
+            focus.connect_enter(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    state.ensure_address_completion(i);
+                }
+            });
+            pane.address.add_controller(focus);
+            let weak = Rc::downgrade(self);
+            pane.address.connect_changed(move |entry| {
+                if entry
+                    .root()
+                    .and_then(|root| root.focus())
+                    .is_some_and(|focus| {
+                        focus == *entry.upcast_ref::<gtk::Widget>() || focus.is_ancestor(entry)
+                    })
+                {
+                    if let Some(state) = weak.upgrade() {
+                        state.ensure_address_completion(i);
+                    }
+                }
+            });
             let weak = Rc::downgrade(self);
             pane.up.connect_clicked(move |_| {
                 if let Some(state) = weak.upgrade() {
@@ -825,14 +875,20 @@ impl Commander {
 
             let weak = Rc::downgrade(self);
             pane.selection.connect_selection_changed(move |_, _, _| {
-                if let Some(state) = weak.upgrade() {
+                if let Some(state) = weak
+                    .upgrade()
+                    .filter(|state| !state.panes[i].applying_listing.get())
+                {
                     state.panes[i].update_info();
                     state.update_buttons();
                 }
             });
             let weak = Rc::downgrade(self);
             pane.selection.connect_items_changed(move |_, _, _, _| {
-                if let Some(state) = weak.upgrade() {
+                if let Some(state) = weak
+                    .upgrade()
+                    .filter(|state| !state.panes[i].applying_listing.get())
+                {
                     state.panes[i].update_info();
                     state.update_buttons();
                 }
@@ -1000,7 +1056,7 @@ impl Commander {
         let i = self.active.get();
         let panel = &self.panes[i];
         let peer = &self.panes[1 - i];
-        let idle = !self.busy.get();
+        let idle = !self.file_operations_busy();
         let current = panel.location.borrow();
         let other = peer.location.borrow();
         let local = |loc: &Option<Location>| matches!(loc, Some(Location::Local(_)));
@@ -1056,6 +1112,21 @@ impl Commander {
         (!self.busy.get() || self.copying.get()) && !self.workspaces.is_restoring()
     }
 
+    fn file_operations_busy(&self) -> bool {
+        // A confirmed copy must reserve its place even while its snapshot is
+        // on the way to disk. Browsing and enqueuing other copies can continue.
+        self.busy.get() || self.queue_transactions.is_running()
+    }
+
+    fn try_start_file_operation(&self) -> bool {
+        if self.file_operations_busy() {
+            self.set_status("Дождитесь завершения файловой операции или сохранения очереди.");
+            return false;
+        }
+        self.busy.set(true);
+        true
+    }
+
     fn set_loading(self: &Rc<Self>, i: usize, loading: bool) {
         self.panes[i].loading.set(loading);
         inline_preview::schedule(self, i);
@@ -1075,6 +1146,20 @@ impl Commander {
         self.load_with(i, location, LoadIntent::Independent);
     }
 
+    fn refresh_panel(self: &Rc<Self>, i: usize) {
+        let pane = &self.panes[i];
+        if pane.loading.get() || !self.can_navigate() {
+            return;
+        }
+        let location = pane.location.borrow().clone();
+        if let Some(location) = location {
+            live_panels::cover_pending(self, i);
+            self.load_with(i, location, LoadIntent::Refresh);
+        } else {
+            self.load(i, Location::Local(self.home.clone()));
+        }
+    }
+
     fn navigate(self: &Rc<Self>, i: usize, location: Location) {
         if !self.can_navigate() {
             return;
@@ -1084,6 +1169,11 @@ impl Commander {
     }
 
     fn invalidate_load(self: &Rc<Self>, i: usize) -> u64 {
+        self.panes[i].advance_navigation();
+        self.replace_listing_request(i)
+    }
+
+    fn replace_listing_request(&self, i: usize) -> u64 {
         let pane = &self.panes[i];
         if let Some(task) = pane.pending.borrow_mut().take() {
             task.abort();
@@ -1098,7 +1188,12 @@ impl Commander {
             return None;
         }
         let pane = &self.panes[i];
-        let request = self.invalidate_load(i);
+        let refresh = matches!(intent, LoadIntent::Refresh);
+        let request = if refresh {
+            self.replace_listing_request(i)
+        } else {
+            self.invalidate_load(i)
+        };
         self.set_loading(i, true);
         pane.update_info();
         self.update_buttons();
@@ -1132,18 +1227,20 @@ impl Commander {
                     {
                         preferences::select_loaded_tab(&state, i, select, close_previous);
                     }
-                    state.install_listing(i, listing);
+                    state.install_listing(i, listing, refresh);
                 }
                 Err(error) => {
-                    state.reveal[i].borrow_mut().take();
-                    let prefix = if matches!(intent, LoadIntent::Linked(_)) {
-                        "не удалось открыть парную папку"
-                    } else {
-                        "не удалось открыть"
+                    let prefix = match intent {
+                        LoadIntent::Refresh => "не удалось обновить",
+                        LoadIntent::Linked(_) => "не удалось открыть парную папку",
+                        _ => "не удалось открыть",
                     };
                     state.set_status(&format!("{}: {prefix} {label}: {error}", pane.name));
-                    if let Some(current) = pane.location.borrow().as_ref() {
-                        pane.address.set_text(&current.label());
+                    if !refresh {
+                        state.reveal[i].borrow_mut().take();
+                        if let Some(current) = pane.location.borrow().as_ref() {
+                            pane.address.set_text(&current.label());
+                        }
                     }
                     pane.update_info();
                     state.update_buttons();
@@ -1160,33 +1257,42 @@ impl Commander {
         Some(request)
     }
 
-    fn install_listing(self: &Rc<Self>, i: usize, listing: locations::Listing) {
+    fn install_listing(self: &Rc<Self>, i: usize, listing: locations::Listing, refresh: bool) {
         let pane = &self.panes[i];
         if listing.vanished != 0 {
             self.set_status("Во время чтения каталог изменился. Ctrl+R — обновить.");
         }
-        // A refresh may return early without rebuilding the panel, but an
-        // explicit navigation must replace any address the user just typed.
-        pane.address.set_text(&listing.location.label());
+        // Reading the contents of the same folder must not overwrite a draft
+        // address, move the caret or change the tab/history. A real navigation
+        // (including reopening the same path) still commits a new address.
+        let navigation = !refresh || pane.location.borrow().as_ref() != Some(&listing.location);
+        let label = navigation.then(|| listing.location.label());
         pane.set_listing(listing);
+        // Retry a missing monitor after a successful read, even in the same folder.
         live_panels::watch(self, i);
-        if let Some(path) = self.reveal[i].borrow_mut().take() {
-            pane.select_path(&path);
+        if let Some(label) = label {
+            pane.address.set_text(&label);
+            if let Some(path) = self.reveal[i].borrow_mut().take() {
+                pane.select_path(&path);
+            }
+            preferences::location_changed(self, i);
         }
-        preferences::location_changed(self, i);
     }
 
     fn refresh(self: &Rc<Self>) {
         if self.panes.iter().any(|pane| pane.loading.get()) {
             return;
         }
-        for (i, pane) in self.panes.iter().enumerate() {
-            let location = pane
-                .location
-                .borrow()
-                .clone()
-                .unwrap_or_else(|| Location::Local(self.home.clone()));
-            self.load(i, location);
+        for i in 0..self.panes.len() {
+            self.refresh_panel(i);
+        }
+    }
+
+    fn ensure_address_completion(&self, i: usize) {
+        use crate::settings::OptionId::{CompleteNames, CompletePaths};
+        let settings = &self.preferences.settings;
+        if settings.get(CompletePaths) {
+            self.panes[i].ensure_completion(settings.get(CompleteNames));
         }
     }
 
@@ -1230,7 +1336,7 @@ impl Commander {
                 .get(crate::settings::OptionId::CompleteNames)
         {
             if let Location::Local(path) = dest {
-                let ticket = self.panes[i].request.get();
+                let ticket = self.panes[i].advance_navigation();
                 let weak = Rc::downgrade(self);
                 let check = path.clone();
                 glib::spawn_future_local(async move {
@@ -1239,7 +1345,9 @@ impl Commander {
                     })
                     .await;
                     if let Some(state) = weak.upgrade() {
-                        if state.panes[i].request.get() != ticket || !state.can_navigate() {
+                        if state.panes[i].navigation_request.get() != ticket
+                            || !state.can_navigate()
+                        {
                             return;
                         }
                         if matches!(is_file, Ok(true)) {
@@ -1354,7 +1462,7 @@ impl Commander {
 
     fn action(self: &Rc<Self>, action: Action) {
         if matches!(action, Action::View | Action::Edit) {
-            if action == Action::Edit && self.busy.get() {
+            if action == Action::Edit && self.file_operations_busy() {
                 return;
             }
             let panel = &self.panes[self.active.get()];
@@ -1371,7 +1479,9 @@ impl Commander {
             }
             return;
         }
-        if self.busy.get() && !(self.copying.get() && action == Action::Copy) {
+        if action == Action::Copy && !self.can_navigate()
+            || action != Action::Copy && self.file_operations_busy()
+        {
             return;
         }
         let i = self.active.get();
@@ -1596,16 +1706,35 @@ impl Commander {
     }
 
     fn push_copy(self: &Rc<Self>, copy: QueuedCopy) {
-        let _ = self.push_copies(vec![copy]);
+        self.push_copies(vec![copy], |_| {});
     }
 
-    fn push_copies(self: &Rc<Self>, copies: Vec<QueuedCopy>) -> Result<(), Vec<QueuedCopy>> {
+    fn push_copies(
+        self: &Rc<Self>,
+        copies: Vec<QueuedCopy>,
+        completed: impl FnOnce(Result<(), Vec<QueuedCopy>>) + 'static,
+    ) {
+        let state = self.clone();
+        self.queue_task(async move {
+            let result = state.append_copies(copies).await;
+            let accepted = result.is_ok();
+            completed(result);
+            if accepted {
+                state.start_next_copy().await;
+            }
+        });
+    }
+
+    async fn append_copies(
+        self: &Rc<Self>,
+        copies: Vec<QueuedCopy>,
+    ) -> Result<(), Vec<QueuedCopy>> {
         let start = self.copy_queue.borrow().len();
         // An interrupted active batch may need to return to the waiting list.
         let reserved = usize::from(
             self.queue_store
                 .as_ref()
-                .is_some_and(copy_queue::Store::has_active),
+                .is_some_and(copy_queue::Disk::has_active),
         );
         if start + copies.len() + reserved > copy_queue::MAX_PENDING {
             self.show_error(
@@ -1615,14 +1744,15 @@ impl Commander {
             );
             return Err(copies);
         }
-        self.copy_queue.borrow_mut().extend(copies);
-        if let Err(error) = self.persist_queue() {
-            let copies = self.copy_queue.borrow_mut().drain(start..).collect();
+        let mut waiting = self.copy_queue.borrow().clone();
+        waiting.extend(copies.into_iter().map(Arc::new));
+        if let Err(error) = self.persist_queue(&waiting).await {
+            let copies = waiting.drain(start..).map(Arc::unwrap_or_clone).collect();
             self.show_error("Не удалось сохранить очередь", &error.to_string(), true);
             return Err(copies);
         }
+        self.copy_queue.replace(waiting);
         self.update_queue();
-        self.start_next_copy();
         Ok(())
     }
 
@@ -1650,7 +1780,7 @@ impl Commander {
             || self
                 .queue_store
                 .as_ref()
-                .is_some_and(copy_queue::Store::has_active)
+                .is_some_and(copy_queue::Disk::has_active)
     }
 
     fn update_queue(self: &Rc<Self>) {
@@ -1673,7 +1803,7 @@ impl Commander {
             note.add_css_class("dim-label");
             self.queue_rows.append(&note);
         }
-        for (index, copy) in queue.iter().enumerate() {
+        for copy in queue.iter() {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let label = gtk::Label::builder()
                 .label(&copy.label)
@@ -1690,23 +1820,35 @@ impl Commander {
                 "Убрать задание из очереди",
             )]);
             let weak = Rc::downgrade(self);
+            let copy = Arc::downgrade(copy);
             remove.connect_clicked(move |_| {
-                if let Some(state) = weak.upgrade() {
-                    let removed = state.copy_queue.borrow_mut().remove(index);
-                    if let Err(error) = state.persist_queue() {
-                        if let Some(copy) = removed {
-                            state.copy_queue.borrow_mut().insert(index, copy);
-                        }
-                        state.show_error("Не удалось убрать задание", &error.to_string(), true);
-                    }
-                    state.update_queue();
-                    if !state.has_waiting_copy() && !state.copying.get() {
-                        state.set_pause(false);
-                    }
-                }
+                let (Some(state), Some(copy)) = (weak.upgrade(), copy.upgrade()) else {
+                    return;
+                };
+                let task = state.clone();
+                state.queue_task(async move {
+                    task.remove_copy(&copy).await;
+                });
             });
             row.append(&remove);
             self.queue_rows.append(&row);
+        }
+    }
+
+    async fn remove_copy(self: &Rc<Self>, copy: &Arc<QueuedCopy>) {
+        let mut waiting = self.copy_queue.borrow().clone();
+        let Some(index) = waiting.iter().position(|queued| Arc::ptr_eq(copy, queued)) else {
+            return;
+        };
+        waiting.remove(index);
+        if let Err(error) = self.persist_queue(&waiting).await {
+            self.show_error("Не удалось убрать задание", &error.to_string(), true);
+            return;
+        }
+        self.copy_queue.replace(waiting);
+        self.update_queue();
+        if !self.has_waiting_copy() && !self.copying.get() {
+            self.set_pause(false);
         }
     }
 
@@ -1763,18 +1905,27 @@ impl Commander {
                 let entry = Rc::clone(entry);
                 let state = Rc::downgrade(self);
                 let window = dialog.downgrade();
-                retry.connect_clicked(move |_| {
+                retry.connect_clicked(move |button| {
                     if let Some(state) = state.upgrade() {
                         let slot = &entry.retries[index].1;
                         let task = slot.take();
                         if let Some(task) = task {
-                            if let Err(mut tasks) = state.push_copies(vec![task]) {
-                                slot.replace(tasks.pop());
-                                return;
-                            }
-                            if let Some(window) = window.upgrade() {
-                                window.close();
-                            }
+                            button.set_sensitive(false);
+                            let (entry, window, button) =
+                                (entry.clone(), window.clone(), button.downgrade());
+                            state.push_copies(vec![task], move |result| match result {
+                                Ok(()) => {
+                                    if let Some(window) = window.upgrade() {
+                                        window.close();
+                                    }
+                                }
+                                Err(mut tasks) => {
+                                    entry.retries[index].1.replace(tasks.pop());
+                                    if let Some(button) = button.upgrade() {
+                                        button.set_sensitive(true);
+                                    }
+                                }
+                            });
                         }
                     }
                 });
@@ -1802,36 +1953,69 @@ impl Commander {
         dialog.present();
     }
 
-    fn start_next_copy(self: &Rc<Self>) -> bool {
+    fn schedule_next_copy(self: &Rc<Self>) {
+        if !self.busy.get() && !self.paused.get() && self.has_waiting_copy() {
+            let state = self.clone();
+            self.queue_task(async move {
+                state.start_next_copy().await;
+            });
+        }
+    }
+
+    // Only called from a queue transaction, which holds the file operation
+    // slot even while awaiting disk writes.
+    async fn start_next_copy(self: &Rc<Self>) -> bool {
         if self.busy.get() || self.paused.get() {
             return false;
         }
         if let Some(store) = self.queue_store.as_ref().filter(|store| store.has_active()) {
-            // Normally open() and the worker resolve this reference. If a
+            // Normally startup and the worker resolve this reference. If a
             // checkpoint write failed, retry only from the explicit resume.
-            let result = store.restore_active(&mut self.copy_queue.borrow_mut());
-            if let Err(error) = result {
-                self.set_pause(true);
-                self.show_error("Не удалось восстановить очередь", &error.to_string(), true);
+            let mut waiting = self.copy_queue.borrow().clone();
+            match store
+                .update(move |store| {
+                    store.restore_active(&mut waiting)?;
+                    Ok(waiting)
+                })
+                .await
+            {
+                Ok(waiting) => {
+                    self.copy_queue.replace(waiting);
+                }
+                Err(error) => {
+                    self.set_pause(true);
+                    self.show_error("Не удалось восстановить очередь", &error.to_string(), true);
+                    return false;
+                }
+            }
+            self.refresh_recovery().await;
+            self.update_queue();
+            if self.busy.get() || self.paused.get() {
                 return false;
             }
-            self.refresh_recovery();
-            self.update_queue();
         }
-        let next = self.copy_queue.borrow_mut().pop_front();
-        if let Some(copy) = next {
-            let active = match self.queue_store.as_ref().map_or(Ok(None), |store| {
-                store.begin(&copy, &self.copy_queue.borrow())
-            }) {
+        let mut waiting = self.copy_queue.borrow().clone();
+        if let Some(copy) = waiting.pop_front() {
+            let active = if let Some(store) = &self.queue_store {
+                let (copy, waiting) = (copy.clone(), waiting.clone());
+                store
+                    .update(move |store| store.begin(&copy, &waiting))
+                    .await
+            } else {
+                Ok(None)
+            };
+            let active = match active {
                 Ok(active) => active,
                 Err(error) => {
-                    self.copy_queue.borrow_mut().push_front(copy);
                     self.set_pause(true);
+                    self.update_buttons();
                     self.show_error("Не удалось сохранить очередь", &error.to_string(), true);
                     return false;
                 }
             };
+            self.copy_queue.replace(waiting);
             self.update_queue();
+            let copy = Arc::unwrap_or_clone(copy);
             self.start_job_with_active(copy.job, copy.items, active);
             return true;
         }
@@ -1902,7 +2086,9 @@ impl Commander {
     }
 
     fn start_job(self: &Rc<Self>, job: Job, items: Vec<JobItem>) {
-        self.start_job_with_active(job, items, None);
+        if self.try_start_file_operation() {
+            self.run_job(job, items, None);
+        }
     }
 
     fn start_job_with_active(
@@ -1911,9 +2097,12 @@ impl Commander {
         items: Vec<JobItem>,
         active: Option<String>,
     ) {
-        if self.busy.replace(true) {
-            return;
-        }
+        debug_assert!(self.queue_transactions.is_running() && !self.busy.get());
+        self.busy.set(true);
+        self.run_job(job, items, active);
+    }
+
+    fn run_job(self: &Rc<Self>, job: Job, items: Vec<JobItem>, active: Option<String>) {
         let copying = job.copy_destination().is_some();
         let transferring = copying || matches!(&job, Job::Move { .. });
         let remote_changed = copying || matches!(&job, Job::Remote(_));
@@ -1950,6 +2139,7 @@ impl Commander {
             ..JobProgress::default()
         });
         if copying {
+            progress.set_paused(self.paused.get());
             *self.active_copy.borrow_mut() = Some(Arc::clone(&progress));
         }
         self.update_pause();
@@ -2020,176 +2210,146 @@ impl Commander {
                 return;
             };
             timer.remove();
-            if durable {
-                let store = state.queue_store.as_ref().expect("durable copy store");
-                let journal = progress.recovery.as_ref().expect("durable copy journal");
-                match &mut result {
-                    Ok(report) if report.journal_error.is_none() => {
-                        // This report is final, even if the user cancelled its tail.
-                        store.settle_prefix(count);
-                        let finished = store
-                            .clear_active(&state.copy_queue.borrow())
-                            .and_then(|()| journal.finish());
-                        if let Err(error) = finished {
-                            report.journal_error = Some(error.to_string());
-                            if store.has_active() {
-                                state.set_pause(true);
-                            }
-                        }
-                    }
-                    incomplete => {
-                        if incomplete.is_ok() {
-                            // No side effect occurred for the item whose checkpoint
-                            // failed. A rename may already have made it visible on disk.
-                            store.settle_prefix(journal.checked());
-                        }
-                        let restored = store
-                            .restore_active(&mut state.copy_queue.borrow_mut())
-                            .and_then(|()| {
-                                if incomplete.is_ok() {
-                                    journal.finish()
-                                } else {
-                                    Ok(())
-                                }
-                            });
-                        state.set_pause(true);
-                        if let Err(error) = restored {
-                            state.show_error(
-                                "Не удалось восстановить очередь",
-                                &error.to_string(),
-                                true,
-                            );
-                        }
-                    }
+            state.cancel.set_sensitive(false);
+            let task = state.clone();
+            state.queue_task(async move {
+                let state = task;
+                if durable {
+                    state
+                        .finish_copy_checkpoint(progress, count, &mut result)
+                        .await;
                 }
-            }
-            state.cancel.disconnect(cancel_handler);
-            state.cancel.set_visible(false);
-            state.progress.set_visible(false);
-            state.current_copy.set_visible(false);
-            state.file_progress.set_visible(false);
-            state.busy.set(false);
-            state.copying.set(false);
-            state.active_copy.borrow_mut().take();
-            if !state.has_waiting_copy() {
-                state.set_pause(false);
-            }
-            state.update_buttons();
-            state.refresh_recovery();
-            match result {
-                Ok(report) => {
-                    let failed = report.failures.len();
-                    let mut text = if report.cancelled {
-                        format!(
-                            "Отменено. Завершено: {}. Ошибок: {}. Пропущено: {}.",
-                            report.done, failed, report.skipped
-                        )
-                    } else if failed == 0 && report.skipped == 0 {
-                        format!("Готово. Обработано объектов: {}.", report.done)
-                    } else {
-                        format!(
-                            "Завершено: {}. Ошибок: {}. Пропущено: {}.",
-                            report.done, failed, report.skipped
-                        )
-                    };
-                    if report.journal_error.is_some() {
-                        text.push_str(" Не удалось сохранить журнал операций.");
-                    }
-                    state.set_status(&text);
-                    {
-                        let time = glib::DateTime::now_local()
-                            .and_then(|time| time.format("%H:%M:%S"))
-                            .unwrap_or_default();
-                        let mut errors = report
-                            .failures
-                            .iter()
-                            .take(5)
-                            .map(|failure| failure.message.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n\n");
-                        if let Some(error) = &report.journal_error {
-                            if !errors.is_empty() {
-                                errors.push_str("\n\n");
-                            }
-                            errors.push_str(&format!("Журнал операций: {error}"));
-                        }
-                        let mut description = format!("{time} {operation}\n{text}\n{files}");
-                        if (retry_job.is_none() || report.journal_error.is_some())
-                            && !errors.is_empty()
-                        {
-                            description.push('\n');
-                            description.push_str(&errors);
-                        }
-                        if failed > 0 || report.journal_error.is_some() {
-                            let mut detail = errors;
-                            if failed > 5 {
-                                detail.push_str("\n\nПоказаны первые пять ошибок.");
-                            }
-                            state.show_error(&text, &detail, !copying);
-                        }
-                        let retries = if let Some(job) = retry_job {
-                            let target = job.copy_destination().expect("copy job");
-                            report
-                                .failures
-                                .into_iter()
-                                .map(
-                                    |Failure {
-                                         item,
-                                         message,
-                                         partial,
-                                     }| {
-                                        let label = format!("{} → {target}", item.0.label());
-                                        let mut job = job.clone();
-                                        if let Job::NetworkCopy { resume, .. } = &mut job {
-                                            *resume = partial
-                                                .map(|partial| Arc::new(Mutex::new(Some(partial))));
-                                        }
-                                        (
-                                            message,
-                                            RefCell::new(Some(QueuedCopy {
-                                                items: vec![item],
-                                                job,
-                                                label,
-                                            })),
-                                        )
-                                    },
-                                )
-                                .collect()
+                state.refresh_recovery().await;
+                state.cancel.disconnect(cancel_handler);
+                state.cancel.set_visible(false);
+                state.progress.set_visible(false);
+                state.current_copy.set_visible(false);
+                state.file_progress.set_visible(false);
+                state.busy.set(false);
+                state.copying.set(false);
+                state.active_copy.borrow_mut().take();
+                if !state.has_waiting_copy() {
+                    state.set_pause(false);
+                }
+                state.update_buttons();
+                match result {
+                    Ok(report) => {
+                        let failed = report.failures.len();
+                        let mut text = if report.cancelled {
+                            format!(
+                                "Отменено. Завершено: {}. Ошибок: {}. Пропущено: {}.",
+                                report.done, failed, report.skipped
+                            )
+                        } else if failed == 0 && report.skipped == 0 {
+                            format!("Готово. Обработано объектов: {}.", report.done)
                         } else {
-                            Vec::new()
+                            format!(
+                                "Завершено: {}. Ошибок: {}. Пропущено: {}.",
+                                report.done, failed, report.skipped
+                            )
                         };
-                        let mut history = state.job_history.borrow_mut();
-                        history.push_front(Rc::new(JobHistory {
-                            description,
-                            retries,
-                        }));
-                        history.truncate(20);
+                        if report.journal_error.is_some() {
+                            text.push_str(" Не удалось сохранить журнал операций.");
+                        }
+                        state.set_status(&text);
+                        {
+                            let time = glib::DateTime::now_local()
+                                .and_then(|time| time.format("%H:%M:%S"))
+                                .unwrap_or_default();
+                            let mut errors = report
+                                .failures
+                                .iter()
+                                .take(5)
+                                .map(|failure| failure.message.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n\n");
+                            if let Some(error) = &report.journal_error {
+                                if !errors.is_empty() {
+                                    errors.push_str("\n\n");
+                                }
+                                errors.push_str(&format!("Журнал операций: {error}"));
+                            }
+                            let mut description = format!("{time} {operation}\n{text}\n{files}");
+                            if (retry_job.is_none() || report.journal_error.is_some())
+                                && !errors.is_empty()
+                            {
+                                description.push('\n');
+                                description.push_str(&errors);
+                            }
+                            if failed > 0 || report.journal_error.is_some() {
+                                let mut detail = errors;
+                                if failed > 5 {
+                                    detail.push_str("\n\nПоказаны первые пять ошибок.");
+                                }
+                                state.show_error(&text, &detail, !copying);
+                            }
+                            let retries = if let Some(job) = retry_job {
+                                let target = job.copy_destination().expect("copy job");
+                                report
+                                    .failures
+                                    .into_iter()
+                                    .map(
+                                        |Failure {
+                                             item,
+                                             message,
+                                             partial,
+                                         }| {
+                                            let label = format!("{} → {target}", item.0.label());
+                                            let mut job = job.clone();
+                                            if let Job::NetworkCopy { resume, .. } = &mut job {
+                                                *resume = partial.map(|partial| {
+                                                    Arc::new(Mutex::new(Some(partial)))
+                                                });
+                                            }
+                                            (
+                                                message,
+                                                RefCell::new(Some(QueuedCopy {
+                                                    items: vec![item],
+                                                    job,
+                                                    label,
+                                                })),
+                                            )
+                                        },
+                                    )
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let mut history = state.job_history.borrow_mut();
+                            history.push_front(Rc::new(JobHistory {
+                                description,
+                                retries,
+                            }));
+                            history.truncate(20);
+                        }
+                    }
+                    Err(_) => {
+                        state.set_status(
+                            "Фоновая операция прервалась. Проверьте содержимое панелей.",
+                        );
+                        state.show_error(
+                            "Операция прервалась",
+                            "Проверьте исходный каталог и каталог назначения.",
+                            !copying,
+                        );
                     }
                 }
-                Err(_) => {
-                    state.set_status("Фоновая операция прервалась. Проверьте содержимое панелей.");
-                    state.show_error(
-                        "Операция прервалась",
-                        "Проверьте исходный каталог и каталог назначения.",
-                        !copying,
-                    );
-                }
-            }
-            state.update_queue();
-            if !state.start_next_copy() {
-                state.copy_policy.lock().unwrap().take();
-                for (i, pane) in state.panes.iter().enumerate() {
-                    if !pane.loading.get() {
-                        let location = pane.location.borrow().clone();
-                        if let Some(location) = location.filter(|location| {
-                            location.local_path().is_some()
-                                || (remote_changed && location.is_transfer_remote())
-                        }) {
-                            state.load(i, location);
+                state.update_queue();
+                if !state.start_next_copy().await {
+                    state.copy_policy.lock().unwrap().take();
+                    for (i, pane) in state.panes.iter().enumerate() {
+                        if !pane.loading.get() {
+                            let location = pane.location.borrow().clone();
+                            if location.is_some_and(|location| {
+                                location.local_path().is_some()
+                                    || (remote_changed && location.is_transfer_remote())
+                            }) {
+                                state.refresh_panel(i);
+                            }
                         }
                     }
                 }
-            }
+            });
         });
     }
 

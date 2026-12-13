@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
@@ -28,21 +29,25 @@ pub struct Panel {
     pub location: RefCell<Option<Location>>,
     pub pending: RefCell<Option<glib::JoinHandle<()>>>,
     pub request: Cell<u64>,
+    pub navigation_request: Cell<u64>,
     pub loading: Cell<bool>,
+    pub applying_listing: Cell<bool>,
     store: gio::ListStore,
+    rows: RefCell<Vec<StoredRow>>,
     filtered: gtk::FilterListModel,
     show_parent: Cell<bool>,
     scroller: gtk::ScrolledWindow,
     filter_bar: gtk::Box,
     filter_entry: gtk::SearchEntry,
     filter_query: Rc<RefCell<String>>,
+    completion_dirty: Cell<bool>,
     info: gtk::Label,
     indicator: gtk::Label,
 }
 
 enum Row {
     Parent,
-    File(Entry),
+    File(Rc<Entry>),
 }
 
 impl Row {
@@ -58,6 +63,54 @@ impl Row {
             .downcast_ref::<glib::BoxedAnyObject>()
             .is_some_and(|object| matches!(*object.borrow::<Self>(), Self::Parent))
     }
+}
+
+#[derive(Clone)]
+struct StoredRow {
+    entry: Rc<Entry>,
+    object: glib::BoxedAnyObject,
+}
+
+impl StoredRow {
+    fn new(entry: Entry) -> Self {
+        let entry = Rc::new(entry);
+        let object = glib::BoxedAnyObject::new(Row::File(entry.clone()));
+        Self { entry, object }
+    }
+}
+
+struct RowEdit {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+// Keep unchanged runs between sparse edits in the model. If practically the
+// whole listing changed, cap signal emissions and splice the middle just once.
+const MAX_ROW_EDITS: usize = 16;
+
+fn row_edits(
+    old_len: usize,
+    new_len: usize,
+    retained: impl Iterator<Item = (usize, usize)>,
+) -> Vec<RowEdit> {
+    let mut edits = Vec::new();
+    let (mut old_start, mut new_start) = (0, 0);
+    for (old, new) in retained.chain(std::iter::once((old_len, new_len))) {
+        if old_start != old || new_start != new {
+            if edits.len() == MAX_ROW_EDITS {
+                return vec![RowEdit {
+                    old: 0..old_len,
+                    new: 0..new_len,
+                }];
+            }
+            edits.push(RowEdit {
+                old: old_start..old,
+                new: new_start..new,
+            });
+        }
+        (old_start, new_start) = (old + 1, new + 1);
+    }
+    edits
 }
 
 // A refresh compares rows within the same location, so an archive member's
@@ -304,14 +357,18 @@ impl Panel {
             location: RefCell::new(None),
             pending: RefCell::new(None),
             request: Cell::new(0),
+            navigation_request: Cell::new(0),
             loading: Cell::new(false),
+            applying_listing: Cell::new(false),
             store,
+            rows: RefCell::new(Vec::new()),
             filtered,
             show_parent: Cell::new(false),
             scroller,
             filter_bar,
             filter_entry,
             filter_query,
+            completion_dirty: Cell::new(true),
             info,
             indicator,
         }
@@ -375,22 +432,31 @@ impl Panel {
         let had_parent = self.is_parent_row(0);
         let has_parent = self.show_parent.get() && listing.location.parent().is_some();
         let prefix = u32::from(has_parent);
-        // An explicit refresh and a monitor event may read the same directory.
-        // Avoid discarding the focused row if neither its path nor metadata changed.
-        if same
-            && matches!(listing.location, Location::Local(_))
-            && had_parent == has_parent
-            && (self.store.n_items() - prefix) as usize == listing.entries.len()
-            && listing.entries.iter().enumerate().all(|(row, entry)| {
-                self.store
-                    .item(row as u32 + prefix)
-                    .and_downcast::<glib::BoxedAnyObject>()
-                    .is_some_and(|current| current.borrow::<Row>().entry() == Some(entry))
-            })
-        {
+        let unchanged_edges =
+            (same && matches!(listing.location, Location::Local(_)) && had_parent == has_parent)
+                .then(|| {
+                    let rows = self.rows.borrow();
+                    let leading = rows
+                        .iter()
+                        .zip(&listing.entries)
+                        .take_while(|(old, new)| old.entry.as_ref() == *new)
+                        .count();
+                    let trailing = rows[leading..]
+                        .iter()
+                        .rev()
+                        .zip(listing.entries[leading..].iter().rev())
+                        .take_while(|(old, new)| old.entry.as_ref() == *new)
+                        .count();
+                    (leading, trailing)
+                });
+        if unchanged_edges.is_some_and(|(leading, _)| {
+            leading == listing.entries.len() && leading == self.rows.borrow().len()
+        }) {
             return;
         }
-        self.mouse.insert_mode.set(false);
+        self.completion_dirty.set(true);
+        self.applying_listing.set(true);
+        let insert_mode = self.mouse.insert_mode.replace(false);
         let adjustment = self.scroller.vadjustment();
         let scroll = if same { adjustment.value() } else { 0.0 };
         if !same {
@@ -453,29 +519,92 @@ impl Panel {
             }
         }
         drop(new_marks);
-        if !same {
-            self.address.set_text(&listing.location.label());
-        }
         *self.location.borrow_mut() = Some(listing.location);
-        let rows: Vec<_> = has_parent
-            .then_some(Row::Parent)
-            .into_iter()
-            .chain(listing.entries.into_iter().map(Row::File))
-            .map(glib::BoxedAnyObject::new)
-            .collect();
-        self.store.splice(0, self.store.n_items(), &rows);
+        if let Some((leading, trailing)) = unchanged_edges {
+            self.patch_local_rows(listing.entries, prefix, leading, trailing);
+        } else {
+            let rows: Vec<_> = listing.entries.into_iter().map(StoredRow::new).collect();
+            let objects: Vec<_> = has_parent
+                .then(|| glib::BoxedAnyObject::new(Row::Parent))
+                .into_iter()
+                .chain(rows.iter().map(|row| row.object.clone()))
+                .collect();
+            self.store.splice(0, self.store.n_items(), &objects);
+            self.rows.replace(rows);
+        }
         self.selection.set_selection(
             &restore,
             &gtk::Bitset::new_range(0, self.filtered.n_items()),
         );
         self.cursor.set(new_cursor);
+        self.mouse
+            .insert_mode
+            .set(insert_mode && new_cursor.is_some());
+        self.applying_listing.set(false);
         self.update_info();
-        let weak = adjustment.downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(adjustment) = weak.upgrade() {
-                adjustment.set_value(scroll);
-            }
-        });
+        // Let GTK keep the scroll anchor on a retained row. At the very top
+        // show new first rows rather than anchoring to the former first row.
+        if unchanged_edges.is_none() || scroll <= adjustment.lower() + 0.5 {
+            let weak = adjustment.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(adjustment) = weak.upgrade() {
+                    adjustment.set_value(scroll);
+                }
+            });
+        }
+    }
+
+    fn patch_local_rows(&self, entries: Vec<Entry>, prefix: u32, leading: usize, trailing: usize) {
+        let mut rows = self.rows.borrow_mut();
+        let old_end = rows.len() - trailing;
+        let old = &rows[leading..old_end];
+        let new_len = entries.len() - leading - trailing;
+        let mut by_path = HashMap::new();
+        if new_len > 0 {
+            by_path.extend(
+                old.iter().enumerate().filter_map(|(index, row)| {
+                    Some((row.entry.location.local_path()?, (index, row)))
+                }),
+            );
+        }
+        let mut retained = Vec::new();
+        let new: Vec<_> = entries
+            .into_iter()
+            .skip(leading)
+            .take(new_len)
+            .enumerate()
+            .map(|(index, entry)| {
+                if let Some(&(before, row)) = entry
+                    .location
+                    .local_path()
+                    .and_then(|path| by_path.get(path))
+                    .filter(|(_, row)| row.entry.as_ref() == &entry)
+                {
+                    // Unchanged local entries keep their relative order: the
+                    // directory-first/name/path sort key is unchanged as well.
+                    retained.push((before, index));
+                    row.clone()
+                } else {
+                    StoredRow::new(entry)
+                }
+            })
+            .collect();
+        let edits = row_edits(old.len(), new_len, retained.into_iter());
+        for edit in edits.into_iter().rev() {
+            let objects: Vec<_> = new[edit.new].iter().map(|row| row.object.clone()).collect();
+            self.store.splice(
+                prefix + (leading + edit.old.start) as u32,
+                edit.old.len() as u32,
+                &objects,
+            );
+        }
+        rows.splice(leading..old_end, new);
+    }
+
+    pub fn advance_navigation(&self) -> u64 {
+        let generation = self.navigation_request.get().wrapping_add(1);
+        self.navigation_request.set(generation);
+        generation
     }
 
     pub fn select_path(&self, path: &std::path::Path) {
@@ -735,6 +864,7 @@ impl Panel {
     }
 
     pub fn complete_address(&self, include_files: bool) {
+        self.completion_dirty.set(false);
         let model = gtk::ListStore::new(&[String::static_type()]);
         let completion = gtk::EntryCompletion::new();
         completion.set_model(Some(&model));
@@ -751,6 +881,12 @@ impl Panel {
                 continue;
             };
             model.insert_with_values(None, &[(0, &path)]);
+        }
+    }
+
+    pub fn ensure_completion(&self, include_files: bool) {
+        if self.completion_dirty.get() || self.address.completion().is_none() {
+            self.complete_address(include_files);
         }
     }
 
@@ -1113,4 +1249,31 @@ pub(crate) fn size_text(bytes: u64) -> String {
         }
     }
     unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_row_edits_preserve_the_runs_between_changes() {
+        let mut old = Vec::from(["a", "c", "d", "e", "g"]);
+        let new = ["a", "b", "c", "e", "f", "g"];
+        let retained = [(0, 0), (1, 2), (3, 3), (4, 5)];
+        let edits = row_edits(old.len(), new.len(), retained.into_iter());
+        assert_eq!(edits.len(), 3);
+        for edit in edits.into_iter().rev() {
+            old.splice(edit.old, new[edit.new].iter().copied());
+        }
+        assert_eq!(old, new);
+    }
+
+    #[test]
+    fn dense_row_edits_have_a_single_bounded_model_update() {
+        let len = (MAX_ROW_EDITS + 1) * 2;
+        let edits = row_edits(len, len, (1..len).step_by(2).map(|i| (i, i)));
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].old, 0..len);
+        assert_eq!(edits[0].new, 0..len);
+    }
 }

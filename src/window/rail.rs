@@ -1,11 +1,11 @@
 use super::{Commander, context_menu, file_menu, file_shelf, workspaces};
 use crate::{
     files::FileIdentity,
-    locations::{Kind, Location, Place},
+    locations::{Kind, Location, Place, RemoteUri},
     panel::Panel,
 };
 use gtk::{glib, prelude::*};
-use std::{ffi::OsStr, io, path::Path, rc::Rc};
+use std::{cell::RefCell, ffi::OsStr, io, path::Path, rc::Rc};
 
 #[derive(Clone, Copy)]
 enum Tool {
@@ -54,6 +54,11 @@ pub(super) struct Rail {
     pub root: gtk::Box,
     places: [gtk::Button; Place::ALL.len()],
     tools: [gtk::Button; TOOLS.len()],
+    pinned_box: gtk::Box,
+    pinned_separator: gtk::Separator,
+    pinned_buttons: RefCell<Vec<(gtk::Button, RemoteUri)>>,
+    pinned_signature: RefCell<Vec<(String, String)>>,
+    pinned_icon: &'static str,
 }
 
 fn icon_button(icon: &str, size: i32, label: &str) -> gtk::Button {
@@ -107,6 +112,12 @@ impl Rail {
             places_page.append(&button);
             button
         });
+        let pinned_separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+        pinned_separator.set_visible(false);
+        places_page.append(&pinned_separator);
+        let pinned_box = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        pinned_box.set_visible(false);
+        places_page.append(&pinned_box);
         places_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         places_page.append(&workspaces::link_toggle());
         stack.add_named(&places_page, Some("places"));
@@ -134,11 +145,68 @@ impl Rail {
             button.set_tooltip_text(Some(label));
             button.update_property(&[gtk::accessible::Property::Label(label)]);
         });
+        let pinned_icon = if icons.has_icon("folder-remote-symbolic") {
+            "folder-remote-symbolic"
+        } else if icons.has_icon("network-server-symbolic") {
+            "network-server-symbolic"
+        } else {
+            "network-workgroup-symbolic"
+        };
         Self {
             root,
             places,
             tools,
+            pinned_box,
+            pinned_separator,
+            pinned_buttons: RefCell::new(Vec::new()),
+            pinned_signature: RefCell::new(Vec::new()),
+            pinned_icon,
         }
+    }
+
+    pub(super) fn sync_pinned(&self, state: &Rc<Commander>) {
+        let favorites: Vec<_> = state
+            .preferences
+            .settings
+            .network_favorites()
+            .into_iter()
+            .filter(|item| item.pinned)
+            .collect();
+        let signature = favorites
+            .iter()
+            .map(|item| (item.name.clone(), item.last.as_str().into()))
+            .collect::<Vec<(String, String)>>();
+        if *self.pinned_signature.borrow() == signature {
+            return;
+        }
+
+        while let Some(child) = self.pinned_box.first_child() {
+            self.pinned_box.remove(&child);
+        }
+        let mut buttons = Vec::with_capacity(favorites.len());
+        for item in favorites {
+            let tooltip = format!("{} — {}", item.name, item.last.as_str());
+            let button = icon_button(self.pinned_icon, 20, &tooltip);
+            let weak = Rc::downgrade(state);
+            let uri = item.last.clone();
+            button.connect_clicked(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    let i = state.active.get();
+                    if state.can_navigate() && !state.panes[i].loading.get() {
+                        state.navigate(i, Location::Remote(uri.clone()));
+                        state.focus_pane(i);
+                    }
+                }
+            });
+            self.pinned_box.append(&button);
+            buttons.push((button, item.last));
+        }
+        self.pinned_box.set_visible(!buttons.is_empty());
+        self.pinned_separator.set_visible(!buttons.is_empty());
+        *self.pinned_buttons.borrow_mut() = buttons;
+        *self.pinned_signature.borrow_mut() = signature;
+        let current = state.panes[state.active.get()].location.borrow().clone();
+        self.update_buttons(state, current.as_ref());
     }
 
     pub(super) fn update_buttons(&self, state: &Commander, current: Option<&Location>) {
@@ -151,9 +219,17 @@ impl Rail {
                 button.remove_css_class("current-place");
             }
         }
+        for (button, uri) in self.pinned_buttons.borrow().iter() {
+            button.set_sensitive(can_navigate);
+            if current == Some(&Location::Remote(uri.clone())) {
+                button.add_css_class("current-place");
+            } else {
+                button.remove_css_class("current-place");
+            }
+        }
         let pane = &state.panes[state.active.get()];
         let ready = !pane.loading.get();
-        let idle = ready && can_navigate && !state.busy.get();
+        let idle = ready && can_navigate && !state.file_operations_busy();
         let directory = matches!(current, Some(Location::Local(_)));
         let selected = pane.selected_rows();
         let single = (selected.size() == 1)
@@ -189,6 +265,7 @@ impl Rail {
 }
 
 pub(super) fn connect(state: &Rc<Commander>) {
+    state.rail.sync_pinned(state);
     for (index, button) in state.rail.places.iter().enumerate() {
         let weak = Rc::downgrade(state);
         button.connect_clicked(move |_| {
@@ -213,12 +290,7 @@ fn activate(state: &Rc<Commander>, tool: Tool) {
     match tool {
         Tool::Pack => file_menu::activate(state, file_menu::Command::Pack),
         Tool::Extract => file_menu::activate(state, file_menu::Command::Extract),
-        Tool::Refresh => {
-            let location = pane.location.borrow().clone();
-            if let Some(location) = location.filter(|_| !pane.loading.get()) {
-                state.load(i, location);
-            }
-        }
+        Tool::Refresh => state.refresh_panel(i),
         Tool::Shelf => file_shelf::open(state),
         Tool::Context => file_menu::activate(state, file_menu::Command::Context),
         Tool::DesktopLink => desktop_link(state, pane),
@@ -236,7 +308,7 @@ fn activate(state: &Rc<Commander>, tool: Tool) {
 }
 
 fn desktop_link(state: &Rc<Commander>, pane: &Panel) {
-    if state.busy.get() || !state.can_navigate() || pane.loading.get() {
+    if state.file_operations_busy() || !state.can_navigate() || pane.loading.get() {
         return;
     }
     let rows = pane.selected_rows();

@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -10,7 +11,7 @@ use std::{
 
 use super::{Commander, path_label};
 use crate::{
-    locations::Location,
+    locations::{Location, SearchResults},
     search::{
         self, NameMode, ObjectProperty, Query,
         templates::{Filter, Preset},
@@ -463,17 +464,23 @@ pub(super) fn open(state: &Rc<Commander>) {
         .build();
     let templates = templates::build(state, &form, &status, &notebook);
     notebook.append_page(&templates, Some(&gtk::Label::new(Some("Шаблоны поиска"))));
-    let results = gtk::ListBox::new();
+    let labels = gtk::StringList::new(&[]);
+    let selection = gtk::MultiSelection::new(Some(labels.clone()));
+    let results = gtk::ListView::new(Some(selection.clone()), Some(result_factory()));
+    results.update_property(&[gtk::accessible::Property::Label("Результаты поиска")]);
     results.add_css_class("boxed-list");
-    results.set_selection_mode(gtk::SelectionMode::Multiple);
-    results.set_activate_on_single_click(false);
+    results.set_single_click_activate(false);
     let weak = Rc::downgrade(state);
-    let paths = Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
-    let results_root = Rc::new(std::cell::RefCell::new(folder));
-    let entries = paths.clone();
+    let found = Rc::new(RefCell::new(None::<Arc<SearchResults>>));
+    let entries = found.clone();
     let window = dialog.downgrade();
-    let reveal = Rc::new(move |row: i32, new_tab| {
-        let Some(path) = entries.borrow().get(row as usize).cloned() else {
+    let reveal = Rc::new(move |row: u32, new_tab| {
+        let Some(path) = entries
+            .borrow()
+            .as_ref()
+            .and_then(|report| report.paths.get(row as usize))
+            .cloned()
+        else {
             return;
         };
         let (Some(state), Some(window)) = (weak.upgrade(), window.upgrade()) else {
@@ -497,7 +504,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         state.focus_pane(i);
     });
     let activate = Rc::clone(&reveal);
-    results.connect_row_activated(move |_, row| activate(row.index(), false));
+    results.connect_activate(move |_, row| activate(row, false));
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     for (label, new_tab) in [
         ("Показать в панели", false),
@@ -506,41 +513,36 @@ pub(super) fn open(state: &Rc<Commander>) {
         let button = gtk::Button::with_label(label);
         button.set_sensitive(false);
         let invoke = Rc::clone(&reveal);
-        let list = results.downgrade();
+        let selected = selection.clone();
         button.connect_clicked(move |_| {
-            if let Some(list) = list.upgrade() {
-                if let [row] = list.selected_rows().as_slice() {
-                    invoke(row.index(), new_tab);
-                }
+            let rows = selected.selection();
+            if rows.size() == 1 {
+                invoke(rows.minimum(), new_tab);
             }
         });
-        let weak = button.downgrade();
-        results.connect_selected_rows_changed(move |list| {
-            if let Some(button) = weak.upgrade() {
-                button.set_sensitive(list.selected_rows().len() == 1);
-            }
-        });
+        enable_for_selection(&button, &selection, |count| count == 1);
         toolbar.append(&button);
     }
     let copy = gtk::Button::with_label("Скопировать пути");
     copy.set_sensitive(false);
-    let weak = copy.downgrade();
-    results.connect_selected_rows_changed(move |list| {
-        if let Some(button) = weak.upgrade() {
-            button.set_sensitive(!list.selected_rows().is_empty());
-        }
-    });
+    enable_for_selection(&copy, &selection, |count| count != 0);
     let list_ref = results.downgrade();
-    let entries = Rc::clone(&paths);
+    let entries = found.clone();
     copy.connect_clicked(move |_| {
         let Some(list) = list_ref.upgrade() else {
             return;
         };
+        let selected = selection.selection();
+        let Some((rest, first)) = gtk::BitsetIter::init_first(&selected) else {
+            return;
+        };
         let entries = entries.borrow();
-        let text = list
-            .selected_rows()
-            .into_iter()
-            .filter_map(|row| entries.get(row.index() as usize))
+        let Some(report) = entries.as_ref() else {
+            return;
+        };
+        let text = std::iter::once(first)
+            .chain(rest)
+            .filter_map(|row| report.paths.get(row as usize))
             .map(|path| {
                 path.to_str()
                     .filter(|text| !text.contains(['\n', '\r']))
@@ -557,21 +559,15 @@ pub(super) fn open(state: &Rc<Commander>) {
     feed.set_sensitive(false);
     let weak_state = Rc::downgrade(state);
     let window = dialog.downgrade();
-    let feed_paths = paths.clone();
-    let feed_root = results_root.clone();
+    let feed_results = found.clone();
     feed.connect_clicked(move |_| {
         let (Some(state), Some(window)) = (weak_state.upgrade(), window.upgrade()) else {
             return;
         };
-        let paths = feed_paths.borrow().clone();
-        if paths.is_empty() {
+        let Some(results) = feed_results.borrow().clone() else {
             return;
-        }
-        let location = Location::Results(Arc::new(crate::locations::SearchResults {
-            root: feed_root.borrow().clone(),
-            paths,
-        }));
-        if super::preferences::open_in_tab(&state, i, location) {
+        };
+        if super::preferences::open_in_tab(&state, i, Location::Results(results)) {
             window.close();
             state.focus_pane(i);
         }
@@ -587,7 +583,7 @@ pub(super) fn open(state: &Rc<Commander>) {
     area.append(&status);
     area.append(&list);
     area.append(&toolbar);
-    let running = Rc::new(std::cell::RefCell::new(None::<Arc<AtomicBool>>));
+    let running = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     let on_close = running.clone();
     dialog.connect_close_request(move |_| {
         if let Some(cancel) = on_close.borrow().as_ref() {
@@ -621,35 +617,43 @@ pub(super) fn open(state: &Rc<Commander>) {
                 return;
             }
         };
-        while let Some(child) = results.first_child() {
-            results.remove(&child);
-        }
-        paths.borrow_mut().clear();
-        if let Some(root) = query.roots.first() {
-            results_root.replace(if root.is_dir() {
-                root.clone()
-            } else {
-                root.parent().unwrap_or(root).to_owned()
-            });
-        }
+        found.take();
+        labels.splice(0, labels.n_items(), &[]);
         feed.set_sensitive(false);
         start.set_sensitive(false);
         stop.set_sensitive(true);
         status.set_text("Ищу файлы…");
         let cancel = Arc::new(AtomicBool::new(false));
         running.replace(Some(cancel.clone()));
-        let (weak_dialog, status, results, paths, running, start, stop, feed) = (
+        let (weak_dialog, status, labels, found, running, start, stop, feed, folder) = (
             weak_dialog.clone(),
             status.clone(),
-            results.clone(),
-            paths.clone(),
+            labels.clone(),
+            found.clone(),
             running.clone(),
             start.clone(),
             stop.clone(),
             feed.clone(),
+            folder.clone(),
         );
         glib::spawn_future_local(async move {
-            let report = gio::spawn_blocking(move || search::run(query, &cancel)).await;
+            let report = gio::spawn_blocking(move || {
+                let root = query.roots.first().map_or(folder, |root| {
+                    if root.is_dir() {
+                        root.clone()
+                    } else {
+                        root.parent().unwrap_or(root).to_owned()
+                    }
+                });
+                let report = search::run(query, &cancel)?;
+                let labels = report
+                    .paths
+                    .iter()
+                    .map(|path| path_label(path))
+                    .collect::<Vec<_>>();
+                Ok::<_, String>((report, root, labels))
+            })
+            .await;
             running.replace(None);
             if weak_dialog
                 .upgrade()
@@ -660,7 +664,7 @@ pub(super) fn open(state: &Rc<Commander>) {
             start.set_sensitive(true);
             stop.set_sensitive(false);
             match report {
-                Ok(Ok(report)) => {
+                Ok(Ok((report, root, text))) => {
                     status.set_text(&format!(
                         "Найдено: {}. Не прочитано: {}.{}{}",
                         report.paths.len(),
@@ -676,18 +680,15 @@ pub(super) fn open(state: &Rc<Commander>) {
                             ""
                         }
                     ));
-                    for path in &report.paths {
-                        let label = gtk::Label::builder()
-                            .label(path_label(path))
-                            .xalign(0.0)
-                            .ellipsize(pango::EllipsizeMode::Middle)
-                            .margin_top(4)
-                            .margin_bottom(4)
-                            .build();
-                        results.append(&label);
+                    let strings: Vec<_> = text.iter().map(String::as_str).collect();
+                    if !strings.is_empty() {
+                        found.replace(Some(Arc::new(SearchResults {
+                            root,
+                            paths: report.paths,
+                        })));
                     }
-                    feed.set_sensitive(!report.paths.is_empty());
-                    paths.replace(report.paths);
+                    labels.splice(0, 0, &strings);
+                    feed.set_sensitive(!strings.is_empty());
                 }
                 Ok(Err(error)) => status.set_text(&error),
                 Err(_) => status.set_text("Не удалось выполнить поиск."),
@@ -695,6 +696,44 @@ pub(super) fn open(state: &Rc<Commander>) {
         });
     });
     dialog.present();
+}
+
+fn result_factory() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let label = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(pango::EllipsizeMode::Middle)
+            .margin_top(4)
+            .margin_bottom(4)
+            .build();
+        item.set_child(Some(&label));
+    });
+    factory.connect_bind(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let label = item.child().and_downcast::<gtk::Label>().unwrap();
+        let path = item.item().and_downcast::<gtk::StringObject>().unwrap();
+        label.set_text(&path.string());
+    });
+    factory
+}
+
+fn enable_for_selection(
+    button: &gtk::Button,
+    selection: &gtk::MultiSelection,
+    enabled: fn(u64) -> bool,
+) {
+    let weak = button.downgrade();
+    let update = move |selection: &gtk::MultiSelection| {
+        if let Some(button) = weak.upgrade() {
+            button.set_sensitive(enabled(selection.selection().size()));
+        }
+    };
+    let on_selection = update.clone();
+    selection.connect_selection_changed(move |selection, _, _| on_selection(selection));
+    // GtkSelectionModel need not signal selection-changed for removed items.
+    selection.connect_items_changed(move |selection, _, _, _| update(selection));
 }
 
 fn plugins(state: &Rc<Commander>, form: &Rc<Form>) -> gtk::Box {

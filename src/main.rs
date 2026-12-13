@@ -46,11 +46,19 @@ fn main() -> glib::ExitCode {
             );
         }
     });
-    app.connect_activate(|app| {
+    let building = std::rc::Rc::new(std::cell::Cell::new(false));
+    app.connect_activate(move |app| {
         if let Some(window) = app.active_window() {
             window.present();
-        } else {
-            window::build(app);
+        } else if !building.replace(true) {
+            let app = app.clone();
+            let hold = app.hold();
+            let building = building.clone();
+            glib::spawn_future_local(async move {
+                window::build(&app).await;
+                building.set(false);
+                drop(hold);
+            });
         }
     });
     app.run()

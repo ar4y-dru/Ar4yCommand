@@ -49,6 +49,13 @@ impl Location {
                 .is_some_and(|share| !share.is_empty())
     }
 
+    /// Network locations that can be stored in the bookmark list. Unlike a
+    /// transfer location, this also accepts an SMB server root so the user can
+    /// save `smb://nas/` and let GVfs discover the shared folders after login.
+    pub fn is_bookmarkable_remote(&self) -> bool {
+        matches!(self, Self::Remote(uri) if uri.is_bookmarkable())
+    }
+
     pub fn label(&self) -> String {
         match self {
             Self::Local(path) => files::display(path.as_os_str()),
@@ -152,9 +159,21 @@ impl RemoteUri {
     fn is_network_root(&self) -> bool {
         self.0 == NETWORK_URI
     }
+
+    fn is_bookmarkable(&self) -> bool {
+        !self.is_network_root()
+            && self.0 != "smb:///"
+            && (self.0.starts_with("smb://") || self.0.starts_with("sftp://"))
+    }
+}
+
+pub fn synology_drive(home: &Path) -> Option<Location> {
+    let path = home.join("SynologyDrive");
+    path.is_dir().then_some(Location::Local(path))
 }
 
 #[derive(Clone, Copy)]
+
 pub enum Place {
     Home,
     Downloads,
@@ -727,6 +746,31 @@ mod tests {
             Location::Local(PathBuf::from("/"))
         );
         assert!(Place::Network.resolve(home, |_| None).is_network_root());
+    }
+
+    #[test]
+    fn detects_the_synology_drive_sync_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(synology_drive(temp.path()), None);
+        let path = temp.path().join("SynologyDrive");
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(synology_drive(temp.path()), Some(Location::Local(path)));
+    }
+
+    #[test]
+    fn allows_bookmarking_smb_server_roots_but_not_discovery_targets() {
+        for valid in [
+            "smb://server/",
+            "smb://server/Public",
+            "sftp://user@server/home/user",
+        ] {
+            let location = Location::Remote(RemoteUri::parse(valid).unwrap());
+            assert!(location.is_bookmarkable_remote(), "{valid}");
+        }
+        for invalid in ["network:///", "smb:///", "dns-sd://local/"] {
+            let location = Location::Remote(RemoteUri::parse(invalid).unwrap());
+            assert!(!location.is_bookmarkable_remote(), "{invalid}");
+        }
     }
 
     #[test]

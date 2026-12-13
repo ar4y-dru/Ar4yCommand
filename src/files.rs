@@ -106,6 +106,12 @@ impl FileIdentity {
 
 pub fn display(value: &OsStr) -> String {
     use std::fmt::Write;
+    if let Some(text) = value.to_str().filter(|text| {
+        text.bytes()
+            .all(|byte| matches!(byte, b' '..=b'~') && byte != b'\\')
+    }) {
+        return text.to_owned();
+    }
     let mut label = String::new();
     for chunk in value.as_bytes().utf8_chunks() {
         for c in chunk.valid().chars() {
@@ -143,7 +149,8 @@ pub fn scan_within(path: &Path, show_hidden: bool, anchor: Option<&Path>) -> io:
         if !show_hidden && name.as_bytes().starts_with(b".") {
             continue;
         }
-        let metadata = match fs::symlink_metadata(item.path()) {
+        let item_path = item.path();
+        let metadata = match fs::symlink_metadata(&item_path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 vanished += 1;
@@ -166,7 +173,7 @@ pub fn scan_within(path: &Path, show_hidden: bool, anchor: Option<&Path>) -> io:
         rows.push((
             sort_key,
             Entry {
-                location: Location::Local(item.path()),
+                location: Location::Local(item_path),
                 name: label,
                 kind,
                 size: (kind == Kind::File).then_some(metadata.len()),

@@ -310,10 +310,15 @@ impl Store {
     }
 
     // A damaged entry should not hide all the other notes.
-    pub fn load(&self) -> io::Result<(Vec<Note>, usize)> {
+    pub fn load(&self, active: Option<&str>) -> io::Result<(Vec<Note>, usize)> {
         let mut invalid = 0;
         let mut notes = Vec::new();
         for id in self.ids()? {
+            // Scanning can discard obsolete records. Never touch the active
+            // checkpoint until the queue no longer references it.
+            if active == Some(id.as_str()) {
+                continue;
+            }
             match self.load_one(&id) {
                 Ok(Some(mut note)) => {
                     let had_leftovers = !note.leftovers.is_empty();
@@ -394,26 +399,34 @@ pub(super) fn valid_id(id: &str) -> bool {
         })
 }
 
+pub(super) fn read_notes(store: &Store, active: Option<&str>) -> (Vec<Note>, Option<String>) {
+    match store.load(active) {
+        Ok((notes, invalid)) => (
+            notes,
+            (invalid != 0)
+                .then(|| format!("Не удалось прочитать записей восстановления: {invalid}.")),
+        ),
+        Err(error) => (
+            Vec::new(),
+            Some(format!("Не удалось прочитать журнал: {error}")),
+        ),
+    }
+}
+
 impl Commander {
-    pub(super) fn refresh_recovery(&self) {
+    pub(super) async fn refresh_recovery(&self) {
         let Some(store) = &self.queue_store else {
             return;
         };
-        match store.recovery().load() {
-            Ok((mut notes, invalid)) => {
-                // The active job still needs its checkpoint to avoid replay.
-                notes.retain(|note| !store.owns_note(&note.id));
-                self.recovery_notes.replace(notes);
-                self.recovery_warning.replace(
-                    (invalid != 0).then(|| {
-                        format!("Не удалось прочитать записей восстановления: {invalid}.")
-                    }),
-                );
-            }
-            Err(error) => {
-                self.recovery_warning
-                    .replace(Some(format!("Не удалось прочитать журнал: {error}")));
-            }
+        let (recovery, active) = (store.recovery(), store.active_id());
+        if let Ok((notes, warning)) =
+            gio::spawn_blocking(move || read_notes(&recovery, active.as_deref())).await
+        {
+            self.recovery_notes.replace(notes);
+            self.recovery_warning.replace(warning);
+        } else {
+            self.recovery_warning
+                .replace(Some("Сбой фонового чтения журнала.".into()));
         }
     }
 
@@ -481,33 +494,44 @@ impl Commander {
             let state = Rc::downgrade(self);
             let dialog = dialog.downgrade();
             let id = note.id.clone();
-            reviewed.connect_clicked(move |_| {
+            reviewed.connect_clicked(move |button| {
                 let Some(state) = state.upgrade() else { return };
-                let Some(store) = &state.queue_store else {
-                    return;
-                };
-                if store.owns_note(&id) {
-                    return;
-                }
-                let removed = match store.recovery().dismiss(&id) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        state.show_error("Не удалось убрать запись", &error.to_string(), true);
-                        false
+                button.set_sensitive(false);
+                let (task, dialog, id, button) = (
+                    state.clone(),
+                    dialog.clone(),
+                    id.clone(),
+                    button.downgrade(),
+                );
+                state.queue_task(async move {
+                    let Some(store) = &task.queue_store else {
+                        return;
+                    };
+                    if store.owns_note(&id) {
+                        if let Some(button) = button.upgrade() {
+                            button.set_sensitive(true);
+                        }
+                        return;
                     }
-                };
-                if let Some(dialog) = dialog.upgrade() {
-                    dialog.close();
-                }
-                if !state.busy.get() {
-                    state.refresh_recovery();
-                } else if removed {
-                    state
-                        .recovery_notes
-                        .borrow_mut()
-                        .retain(|note| note.id != id);
-                }
-                state.update_queue();
+                    let (recovery, record) = (store.recovery(), id.clone());
+                    let removed = gio::spawn_blocking(move || recovery.dismiss(&record))
+                        .await
+                        .unwrap_or_else(|_| Err(io::Error::other("Сбой фоновой записи журнала.")));
+                    if let Some(dialog) = dialog.upgrade() {
+                        dialog.close();
+                    }
+                    if let Err(error) = &removed {
+                        task.show_error("Не удалось убрать запись", &error.to_string(), true);
+                    }
+                    if !task.busy.get() {
+                        task.refresh_recovery().await;
+                    } else if removed.is_ok() {
+                        task.recovery_notes
+                            .borrow_mut()
+                            .retain(|note| note.id != id);
+                    }
+                    task.update_queue();
+                });
             });
             rows.append(&reviewed);
             rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -551,7 +575,7 @@ mod tests {
             live.stage(Stage::Local(staged.clone()))?;
         }
         let store = store(root.path())?;
-        let (notes, invalid) = store.load()?;
+        let (notes, invalid) = store.load(None)?;
         assert_eq!(invalid, 0);
         let [note] = notes.as_slice() else {
             panic!("missing checkpoint")
@@ -562,7 +586,7 @@ mod tests {
         assert_eq!(note.stages().next(), Some(&Stage::Local(staged.clone())));
         assert!(store.dismiss("../target").is_err());
         store.dismiss(&note.id)?;
-        assert!(store.load()?.0.is_empty());
+        assert!(store.load(None)?.0.is_empty());
         assert_eq!(fs::read(staged)?, b"incomplete");
         assert_eq!(fs::read(target)?, b"original destination");
         Ok(())
@@ -577,7 +601,7 @@ mod tests {
         live.stage(Stage::Local(root.path().join(".ar4y-copy-gone")))?;
         live.after_item(true, false);
         live.finish()?;
-        assert!(store.load()?.0.is_empty());
+        assert!(store.load(None)?.0.is_empty());
 
         let live = store.start("Копирование".into(), 2);
         let uri = RemoteUri::parse("sftp://server/share/.ar4y-copy-example").unwrap();
@@ -587,10 +611,30 @@ mod tests {
         live.before_item("another file".into())?;
         live.after_item(true, false);
         live.finish()?;
-        let (notes, _) = store.load()?;
+        let (notes, _) = store.load(None)?;
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].current, None);
         assert_eq!(notes[0].stages().next(), Some(&Stage::Remote(uri)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_scan_cannot_discard_a_note_owned_by_the_active_queue() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = store(root.path())?;
+        let live = store.start("Копирование".into(), 1);
+        let stage = root.path().join(".ar4y-copy-leftover");
+        live.before_item("file".into())?;
+        live.stage(Stage::Local(stage.clone()))?;
+        fs::create_dir(&stage)?;
+        live.after_item(false, false);
+        live.finish()?;
+        let id = store.ids()?.pop().unwrap();
+        fs::remove_dir(&stage)?;
+        assert!(store.load(Some(&id))?.0.is_empty());
+        assert!(store.load_one(&id)?.is_some());
+        assert!(store.load(None)?.0.is_empty());
+        assert!(store.load_one(&id)?.is_none());
         Ok(())
     }
 
@@ -611,11 +655,11 @@ mod tests {
         let uncertain = store.start("Другая операция".into(), 1);
         uncertain.before_item("uncertain".into())?;
         uncertain.stage(Stage::Local(root.path().join(".ar4y-copy-missing")))?;
-        assert_eq!(store.load()?.0.len(), 2);
+        assert_eq!(store.load(None)?.0.len(), 2);
 
         let published = root.path().join("result");
         fs::rename(partial, &published)?;
-        let (notes, invalid) = store.load()?;
+        let (notes, invalid) = store.load(None)?;
         assert_eq!(invalid, 0);
         assert_eq!(store.ids()?.len(), 1);
         assert_eq!(notes[0].current.as_deref(), Some("uncertain"));
@@ -637,7 +681,7 @@ mod tests {
         }
         assert!(live.before_item("not started".into()).is_err());
         live.finish()?;
-        let (notes, invalid) = store.load()?;
+        let (notes, invalid) = store.load(None)?;
         assert_eq!(invalid, 0);
         assert_eq!(notes[0].checked, MAX_STAGES);
         assert!(notes[0].current.is_none());
@@ -673,7 +717,7 @@ mod tests {
         assert!(report.failures.is_empty());
         assert_eq!(report.done, 1);
         assert_eq!(fs::read(target.join("source"))?, b"complete data");
-        assert!(store.load()?.0.is_empty());
+        assert!(store.load(None)?.0.is_empty());
         Ok(())
     }
 }

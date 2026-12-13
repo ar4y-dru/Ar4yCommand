@@ -291,7 +291,7 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
     for (id, label, open) in [
         (
             "network-favorites",
-            "Избранные подключения…",
+            "Сетевые подключения (SMB, SFTP, Synology NAS)…",
             super::network_favorites::open as fn(&Rc<Commander>),
         ),
         (
@@ -766,6 +766,7 @@ fn update_child(parent: &gtk::CheckButton, weak: &glib::WeakRef<gtk::CheckButton
 }
 
 pub(super) fn apply(state: &Rc<Commander>) {
+    state.rail.sync_pinned(state);
     let p = &state.preferences;
     let font_scale = p.font_scale();
     let mut font_style = String::new();
@@ -1051,19 +1052,18 @@ pub(super) fn location_changed(state: &Rc<Commander>, i: usize) {
         tabs[nav.tab.get()] = location;
     }
     drop(tabs);
-    if p.settings.get(CompletePaths) {
-        pane.complete_address(p.settings.get(CompleteNames));
-    }
     sync_navigation(state, i);
     if updated_favorites {
         sync_navigation(state, 1 - i);
     }
+    state.rail.sync_pinned(state);
 }
 
 pub(super) fn refresh_navigation(state: &Rc<Commander>) {
     for i in 0..2 {
         sync_navigation(state, i);
     }
+    state.rail.sync_pinned(state);
 }
 
 fn sync_navigation(state: &Rc<Commander>, i: usize) {
@@ -1088,6 +1088,10 @@ fn sync_navigation(state: &Rc<Commander>, i: usize) {
                     let location = Location::Local(path);
                     (format!("★ {}", location.label()), location)
                 }))
+                .chain(
+                    crate::locations::synology_drive(&state.home)
+                        .map(|location| ("★ Synology Drive".into(), location)),
+                )
                 .chain(
                     p.settings
                         .network_favorites()
@@ -1361,9 +1365,6 @@ fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
         state.set_status("Командная строка доступна в локальной папке.");
         return;
     };
-    if state.busy.get() {
-        return;
-    }
     let text = entry.text().trim().to_owned();
     if text.is_empty() {
         return;
@@ -1375,6 +1376,9 @@ fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
     let Some((program, args)) = args.split_first() else {
         return;
     };
+    if !state.try_start_file_operation() {
+        return;
+    }
     let (program, args) = (program.clone(), args.to_vec());
     let p = &state.preferences;
     let mut commands = p.commands.borrow_mut();
@@ -1386,7 +1390,6 @@ fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
         p.command.append_text(line);
     }
     entry.set_text("");
-    state.busy.set(true);
     state.update_buttons();
     state.set_status("Выполняется команда…");
     let weak = Rc::downgrade(state);
@@ -1428,5 +1431,6 @@ fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
             Ok(Err(error)) => state.show_error("Командная строка", &error.to_string(), true),
             Err(_) => state.set_status("Команда прервалась."),
         }
+        state.schedule_next_copy();
     });
 }

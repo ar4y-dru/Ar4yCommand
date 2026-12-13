@@ -212,7 +212,7 @@ pub(super) fn remove(state: &Rc<Commander>, i: usize) {
 }
 
 fn confirm(state: &Rc<Commander>, i: usize, request: Request) {
-    if state.busy.get() || state.panes[i].loading.get() {
+    if state.file_operations_busy() || state.panes[i].loading.get() {
         return;
     }
     let entries = state.panes[i].selected_entries();

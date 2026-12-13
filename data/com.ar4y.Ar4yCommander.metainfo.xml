@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.12" date="2026-12-13">
+      <description>
+        <p>Save SMB, SFTP, and Synology NAS connections in Settings and optionally pin them to the center bar. Resume copy queues after restart, refresh and search large folders faster, clear the File Shelf, and preserve selection and scroll position when refreshing panels.</p>
+        <p xml:lang="ru">Сохраняйте подключения SMB, SFTP и Synology NAS в настройках и при необходимости закрепляйте их на центральной панели. Очередь копирования восстанавливается после перезапуска, большие списки и поиск обновляются быстрее, файловую полку можно очистить целиком, а обновление панели сохраняет выделение и позицию прокрутки.</p>
+      </description>
+    </release>
     <release version="0.2.11" date="2026-12-11">
       <description>
         <p>Search with 103 built-in PowerUser templates. Compact panel controls leave more space for files. Switch between shortcuts and file actions in the center bar, set its width, and optionally show a parent-folder row. Open the operation journal from Settings.</p>

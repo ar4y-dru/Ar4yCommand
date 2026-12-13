@@ -493,11 +493,19 @@ pub(super) fn open(state: &Rc<Commander>) {
                                 items: vec![copy.source.clone()],
                             })
                             .collect();
-                        if state.push_copies(tasks).is_ok() {
-                            if let Some(dialog) = dialog.upgrade() {
-                                dialog.close();
-                            }
+                        let dialog = dialog.clone();
+                        if let Some(dialog) = dialog.upgrade() {
+                            dialog.set_sensitive(false);
                         }
+                        state.push_copies(tasks, move |result| {
+                            if let Some(dialog) = dialog.upgrade() {
+                                if result.is_ok() {
+                                    dialog.close();
+                                } else {
+                                    dialog.set_sensitive(true);
+                                }
+                            }
+                        });
                     }
                 },
             ) {
