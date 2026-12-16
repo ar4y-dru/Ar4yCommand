@@ -236,7 +236,8 @@ elif [ "$method" != flatpak ]; then
         opensuse-leap:16.0|opensuse-tumbleweed:*)
             if [ "$modern" = true ] && [ "$arch" = x86_64 ] && has zypper; then
                 kind=suse
-                asset="ar4ycommander-$version-1.$ID.$arch.rpm"
+                suse_id=$(printf '%s' "$ID" | tr - .)
+                asset="ar4ycommander-$version-1.$suse_id.$arch.rpm"
             fi ;;
         arch:*|manjaro:*|endeavouros:*|cachyos:*)
             if [ "$arch" = x86_64 ] && has pacman && [ "$(printf '%s\n' 0.2.6 "$version" | sort -V | head -n 1)" = 0.2.6 ]; then

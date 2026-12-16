@@ -43,9 +43,10 @@ if [ "$1" != arch ]; then
     make build
     version=$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -n1)
     top=$(mktemp -d)
+    suse_id=$(printf '%s' "$ID" | tr - .)
     rpmbuild -bb packaging/opensuse.spec --define "_topdir $top" \
-        --define "project_dir $PWD" --define "release_version $version" --define "suse_id $ID"
-    package="$top/RPMS/x86_64/ar4ycommander-$version-1.$ID.x86_64.rpm"
+        --define "project_dir $PWD" --define "release_version $version" --define "suse_id $suse_id"
+    package="$top/RPMS/x86_64/ar4ycommander-$version-1.$suse_id.x86_64.rpm"
     rpm -Uvh "$package"
     test "$(/usr/bin/ar4ycommander --version)" = "ar4yCommander $version"
     sh install.sh --version "v$version" --print-plan | grep -Fx "suse $(basename "$package")"

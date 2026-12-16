@@ -58,6 +58,6 @@ for distro in manjaro endeavouros cachyos; do
 done
 plan x86_64 pop 24.04 "v$version" "deb ar4ycommander_${version}_amd64.deb"
 plan x86_64 zorin 18.1 "v$version" "deb ar4ycommander_${version}_amd64.deb"
-plan x86_64 opensuse-leap 16.0 "v$version" "suse ar4ycommander-$version-1.opensuse-leap.x86_64.rpm"
-plan x86_64 opensuse-tumbleweed 20261201 "v$version" "suse ar4ycommander-$version-1.opensuse-tumbleweed.x86_64.rpm"
+plan x86_64 opensuse-leap 16.0 "v$version" "suse ar4ycommander-$version-1.opensuse.leap.x86_64.rpm"
+plan x86_64 opensuse-tumbleweed 20261201 "v$version" "suse ar4ycommander-$version-1.opensuse.tumbleweed.x86_64.rpm"
 plan aarch64 unknown '' "v$version" "appimage ar4ycommander-$version-aarch64.AppImage" --appimage
