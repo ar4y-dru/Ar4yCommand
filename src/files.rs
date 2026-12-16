@@ -448,6 +448,7 @@ pub(crate) fn staging_dir(
 pub(crate) struct TransferControl<'a, 'f> {
     pub progress: &'a mut Option<&'f mut CopyProgress<'f>>,
     pub cancelled: &'a dyn Fn() -> bool,
+    pub verify: bool,
     pub record_stage: Option<&'a StageRecorder<'a>>,
 }
 
@@ -722,6 +723,34 @@ pub(crate) fn verify_copied_file(
     Ok(())
 }
 
+fn verify_bytes(
+    input: &File,
+    output: &File,
+    size: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let mut left = vec![0; size.min(256 * 1024) as usize];
+    let mut right = vec![0; left.len()];
+    let mut offset = 0;
+    while offset < size {
+        check_cancel(cancelled)?;
+        let n = (size - offset).min(left.len() as u64) as usize;
+        input.read_exact_at(&mut left[..n], offset)?;
+        output.read_exact_at(&mut right[..n], offset)?;
+        if left[..n] != right[..n] {
+            return Err(io::Error::other(
+                "Содержимое копии отличается от оригинала.",
+            ));
+        }
+        offset += n as u64;
+    }
+    if output.metadata()?.len() != size {
+        return Err(io::Error::other("Размер копии отличается от оригинала."));
+    }
+    Ok(())
+}
+
 fn copy_entry(
     parent: impl AsFd,
     name: &OsStr,
@@ -839,6 +868,7 @@ fn copy_entry(
             let metadata = input.metadata()?;
             // F5 honors the umask. In the private F6 staging tree we restore the mode later.
             let mut output = OpenOptions::new()
+                .read(control.verify)
                 .write(true)
                 .create_new(true)
                 .mode(if tree.moving {
@@ -868,6 +898,11 @@ fn copy_entry(
             }
             check_cancel(control.cancelled)?;
             verify_copied_file(&input, &metadata, copied)?;
+            if control.verify {
+                output.sync_all()?;
+                verify_bytes(&input, &output, copied, control.cancelled)?;
+                verify_copied_file(&input, &metadata, copied)?;
+            }
             if tree.moving {
                 preserve_move_metadata(&input, &output, &metadata)?;
             } else {

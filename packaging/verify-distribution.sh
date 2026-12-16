@@ -27,7 +27,7 @@ case "$1" in
             zypper --non-interactive addrepo --refresh https://downloadcontent.opensuse.org/tumbleweed/repo/oss/ repo-oss
         fi
         for attempt in 1 2 3; do
-            if zypper --non-interactive install --no-recommends cargo rust gcc make pkg-config gtk4-devel libsecret-devel libX11-devel dbus-1-daemon xorg-x11-server-Xvfb xauth xdotool dejavu-fonts libarchive13 bsdtar diffutils; then
+            if zypper --non-interactive install --no-recommends /usr/bin/rpmbuild cargo rust gcc make pkg-config gtk4-devel libsecret-devel libX11-devel dbus-1-daemon xorg-x11-server-Xvfb xauth xdotool dejavu-fonts libarchive13 bsdtar diffutils; then
                 break
             fi
             [ "$attempt" -lt 3 ] || exit 1
@@ -40,8 +40,16 @@ esac
 
 if [ "$1" != arch ]; then
     cargo test --locked
-    cargo build --locked
-    make install PREFIX=/usr RELEASE_BIN="${CARGO_TARGET_DIR:-target}/debug/ar4ycommander"
+    make build
+    version=$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -n1)
+    top=$(mktemp -d)
+    rpmbuild -bb packaging/opensuse.spec --define "_topdir $top" \
+        --define "project_dir $PWD" --define "release_version $version" --define "suse_id $ID"
+    package="$top/RPMS/x86_64/ar4ycommander-$version-1.$ID.x86_64.rpm"
+    rpm -Uvh "$package"
+    test "$(/usr/bin/ar4ycommander --version)" = "ar4yCommander $version"
+    sh install.sh --version "v$version" --print-plan | grep -Fx "suse $(basename "$package")"
+    if [ -d /out ]; then cp "$package" /out/; fi
 fi
 if command -v xvfb-run >/dev/null 2>&1; then
     xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session sh packaging/verify-search-ui.sh /usr/bin/ar4ycommander

@@ -26,16 +26,35 @@ const CUSTOM_DOMAIN: &str = "ar4yCommanderDomain";
 const CREATED_NOTE: &str = "Сетевой пароль ar4yCommander";
 const MAX_KDBX_BYTES: u64 = 64 * 1024 * 1024;
 
-pub(crate) fn lookup_password(
+pub(crate) fn lookup_accounts(
     path: &Path,
     master_password: &str,
     address: &RemoteUri,
-) -> io::Result<Option<NetworkCredential>> {
+) -> io::Result<Vec<NetworkCredential>> {
     let endpoint = Endpoint::parse(address).ok_or_else(invalid)?;
     let db = open_database(path, master_password)?;
-    let Some(entry) = best_entry(&db.root, &endpoint) else {
-        return Ok(None);
-    };
+    let mut matches = Vec::new();
+    visit_entries(&db.root, &mut |entry| {
+        if let Some(score) = entry_score(entry, &endpoint) {
+            if let Ok(account) = read_account(entry) {
+                matches.push((score, account));
+            }
+        }
+    });
+    matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    Ok(matches.into_iter().map(|(_, account)| account).collect())
+}
+
+#[cfg(test)]
+fn lookup_password(
+    path: &Path,
+    master: &str,
+    address: &RemoteUri,
+) -> io::Result<Option<NetworkCredential>> {
+    Ok(lookup_accounts(path, master, address)?.into_iter().next())
+}
+
+fn read_account(entry: &Entry) -> io::Result<NetworkCredential> {
     let password = entry
         .get_password()
         .filter(|value| valid_password(value))
@@ -48,11 +67,11 @@ pub(crate) fn lookup_password(
         .get(CUSTOM_DOMAIN)
         .filter(|value| valid_identity(value))
         .map(str::to_owned);
-    Ok(Some(NetworkCredential {
+    Ok(NetworkCredential {
         username,
         domain,
         password: Zeroizing::new(password.to_owned()),
-    }))
+    })
 }
 
 pub(crate) fn validate_database(path: &Path, master_password: &str) -> io::Result<()> {
@@ -72,15 +91,34 @@ pub(crate) fn store_password(
     {
         return Err(invalid());
     }
-    let mut db = open_or_create_database(path, master_password)?;
+    // Serialize writes from concurrent mounts. Detect external edits separately.
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITER.lock().map_err(|_| invalid())?;
+    let original = snapshot(path)?;
+    let mut db = match original.as_deref() {
+        Some(bytes) => decode(bytes, master_password)?,
+        None => new_database(path)?,
+    };
     let root_url = endpoint.url(credential.username.as_deref(), true);
-    let existing_uuid = best_entry(&db.root, &endpoint).map(|entry| entry.uuid.to_string());
-    if let Some(uuid) = existing_uuid {
-        if let Some(entry) = find_entry_mut(&mut db.root, &uuid) {
-            update_entry(entry, &root_url, credential);
-        } else {
-            add_entry(&mut db, &root_url, credential);
-        }
+    let existing = db
+        .root
+        .groups_mut()
+        .into_iter()
+        .filter(|group| group.name == GROUP_NAME)
+        .flat_map(|group| group.children.iter_mut())
+        .find_map(|node| match node {
+            Node::Entry(entry)
+                if entry.get(CUSTOM_ENDPOINT) == Some(root_url.as_str())
+                    && entry.get_username() == credential.username.as_deref()
+                    && entry.get(CUSTOM_DOMAIN) == credential.domain.as_deref()
+                    && entry.tags.iter().any(|tag| tag == GROUP_NAME) =>
+            {
+                Some(entry)
+            }
+            _ => None,
+        });
+    if let Some(entry) = existing {
+        update_entry(entry, &root_url, credential);
     } else {
         add_entry(&mut db, &root_url, credential);
     }
@@ -91,35 +129,67 @@ pub(crate) fn store_password(
             "Не удалось сохранить базу KeePass. Убедитесь, что это KDBX4 и файл не занят другим приложением.",
         )
     })?;
-    if fs::symlink_metadata(path).is_ok() {
-        backup_database(path)?;
+    if output.len() as u64 > MAX_KDBX_BYTES {
+        return Err(open_error());
     }
-    super::write_private(path, &output)
+    commit_database(path, original.as_deref(), &output)
 }
 
-fn open_or_create_database(path: &Path, master_password: &str) -> io::Result<Database> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => open_database(path, master_password),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let parent = path.parent().ok_or_else(open_error)?;
-            if !path.is_absolute()
-                || !path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("kdbx"))
-                || !fs::metadata(parent).is_ok_and(|meta| meta.is_dir())
-            {
-                return Err(open_error());
+fn commit_database(path: &Path, original: Option<&[u8]>, output: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(open_error)?)?;
+    temp.write_all(output)?;
+    temp.as_file().sync_all()?;
+    if let Some(bytes) = original {
+        let check = || {
+            if snapshot(path)?.as_deref() != Some(bytes) {
+                return Err(io::Error::other(
+                    "База изменена другим приложением. Повторите сохранение.",
+                ));
             }
-            Ok(Database::new(Default::default()))
+            Ok(())
+        };
+        check()?;
+        let backup = |suffix: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            std::path::PathBuf::from(name)
+        };
+        let latest = backup(".ar4yCommander.bak");
+        let previous = backup(".ar4yCommander.bak.1");
+        if let Some(data) = snapshot(&previous)? {
+            super::write_private(&backup(".ar4yCommander.bak.2"), &data)?;
         }
-        Err(_) => Err(open_error()),
+        if let Some(data) = snapshot(&latest)? {
+            super::write_private(&previous, &data)?;
+        }
+        super::write_private(&latest, bytes)?;
+        check()?;
+        temp.persist(path)?;
+    } else {
+        temp.persist_noclobber(path)?;
     }
+    Ok(())
 }
 
-fn backup_database(path: &Path) -> io::Result<()> {
-    let name = path.file_name().ok_or_else(open_error)?;
-    let backup = path.with_file_name(format!("{}.ar4yCommander.bak", name.to_string_lossy()));
+fn new_database(path: &Path) -> io::Result<Database> {
+    let parent = path.parent().ok_or_else(open_error)?;
+    if !path.is_absolute()
+        || !path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("kdbx"))
+        || !fs::metadata(parent).is_ok_and(|meta| meta.is_dir())
+    {
+        return Err(open_error());
+    }
+    Ok(Database::new(Default::default()))
+}
+
+fn snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    if fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
     let file = fs::File::from(
         rustix::fs::open(
             path,
@@ -139,43 +209,19 @@ fn backup_database(path: &Path) -> io::Result<()> {
     if bytes.len() as u64 > MAX_KDBX_BYTES {
         return Err(open_error());
     }
-    super::write_private(&backup, &bytes)
+    Ok(Some(bytes))
 }
 
 fn open_database(path: &Path, master_password: &str) -> io::Result<Database> {
-    let meta = fs::symlink_metadata(path).map_err(|_| open_error())?;
-    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_KDBX_BYTES {
-        return Err(open_error());
-    }
-    let file = fs::File::from(
-        rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| open_error())?,
-    );
-    let mut reader = file.take(MAX_KDBX_BYTES + 1);
+    decode(&snapshot(path)?.ok_or_else(open_error)?, master_password)
+}
+
+fn decode(mut bytes: &[u8], master_password: &str) -> io::Result<Database> {
     Database::open(
-        &mut reader,
+        &mut bytes,
         DatabaseKey::new().with_password(master_password),
     )
     .map_err(|_| open_error())
-}
-
-fn best_entry<'a>(group: &'a Group, endpoint: &Endpoint) -> Option<&'a Entry> {
-    let mut best = None;
-    visit_entries(group, &mut |entry| {
-        if let Some(score) = entry_score(entry, endpoint) {
-            if best
-                .as_ref()
-                .is_none_or(|(best_score, _)| score > *best_score)
-            {
-                best = Some((score, entry));
-            }
-        }
-    });
-    best.map(|(_, entry)| entry)
 }
 
 fn visit_entries<'a>(group: &'a Group, visit: &mut impl FnMut(&'a Entry)) {
@@ -239,21 +285,6 @@ fn uri_score(uri: &glib::Uri, endpoint: &Endpoint) -> Option<usize> {
         return None;
     };
     Some(path_score + usize::from(uri.userinfo().is_some()) * 2)
-}
-
-fn find_entry_mut<'a>(group: &'a mut Group, uuid: &str) -> Option<&'a mut Entry> {
-    for node in &mut group.children {
-        match node {
-            Node::Entry(entry) if entry.uuid.to_string() == uuid => return Some(entry),
-            Node::Group(child) => {
-                if let Some(entry) = find_entry_mut(child, uuid) {
-                    return Some(entry);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 fn add_entry(db: &mut Database, root_url: &str, credential: &NetworkCredential) {
@@ -428,6 +459,17 @@ mod tests {
         assert_eq!(found.username.as_deref(), Some("alice"));
         assert_eq!(found.domain, None);
         assert_eq!(found.password.as_str(), "existing-secret");
+        let mut updated = credential("new");
+        updated.username = Some("alice".into());
+        updated.domain = None;
+        store_password(&path, "master password", &address, &updated)?;
+        let accounts = lookup_accounts(&path, "master password", &address)?;
+        assert_eq!(accounts.len(), 2);
+        assert!(
+            accounts
+                .iter()
+                .any(|a| a.password.as_str() == "existing-secret")
+        );
         Ok(())
     }
 
@@ -441,6 +483,48 @@ mod tests {
         store_password(&path, "master password", &address, &credential("second"))?;
         let found = lookup_password(&path, "master password", &address)?.expect("credential");
         assert_eq!(found.password.as_str(), "second");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_stale_database_and_rotates_three_backups() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("vault.kdbx");
+        commit_database(&path, None, b"a")?;
+        assert!(commit_database(&path, None, b"x").is_err());
+        assert!(commit_database(&path, Some(b"stale"), b"x").is_err());
+        for pair in b"abcde".windows(2) {
+            commit_database(&path, Some(&pair[..1]), &pair[1..])?;
+        }
+        for (suffix, data) in [
+            ("", b"e"),
+            (".ar4yCommander.bak", b"d"),
+            (".ar4yCommander.bak.1", b"c"),
+            (".ar4yCommander.bak.2", b"b"),
+        ] {
+            assert_eq!(
+                fs::read(dir.path().join(format!("vault.kdbx{suffix}")))?,
+                data
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_accounts_on_shared_server() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("vault.kdbx");
+        let address = RemoteUri::parse("smb://nas/share").unwrap();
+        for name in ["alice", "bob"] {
+            let mut account = credential(name);
+            account.username = Some(name.to_string());
+            store_password(&path, "master", &address, &account)?;
+        }
+        let accounts = lookup_accounts(&path, "master", &address)?;
+        assert_eq!(accounts.len(), 2);
+        for account in accounts {
+            assert_eq!(account.username.as_deref(), Some(account.password.as_str()));
+        }
         Ok(())
     }
 }

@@ -35,6 +35,7 @@ fn copy_without_replacing<'f>(
         (&target, DirectoryIdentity::from_path(&target)?),
         CopyIntent::Ordinary,
         &mut TransferControl {
+            verify: true,
             progress,
             cancelled,
             record_stage: None,
@@ -65,6 +66,7 @@ fn copy_conflict_skip_keep_both_and_replace() -> io::Result<()> {
             (&target, identity),
             CopyIntent::Ordinary,
             &mut TransferControl {
+                verify: false,
                 progress: &mut None,
                 cancelled: &|| false,
                 record_stage: None,
@@ -101,6 +103,7 @@ fn shelf_copies_cannot_replace_an_existing_file_or_remember_a_choice() -> io::Re
             (&target, DirectoryIdentity::from_path(&target)?),
             CopyIntent::Shelf,
             &mut TransferControl {
+                verify: false,
                 progress: &mut None,
                 cancelled: &|| false,
                 record_stage: None,
@@ -138,6 +141,7 @@ fn replacement_rejects_changed_target_and_preserves_cancelled_copy() -> io::Resu
         (&target, identity),
         CopyIntent::Ordinary,
         &mut TransferControl {
+            verify: false,
             progress: &mut None,
             cancelled: &|| false,
             record_stage: None,
@@ -161,6 +165,7 @@ fn replacement_rejects_changed_target_and_preserves_cancelled_copy() -> io::Resu
         (&target, identity),
         CopyIntent::Ordinary,
         &mut TransferControl {
+            verify: false,
             progress: &mut Some(&mut progress),
             cancelled: &|| cancelled.get(),
             record_stage: None,
@@ -486,6 +491,7 @@ fn move_publishes_tree_on_same_filesystem() -> io::Result<()> {
         &dst,
         DirectoryIdentity::from_path(&dst)?,
         &mut TransferControl {
+            verify: false,
             progress: &mut None,
             cancelled: &|| false,
             record_stage: None,
@@ -515,6 +521,7 @@ fn move_to_replaced_directory_leaves_source_alone() -> io::Result<()> {
             &target,
             directory,
             &mut TransferControl {
+                verify: false,
                 progress: &mut None,
                 cancelled: &|| false,
                 record_stage: None
@@ -611,6 +618,7 @@ fn cross_device_move_can_be_cancelled_mid_file_without_publishing() -> io::Resul
         target.path(),
         DirectoryIdentity::from_path(target.path())?,
         &mut TransferControl {
+            verify: false,
             progress: &mut Some(&mut update),
             cancelled: &|| cancelled.get(),
             record_stage: None,
@@ -641,6 +649,7 @@ fn cross_device_move_cancelled_after_publication_keeps_both_copies() -> io::Resu
         target.path(),
         DirectoryIdentity::from_path(target.path())?,
         &mut TransferControl {
+            verify: false,
             progress: &mut None,
             cancelled: &|| published.is_file(),
             record_stage: None,
@@ -701,6 +710,7 @@ fn move_copy_preserves_acl_xattrs_permissions_and_links() -> io::Result<()> {
         CopyIntent::Ordinary,
         true,
         &mut TransferControl {
+            verify: false,
             progress: &mut None,
             cancelled: &|| false,
             record_stage: None,
@@ -759,5 +769,20 @@ fn copy_publication_falls_back_to_a_link_without_overwriting() -> io::Result<()>
         io::ErrorKind::AlreadyExists
     );
     assert_eq!(fs::read(&destination)?, b"complete copy");
+    Ok(())
+}
+
+#[test]
+fn detects_corruption_after_first_chunk_and_respects_cancellation() -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let input = tempfile::tempfile()?;
+    let output = tempfile::tempfile()?;
+    let size = 262145;
+    input.set_len(size)?;
+    output.set_len(size)?;
+    verify_bytes(&input, &output, size, &|| false)?;
+    assert!(verify_bytes(&input, &output, size, &|| true).is_err());
+    output.write_all_at(b"x", size - 1)?;
+    assert!(verify_bytes(&input, &output, size, &|| false).is_err());
     Ok(())
 }

@@ -17,6 +17,9 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.14" date="2026-12-16">
+      <description><p>Safer KeePass updates, account selection, queue priorities, background notifications and new Linux packages.</p></description>
+    </release>
     <release version="0.2.13" date="2026-12-13">
       <description>
         <p>Use KeePass for automatic SMB and SFTP password lookup and saving, with Secret Service fallback and database backups. The KeePass master password stays in memory only and is excluded from application backups.</p>

@@ -137,8 +137,11 @@ pub(super) fn open(state: &Rc<Commander>) {
     let keepass_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     keepass_buttons.append(&apply_keepass);
     keepass_buttons.append(&forget_master);
+    let fallback =
+        gtk::CheckButton::with_label("Разрешить резервное хранилище Secret Service для KeePass");
+    fallback.set_active(state.preferences.settings.keepass_fallback());
     let keepass_hint = gtk::Label::builder()
-        .label("Мастер-пароль не сохраняется на диск и запрашивается один раз за сеанс. Если KeePass отключён или база недоступна, используется системное хранилище Secret Service.")
+        .label("Мастер-пароль хранится в памяти 15 минут после разблокировки. При нескольких совпадениях можно выбрать учётную запись.")
         .xalign(0.0)
         .wrap(true)
         .css_classes(["dim-label"])
@@ -328,6 +331,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         let keepass = keepass.clone();
         let keepass_path = keepass_path.clone();
         let feedback = feedback.clone();
+        let fallback = fallback.clone();
         apply_keepass.connect_clicked(move |_| {
             let Some(state) = weak.upgrade() else { return };
             let path_text = keepass_path.text().to_string();
@@ -343,6 +347,7 @@ pub(super) fn open(state: &Rc<Commander>) {
             }
             let settings = &state.preferences.settings;
             settings.set_keepass_database(path.as_deref());
+            settings.set_keepass_fallback(fallback.is_active());
             settings.set_keepass_enabled(keepass.is_active());
             if let Err(error) = settings.save() {
                 feedback.set_text(&error.to_string());
@@ -403,6 +408,7 @@ pub(super) fn open(state: &Rc<Commander>) {
     keepass_row.append(&browse_keepass);
     content.append(&keepass_row);
     content.append(&keepass_buttons);
+    content.append(&fallback);
     content.append(&keepass_hint);
     content.append(&feedback);
     dialog.connect_response(|dialog, _| dialog.close());

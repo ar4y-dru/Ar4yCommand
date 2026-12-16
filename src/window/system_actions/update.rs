@@ -11,6 +11,7 @@ enum Channel {
     Deb,
     Rpm,
     Arch,
+    AppImage,
     Flatpak,
     Source,
 }
@@ -20,38 +21,45 @@ impl Channel {
         if in_flatpak() {
             return Self::Flatpak;
         }
+        if std::env::var_os("APPIMAGE").is_some() {
+            return Self::AppImage;
+        }
         let packaged =
             std::env::current_exe().is_ok_and(|path| path == Path::new("/usr/bin/ar4ycommander"));
         if !packaged {
             return Self::Source;
         }
-        Self::native(
-            std::env::consts::ARCH,
-            glib::os_info("ID").as_deref(),
-            glib::os_info("VERSION_ID").as_deref(),
-        )
-    }
-
-    fn native(arch: &str, id: Option<&str>, release: Option<&str>) -> Self {
-        if !matches!(arch, "x86_64" | "aarch64") {
-            return Self::Source;
-        }
-        match (id, release) {
-            (Some("debian"), Some("12"))
-            | (Some("ubuntu"), Some("24.04"))
-            | (Some("linuxmint"), Some("22")) => Self::Deb,
-            (Some("linuxmint"), Some(release)) if release.starts_with("22.") => Self::Deb,
-            (Some("fedora"), Some("44")) => Self::Rpm,
-            (Some("arch"), _) if arch == "x86_64" => Self::Arch,
+        let output = Command::new("/bin/sh")
+            .args([
+                "-c",
+                include_str!("../../../install.sh"),
+                "install.sh",
+                "--print-plan",
+                "--native",
+                "--version",
+                concat!("v", env!("CARGO_PKG_VERSION")),
+            ])
+            .output();
+        match output {
+            Ok(out) if out.status.success() => Self::from_plan(&out.stdout),
             _ => Self::Source,
         }
     }
 
+    fn from_plan(output: &[u8]) -> Self {
+        match output.split(|b| *b == b' ').next() {
+            Some(b"deb") => Self::Deb,
+            Some(b"rpm" | b"suse") => Self::Rpm,
+            Some(b"arch") => Self::Arch,
+            _ => Self::Source,
+        }
+    }
     fn method(self) -> &'static str {
         match self {
             Self::Deb => "Установка DEB через терминал",
             Self::Rpm => "Установка RPM через терминал",
             Self::Arch => "Установка пакета Arch Linux через терминал",
+            Self::AppImage => "Скачать новый AppImage на странице релиза",
             Self::Flatpak => "Пакет Flatpak на странице релиза",
             Self::Source => "Архив исходников на странице релиза",
         }
@@ -129,7 +137,8 @@ pub(in crate::window) fn open(state: &Rc<Commander>) {
     let Some(window) = state.window.upgrade() else {
         return;
     };
-    let channel = Channel::installed();
+    let channel = Rc::new(Cell::new(Channel::Source));
+    let detected = channel.clone();
     let dialog = gtk::Dialog::builder()
         .transient_for(&window)
         .modal(true)
@@ -168,7 +177,7 @@ pub(in crate::window) fn open(state: &Rc<Commander>) {
         let tag = selection.borrow();
         if let Some(tag) = tag
             .as_deref()
-            .filter(|_| matches!(channel, Channel::Deb | Channel::Rpm | Channel::Arch))
+            .filter(|_| matches!(channel.get(), Channel::Deb | Channel::Rpm | Channel::Arch))
         {
             if let Err(error) = launch_installer(tag) {
                 state.show_error("Не удалось запустить обновление", &error.to_string(), true);
@@ -188,6 +197,12 @@ pub(in crate::window) fn open(state: &Rc<Commander>) {
     dialog.present();
     let dialog = dialog.downgrade();
     glib::spawn_future_local(async move {
+        let channel = detected;
+        channel.set(
+            gio::spawn_blocking(Channel::installed)
+                .await
+                .unwrap_or(Channel::Source),
+        );
         let result = latest().await;
         if !dialog.upgrade().is_some_and(|dialog| dialog.is_visible()) {
             return;
@@ -197,7 +212,7 @@ pub(in crate::window) fn open(state: &Rc<Commander>) {
                 let available = &tag[1..];
                 let newer = version(available) > version(INSTALLED);
                 let summary = if newer {
-                    channel.method()
+                    channel.get().method()
                 } else {
                     "Обновление не требуется"
                 };
@@ -206,11 +221,12 @@ pub(in crate::window) fn open(state: &Rc<Commander>) {
                 ));
                 if newer {
                     release.replace(Some(tag));
-                    let label = if matches!(channel, Channel::Deb | Channel::Rpm | Channel::Arch) {
-                        "Загрузить и установить"
-                    } else {
-                        "Открыть релиз"
-                    };
+                    let label =
+                        if matches!(channel.get(), Channel::Deb | Channel::Rpm | Channel::Arch) {
+                            "Загрузить и установить"
+                        } else {
+                            "Открыть релиз"
+                        };
                     accept.set_label(label);
                     accept.set_sensitive(true);
                 }
@@ -291,28 +307,17 @@ mod tests {
 
     #[test]
     fn native_channels_follow_installer_availability() {
-        for arch in ["x86_64", "aarch64"] {
+        for (prefix, expected) in [
+            ("deb", Channel::Deb),
+            ("rpm", Channel::Rpm),
+            ("suse", Channel::Rpm),
+            ("arch", Channel::Arch),
+            ("other", Channel::Source),
+        ] {
             assert_eq!(
-                Channel::native(arch, Some("linuxmint"), Some("22.3")),
-                Channel::Deb
-            );
-            assert_eq!(
-                Channel::native(arch, Some("debian"), Some("12")),
-                Channel::Deb
-            );
-            assert_eq!(
-                Channel::native(arch, Some("fedora"), Some("44")),
-                Channel::Rpm
+                Channel::from_plan(format!("{prefix} asset").as_bytes()),
+                expected
             );
         }
-        assert_eq!(Channel::native("x86_64", Some("arch"), None), Channel::Arch);
-        assert_eq!(
-            Channel::native("aarch64", Some("arch"), None),
-            Channel::Source
-        );
-        assert_eq!(
-            Channel::native("riscv64", Some("ubuntu"), Some("24.04")),
-            Channel::Source
-        );
     }
 }

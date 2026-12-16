@@ -20,6 +20,8 @@ esac
 EOF
 printf '#!/bin/sh\nexit 1\n' > "$stage/apt-get"
 cp "$stage/apt-get" "$stage/dnf"
+cp "$stage/apt-get" "$stage/zypper"
+chmod +x "$stage/zypper"
 cp "$stage/apt-get" "$stage/pacman"
 chmod +x "$stage/uname" "$stage/apt-get" "$stage/dnf" "$stage/pacman"
 export PATH="$stage:$PATH"
@@ -50,3 +52,12 @@ if TEST_ARCH=aarch64 sh "$stage/install.sh" --print-plan --version v0.2.8 > "$st
     exit 1
 fi
 grep -F 'нет сборок ARM64' "$stage/error"
+
+for distro in manjaro endeavouros cachyos; do
+    plan x86_64 "$distro" '' "v$version" "arch ar4ycommander-$version-1-x86_64.pkg.tar.zst"
+done
+plan x86_64 pop 24.04 "v$version" "deb ar4ycommander_${version}_amd64.deb"
+plan x86_64 zorin 18.1 "v$version" "deb ar4ycommander_${version}_amd64.deb"
+plan x86_64 opensuse-leap 16.0 "v$version" "suse ar4ycommander-$version-1.opensuse-leap.x86_64.rpm"
+plan x86_64 opensuse-tumbleweed 20261201 "v$version" "suse ar4ycommander-$version-1.opensuse-tumbleweed.x86_64.rpm"
+plan aarch64 unknown '' "v$version" "appimage ar4ycommander-$version-aarch64.AppImage" --appimage

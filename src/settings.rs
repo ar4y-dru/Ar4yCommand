@@ -59,6 +59,7 @@ pub enum OptionId {
     TouchIcons,
     SpaceSize,
     ActionSize,
+    VerifyCopy,
     KeepDirectories,
     KeepLayout,
     KeepCommands,
@@ -206,8 +207,14 @@ pub const BEHAVIOR_OPTIONS: &[(&str, &[Item])] = &[
         ],
     ),
     (
-        "Размер каталогов",
+        "Размер каталогов и копирование",
         &[
+            (
+                VerifyCopy,
+                "Сверять локальные копии с оригиналом побайтово",
+                false,
+                None,
+            ),
             (SpaceSize, "Считать размер по пробелу", false, None),
             (
                 ActionSize,
@@ -275,6 +282,7 @@ impl OptionId {
             IconSelection => "icon-selection",
             TouchIcons => "touch-icons",
             SpaceSize => "space-size",
+            VerifyCopy => "verify-copy",
             ActionSize => "action-size",
             KeepDirectories => "remember-directories",
             KeepLayout => "remember-layout",
@@ -353,6 +361,16 @@ impl Settings {
         let _ = self.data.remove_group("Options");
         let _ = self.data.remove_group("Session");
         let _ = self.data.remove_group("Shortcuts");
+    }
+
+    pub fn keepass_fallback(&self) -> bool {
+        self.data
+            .boolean(KEEPASS_GROUP, "SecretServiceFallback")
+            .unwrap_or(true)
+    }
+    pub fn set_keepass_fallback(&self, allowed: bool) {
+        self.data
+            .set_boolean(KEEPASS_GROUP, "SecretServiceFallback", allowed);
     }
 
     pub fn keepass_enabled(&self) -> bool {

@@ -84,9 +84,10 @@ jobs:
       - run: |
           docker run --rm --volume "$PWD:/workspace" --workdir /workspace --env DEBIAN_FRONTEND=noninteractive rust:1.85-bookworm bash -euc '
             apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
-            apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libsecret-1-dev libx11-dev dpkg-dev
+            apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libsecret-1-dev libx11-dev squashfs-tools curl dpkg-dev
             export DIST_DIR=dist-bookworm
             sh packaging/build-deb.sh
+            sh packaging/build-appimage.sh
             version=$(cargo pkgid --locked)
             version=${version##*#}
             version=${version##*@}
@@ -183,10 +184,13 @@ jobs:
       matrix:
         include:
           - id: arch
+            artifact: arch
             image: archlinux:base-devel
           - id: opensuse
+            artifact: tumbleweed
             image: registry.opensuse.org/opensuse/tumbleweed:latest
           - id: opensuse
+            artifact: leap
             image: opensuse/leap:16.0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -209,11 +213,10 @@ jobs:
             fi
             sh packaging/verify-distribution.sh "$TEST_DISTRO"
           '
-      - if: matrix.id == 'arch'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: arch
-          path: dist-arch/*.pkg.tar.zst
+          name: ${{ matrix.artifact }}
+          path: dist-arch/
           if-no-files-found: error
 
   release:

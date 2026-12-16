@@ -21,6 +21,8 @@ pub(super) struct Manager {
 }
 
 struct Session {
+    token: Rc<()>,
+    unlocked: std::time::Instant,
     path: PathBuf,
     master: Zeroizing<String>,
 }
@@ -34,7 +36,7 @@ impl Manager {
         self.session
             .borrow()
             .as_ref()
-            .filter(|session| session.path == path)
+            .filter(|session| session.path == path && session.unlocked.elapsed().as_secs() < 900)
             .map(|session| session.master.clone())
     }
 
@@ -49,14 +51,18 @@ impl Manager {
                 match self.keepass_lookup(window, path, address).await {
                     Ok(Some(credential)) => return Some(credential),
                     Ok(None) => {}
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => return None,
                     Err(error) => warning(
                         window,
                         "KeePass недоступен",
-                        "Пароль будет взят из системного хранилища или запрошен заново.",
+                        "Не удалось получить пароль из выбранной базы.",
                         &error.to_string(),
                     ),
                 }
             }
+        }
+        if settings.keepass_enabled() && !settings.keepass_fallback() {
+            return None;
         }
         lookup_system_password(address).await.ok().flatten()
     }
@@ -99,6 +105,11 @@ impl Manager {
                     Err(error) => keepass_problem = Some(error.to_string()),
                 }
             }
+        }
+        if settings.keepass_enabled() && !settings.keepass_fallback() {
+            return Err(io::Error::other(
+                keepass_problem.unwrap_or_else(|| "Не выбрана база KeePass".into()),
+            ));
         }
         store_system_password(address, credential).await?;
         if let Some(problem) = keepass_problem {
@@ -230,13 +241,43 @@ impl Manager {
             let path_for_read = path.clone();
             let address_for_read = address.clone();
             let result = gio::spawn_blocking(move || {
-                network_keepass::lookup_password(&path_for_read, &master, &address_for_read)
+                network_keepass::lookup_accounts(&path_for_read, &master, &address_for_read)
             })
             .await
             .unwrap_or_else(|_| Err(io::Error::other("Сбой фонового чтения KeePass.")));
             match result {
                 Err(_) if cached && attempt == 0 => self.forget_master(),
-                result => return result,
+                Ok(mut accounts) if accounts.len() > 1 => {
+                    let dialog = gtk::Dialog::builder()
+                        .title("Учётная запись KeePass")
+                        .transient_for(window)
+                        .modal(true)
+                        .build();
+                    let choices = gtk::ComboBoxText::new();
+                    for account in &accounts {
+                        let login = account.username.as_deref().unwrap_or("Без логина");
+                        let label = account.domain.as_deref().map_or_else(
+                            || login.to_owned(),
+                            |domain| format!("{domain} / {login}"),
+                        );
+                        choices.append_text(&label);
+                    }
+                    choices.set_active(Some(0));
+                    dialog.content_area().append(&choices);
+                    dialog.add_button("Ввести вручную", gtk::ResponseType::Cancel);
+                    dialog.add_button("Выбрать", gtk::ResponseType::Accept);
+                    let response = dialog.run_future().await;
+                    dialog.close();
+                    let Some(index) = choices
+                        .active()
+                        .filter(|_| response == gtk::ResponseType::Accept)
+                    else {
+                        return Err(io::Error::from(io::ErrorKind::Interrupted));
+                    };
+                    return Ok(Some(accounts.swap_remove(index as usize)));
+                }
+                Ok(mut accounts) => return Ok(accounts.pop()),
+                Err(error) => return Err(error),
             }
         }
         Err(io::Error::other("KeePass не разблокирован."))
@@ -262,7 +303,26 @@ impl Manager {
             .await
             .unwrap_or_else(|_| Err(io::Error::other("Сбой фоновой проверки KeePass.")));
             if valid.is_ok() {
+                let token = Rc::new(());
+                let weak = Rc::downgrade(self);
+                glib::timeout_add_seconds_local_once(900, {
+                    let token = token.clone();
+                    move || {
+                        if let Some(manager) = weak.upgrade() {
+                            if manager
+                                .session
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|s| Rc::ptr_eq(&s.token, &token))
+                            {
+                                manager.forget_master();
+                            }
+                        }
+                    }
+                });
                 *self.session.borrow_mut() = Some(Session {
+                    token,
+                    unlocked: std::time::Instant::now(),
                     path: path.to_path_buf(),
                     master: master.clone(),
                 });

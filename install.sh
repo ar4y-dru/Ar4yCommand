@@ -144,6 +144,7 @@ prepare_flatpak() {
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --version) [ "$#" -ge 2 ] || fail 'После --version укажите тег, например v0.2.2.'; tag=$2; shift ;;
+        --appimage) method=appimage ;;
         --native) method=native ;;
         --flatpak) method=flatpak ;;
         --download-only) download_only=true ;;
@@ -151,7 +152,7 @@ while [ "$#" -gt 0 ]; do
         --from-build) from_build=true ;;
         --installed-version) [ "$#" -ge 2 ] || fail 'Укажите установленную версию.'; installed_version=$2; shift ;;
         -h|--help)
-            printf '%s\n' 'Использование: sh install.sh [--version vX.Y.Z] [--native | --flatpak] [--download-only | --print-plan] [--installed-version X.Y.Z]'
+            printf '%s\n' 'Использование: sh install.sh [--version vX.Y.Z] [--native | --flatpak | --appimage] [--download-only | --print-plan] [--installed-version X.Y.Z]'
             printf '%s\n' 'Установка локальной сборки: sh install.sh --from-build'
             exit 0 ;;
         *) fail "Неизвестный параметр: $1" ;;
@@ -214,7 +215,13 @@ fi
 
 kind=
 manifest=SHA256SUMS
-if [ "$method" != flatpak ]; then
+modern=false
+if [ "$(printf '%s\n' 0.2.14 "$version" | sort -V | head -n 1)" = 0.2.14 ]; then modern=true; fi
+if [ "$method" = appimage ]; then
+    [ "$modern" = true ] || fail 'AppImage доступен с версии 0.2.14.'
+    kind=appimage
+    asset="ar4ycommander-$version-$arch.AppImage"
+elif [ "$method" != flatpak ]; then
     case "${ID:-}:${VERSION_ID:-}" in
         debian:12)
             if has apt-get; then
@@ -222,11 +229,16 @@ if [ "$method" != flatpak ]; then
                 asset="ar4ycommander_${version}_debian12_${deb_arch}.deb"
                 if [ "$tag" = v0.2.2 ]; then manifest=SHA256SUMS-debian12; fi
             fi ;;
-        ubuntu:24.04|linuxmint:22|linuxmint:22.*)
+        ubuntu:24.04|linuxmint:22|linuxmint:22.*|pop:24.04|zorin:18|zorin:18.*)
             if has apt-get; then kind=deb; asset="ar4ycommander_${version}_${deb_arch}.deb"; fi ;;
         fedora:44)
             if has dnf; then kind=rpm; asset="ar4ycommander-${version}-1.fc44.${arch}.rpm"; fi ;;
-        arch:*)
+        opensuse-leap:16.0|opensuse-tumbleweed:*)
+            if [ "$modern" = true ] && [ "$arch" = x86_64 ] && has zypper; then
+                kind=suse
+                asset="ar4ycommander-$version-1.$ID.$arch.rpm"
+            fi ;;
+        arch:*|manjaro:*|endeavouros:*|cachyos:*)
             if [ "$arch" = x86_64 ] && has pacman && [ "$(printf '%s\n' 0.2.6 "$version" | sort -V | head -n 1)" = 0.2.6 ]; then
                 kind=arch
                 asset="ar4ycommander-${version}-1-x86_64.pkg.tar.zst"
@@ -259,8 +271,9 @@ printf '%s\n' "$hash" | grep -Eq '^[[:xdigit:]]{64}$' || fail "В $manifest не
 fetch --output "$stage/$asset" "$base/$asset"
 (cd "$stage" && printf '%s  %s\n' "$hash" "$asset" | sha256sum -c -)
 
-if [ "$download_only" = true ]; then
+if [ "$download_only" = true ] || [ "$kind" = appimage ]; then
     (set -C; cat "$stage/$asset" > "./$asset") || fail "Не удалось записать $asset. Проверьте, нет ли файла с таким именем."
+    if [ "$kind" = appimage ]; then chmod u+x "./$asset"; fi
     printf 'Сохранён файл %s\n' "$asset"
     exit 0
 fi
@@ -290,6 +303,7 @@ warn_native_launchers() {
 
 case "$kind" in
     deb) as_root apt-get install "$stage/$asset" ;;
+    suse) as_root zypper install "$stage/$asset" ;;
     rpm) as_root dnf install "$stage/$asset" ;;
     arch)
         as_root pacman -U "$stage/$asset"
