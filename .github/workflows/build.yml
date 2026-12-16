@@ -82,6 +82,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          sh packaging/pull-image.sh rust:1.85-bookworm
           docker run --rm --volume "$PWD:/workspace" --workdir /workspace --env DEBIAN_FRONTEND=noninteractive rust:1.85-bookworm bash -euc '
             apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
             apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libsecret-1-dev libx11-dev squashfs-tools curl dpkg-dev
@@ -128,6 +129,7 @@ jobs:
           test -n "$version"
           mkdir -p rpm/SOURCES rpm/output
           git archive --prefix="ar4ycommander-$version/" --format=tar.gz HEAD > "rpm/SOURCES/ar4ycommander-$version.tar.gz"
+          sh packaging/pull-image.sh fedora:44
           docker run --rm --volume "$PWD:/workspace" --env RELEASE_VERSION="$version" fedora:44 bash -euc '
             dnf -y --disablerepo=fedora-cisco-openh264 --setopt=install_weak_deps=False install rpm-build redhat-rpm-config cargo gcc gtk4-devel libsecret-devel libX11-devel make pkgconf-pkg-config xorg-x11-server-Xvfb xorg-x11-xauth xdotool dbus-daemon dejavu-sans-fonts desktop-file-utils weston
             rpmbuild -bb /workspace/packaging/ar4ycommander.spec --define "_topdir /workspace/rpm" --define "release_version $RELEASE_VERSION"
@@ -201,6 +203,7 @@ jobs:
           TEST_DISTRO: ${{ matrix.id }}
         run: |
           mkdir -p dist-arch
+          sh packaging/pull-image.sh "$TEST_IMAGE"
           docker run --rm --volume "$PWD:/src:ro" --volume "$PWD/dist-arch:/out" --env TEST_DISTRO "$TEST_IMAGE" sh -euc '
             mkdir /work
             cd /src
