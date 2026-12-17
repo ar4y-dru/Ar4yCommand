@@ -145,6 +145,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --version) [ "$#" -ge 2 ] || fail 'После --version укажите тег, например v0.2.2.'; tag=$2; shift ;;
         --appimage) method=appimage ;;
+        --binary-archive) method=binary; download_only=true ;;
         --native) method=native ;;
         --flatpak) method=flatpak ;;
         --download-only) download_only=true ;;
@@ -152,7 +153,7 @@ while [ "$#" -gt 0 ]; do
         --from-build) from_build=true ;;
         --installed-version) [ "$#" -ge 2 ] || fail 'Укажите установленную версию.'; installed_version=$2; shift ;;
         -h|--help)
-            printf '%s\n' 'Использование: sh install.sh [--version vX.Y.Z] [--native | --flatpak | --appimage] [--download-only | --print-plan] [--installed-version X.Y.Z]'
+            printf '%s\n' 'Использование: sh install.sh [--version vX.Y.Z] [--native | --flatpak | --appimage | --binary-archive] [--download-only | --print-plan] [--installed-version X.Y.Z]'
             printf '%s\n' 'Установка локальной сборки: sh install.sh --from-build'
             exit 0 ;;
         *) fail "Неизвестный параметр: $1" ;;
@@ -189,7 +190,7 @@ fi
 
 fetch() {
     has curl || fail 'Для загрузки нужен curl.'
-    curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --retry 2 "$@"
+    curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --speed-limit 1 --speed-time 45 --retry 2 "$@"
 }
 
 if [ -z "$tag" ]; then
@@ -217,19 +218,22 @@ kind=
 manifest=SHA256SUMS
 modern=false
 if [ "$(printf '%s\n' 0.2.14 "$version" | sort -V | head -n 1)" = 0.2.14 ]; then modern=true; fi
-if [ "$method" = appimage ]; then
+if [ "$method" = binary ]; then
+    kind=binary
+    asset="ar4ycommander-debian12-$arch.tar.gz"
+elif [ "$method" = appimage ]; then
     [ "$modern" = true ] || fail 'AppImage доступен с версии 0.2.14.'
     kind=appimage
     asset="ar4ycommander-$version-$arch.AppImage"
 elif [ "$method" != flatpak ]; then
     case "${ID:-}:${VERSION_ID:-}" in
-        debian:12)
+        debian:12|linuxmint:21|linuxmint:21.*|ubuntu:22.04|linuxmint:6)
             if has apt-get; then
                 kind=deb
                 asset="ar4ycommander_${version}_debian12_${deb_arch}.deb"
                 if [ "$tag" = v0.2.2 ]; then manifest=SHA256SUMS-debian12; fi
             fi ;;
-        ubuntu:24.04|linuxmint:22|linuxmint:22.*|pop:24.04|zorin:18|zorin:18.*)
+        debian:13|linuxmint:7|ubuntu:24.04|linuxmint:22|linuxmint:22.*|pop:24.04|zorin:18|zorin:18.*)
             if has apt-get; then kind=deb; asset="ar4ycommander_${version}_${deb_arch}.deb"; fi ;;
         fedora:44)
             if has dnf; then kind=rpm; asset="ar4ycommander-${version}-1.fc44.${arch}.rpm"; fi ;;
@@ -245,6 +249,14 @@ elif [ "$method" != flatpak ]; then
                 asset="ar4ycommander-${version}-1-x86_64.pkg.tar.zst"
             fi ;;
     esac
+    # Keep an existing DEB installation on its original ABI after a distro upgrade.
+    if [ -z "$kind" ] && [ -n "$installed_version" ] && has apt-get && has dpkg-query; then
+        depends=$(dpkg-query -W -f='${Status} ${Depends}' ar4ycommander 2>/dev/null || :)
+        case "$depends" in
+            "install ok installed "*libglib2.0-0t64*) kind=deb; asset="ar4ycommander_${version}_${deb_arch}.deb" ;;
+            "install ok installed "*libglib2.0-0*) kind=deb; asset="ar4ycommander_${version}_debian12_${deb_arch}.deb" ;;
+        esac
+    fi
 fi
 if [ -z "$kind" ]; then
     [ "$method" != native ] || fail "Нативный пакет для ${ID:-неизвестного дистрибутива} ${VERSION_ID:-} не предусмотрен."

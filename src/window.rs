@@ -694,6 +694,7 @@ pub async fn build(app: &gtk::Application) {
     state.load(1, Location::Local(right));
     window.present();
     state.focus_pane(0);
+    system_actions::check_updates(&state);
 }
 
 fn style_menu(button: &gtk::MenuButton) {
@@ -796,9 +797,7 @@ impl Commander {
                 state.set_status("Дождитесь сохранения очереди.");
                 glib::Propagation::Stop
             } else if state.system_actions.keep_window_open() {
-                state.set_status(
-                    "Окно должно оставаться открытым до завершения системного таймера.",
-                );
+                state.set_status("Дождитесь завершения обновления, системной команды или таймера.");
                 glib::Propagation::Stop
             } else {
                 let transient = state.transient_queued();

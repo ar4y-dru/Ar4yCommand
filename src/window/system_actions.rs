@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use super::*;
 
 mod network;
-pub(super) use update::open as update;
+pub(super) use update::{check_updates, open as update};
 mod update;
 
 #[derive(Default)]
@@ -12,11 +12,13 @@ pub(super) struct SystemActions {
     network_timer: RefCell<Option<glib::SourceId>>,
     checkpoint: RefCell<Option<(gio::DBusConnection, glib::variant::ObjectPath)>>,
     running: Cell<usize>,
+    checking: Cell<bool>,
+    updating: Cell<bool>,
 }
 
 impl SystemActions {
     pub fn keep_window_open(&self) -> bool {
-        self.running.get() != 0 || self.power_timer.borrow().is_some()
+        self.updating.get() || self.running.get() != 0 || self.power_timer.borrow().is_some()
     }
 }
 

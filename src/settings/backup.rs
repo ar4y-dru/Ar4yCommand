@@ -253,7 +253,10 @@ fn optional<T>(value: Result<T, glib::Error>) -> io::Result<Option<T>> {
 }
 
 fn option_ids() -> impl Iterator<Item = OptionId> {
-    options().map(|&(id, ..)| id)
+    // Automatic installation requires local consent on each device.
+    options()
+        .map(|&(id, ..)| id)
+        .filter(|id| *id != OptionId::AutoInstall)
 }
 
 fn read_list(data: &glib::KeyFile, group: &str, limit: usize) -> io::Result<Vec<String>> {

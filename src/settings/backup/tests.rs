@@ -566,3 +566,15 @@ fn vault_migrates_to_clean_home_without_replacing_a_database() -> io::Result<()>
     assert_eq!(accounts[0].password.as_str(), "synthetic secret");
     Ok(())
 }
+
+#[test]
+fn automatic_installation_requires_local_consent() -> io::Result<()> {
+    let source = source();
+    source.set(OptionId::AutoInstall, true);
+    let text = source.export_backup(layout(), true)?;
+    assert!(!text.contains("auto-install-updates"));
+    let forged = text.replace("[Options]", "[Options]\nauto-install-updates=true");
+    let backup = SettingsBackup::from_bytes(forged.as_bytes())?;
+    assert!(!backup.profile.get(OptionId::AutoInstall));
+    Ok(())
+}

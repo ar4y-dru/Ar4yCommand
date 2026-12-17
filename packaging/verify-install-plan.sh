@@ -61,3 +61,16 @@ plan x86_64 zorin 18.1 "v$version" "deb ar4ycommander_${version}_amd64.deb"
 plan x86_64 opensuse-leap 16.0 "v$version" "suse ar4ycommander-$version-1.opensuse.leap.x86_64.rpm"
 plan x86_64 opensuse-tumbleweed 20261201 "v$version" "suse ar4ycommander-$version-1.opensuse.tumbleweed.x86_64.rpm"
 plan aarch64 unknown '' "v$version" "appimage ar4ycommander-$version-aarch64.AppImage" --appimage
+
+plan x86_64 linuxmint 21.3 "v$version" "deb ar4ycommander_${version}_debian12_amd64.deb"
+plan x86_64 linuxmint 22.3 "v$version" "deb ar4ycommander_${version}_amd64.deb" --native
+plan x86_64 linuxmint 6 "v$version" "deb ar4ycommander_${version}_debian12_amd64.deb"
+plan x86_64 debian 13 "v$version" "deb ar4ycommander_${version}_amd64.deb"
+plan x86_64 unknown 1 "v$version" "binary ar4ycommander-debian12-x86_64.tar.gz" --binary-archive
+
+# Updating an existing DEB on an unlisted release should retain its ABI.
+printf 'ID=linuxmint\nVERSION_ID=99\n' > "$stage/os-release"
+printf '#!/bin/sh\necho "install ok installed libglib2.0-0t64 (>= 2.66)"\n' > "$stage/dpkg-query"
+chmod +x "$stage/dpkg-query"
+TEST_ARCH=x86_64 sh "$stage/install.sh" --print-plan --native --version "v$version" --installed-version 0.2.14 |
+    grep -Fx "deb ar4ycommander_${version}_amd64.deb"
