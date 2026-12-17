@@ -75,7 +75,19 @@ impl SettingsBackup {
     }
 
     fn write_at(path: &Path, data: &[u8], settings_path: &Path) -> io::Result<()> {
-        check_file_size(data.len(), EncryptedBackup::is_encrypted(data))?;
+        if EncryptedBackup::has_vault(data) {
+            if data.len() >= encrypted::VAULT_LIMIT {
+                return Err(invalid());
+            }
+        } else {
+            check_file_size(data.len(), EncryptedBackup::is_encrypted(data))?;
+        }
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("kdbx"))
+        {
+            return Err(invalid());
+        }
         let parent = path.parent().ok_or_else(invalid)?.canonicalize()?;
         let name = path.file_name().ok_or_else(invalid)?;
         if settings_path.file_name() == Some(name)
@@ -113,11 +125,25 @@ impl SettingsBackup {
         if !meta.is_file() {
             return Err(io::Error::other("Выберите обычный файл резервной копии."));
         }
-        check_file_size(usize::try_from(meta.len()).unwrap_or(usize::MAX), true)?;
+        let mut file = file;
         let mut bytes = Vec::new();
-        file.take(encrypted::MAX_ENCRYPTED_BYTES as u64)
-            .read_to_end(&mut bytes)?;
-        check_file_size(bytes.len(), EncryptedBackup::is_encrypted(&bytes))?;
+        (&mut file).take(64).read_to_end(&mut bytes)?;
+        let vault = EncryptedBackup::has_vault(&bytes);
+        let limit = if vault {
+            encrypted::VAULT_LIMIT
+        } else {
+            encrypted::MAX_ENCRYPTED_BYTES
+        };
+        if meta.len() >= limit as u64 {
+            return Err(invalid());
+        }
+        file.take(limit as u64).read_to_end(&mut bytes)?;
+        if bytes.len() >= limit {
+            return Err(invalid());
+        }
+        if !vault {
+            check_file_size(bytes.len(), EncryptedBackup::is_encrypted(&bytes))?;
+        }
         Ok(bytes)
     }
 
@@ -149,6 +175,18 @@ impl SettingsBackup {
             profile,
             includes_network,
         })
+    }
+
+    pub fn attach_vault(&self, path: &Path) -> io::Result<()> {
+        if !self.includes_network
+            || super::valid_keepass_path(path.to_str().ok_or_else(invalid)?).is_none()
+        {
+            return Err(invalid());
+        }
+        self.profile.set_keepass_database(Some(path));
+        self.profile.set_keepass_fallback(false);
+        self.profile.set_keepass_enabled(true);
+        Ok(())
     }
 
     pub fn includes_network(&self) -> bool {
@@ -285,6 +323,9 @@ fn project(source: &Settings, network: bool) -> io::Result<Settings> {
     profile.set_favorites(favorites.iter().map(|path| path.as_path()));
 
     if network {
+        if let Some(value) = optional(data.boolean("KeePass", "SecretServiceFallback"))? {
+            profile.set_keepass_fallback(value);
+        }
         let enabled = optional(data.boolean("KeePass", "enabled"))?;
         let database = optional(data.string("KeePass", "database"))?;
         if let Some(database) = database.as_ref() {

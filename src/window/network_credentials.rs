@@ -74,6 +74,53 @@ impl Manager {
         address: &RemoteUri,
         credential: &NetworkCredential,
     ) -> io::Result<()> {
+        if !settings.password_store_chosen() {
+            let Some(provider) = choose_provider(window).await else {
+                return Ok(());
+            };
+            match provider {
+                0..=2 => {
+                    let path = match provider {
+                        0 => network_keepass::default_path(),
+                        1 => {
+                            let Some(path) =
+                                super::network_favorites::choose_keepass_database(window, true)
+                                    .await
+                            else {
+                                return Ok(());
+                            };
+                            path
+                        }
+                        _ => {
+                            let Some(path) =
+                                super::network_favorites::choose_keepass_database(window, false)
+                                    .await
+                            else {
+                                return Ok(());
+                            };
+                            path
+                        }
+                    };
+                    if provider == 2 || (provider == 0 && path.try_exists()?) {
+                        if self.ensure_master(window, &path).await?.is_none() {
+                            return Ok(());
+                        }
+                    } else if !self.create(window, &path).await? {
+                        return Ok(());
+                    }
+                    settings.set_keepass_database(Some(&path));
+                    settings.set_keepass_enabled(true);
+                    settings.set_keepass_fallback(false);
+                }
+                3 => {
+                    store_system_password(address, credential).await?;
+                    settings.set_keepass_enabled(false);
+                    return settings.save();
+                }
+                _ => return Ok(()),
+            }
+            settings.save()?;
+        }
         let mut keepass_problem = None;
         if settings.keepass_enabled() {
             if let Some(path) = settings.keepass_database() {
@@ -121,6 +168,28 @@ impl Manager {
             );
         }
         Ok(())
+    }
+
+    pub(super) async fn create(
+        self: &Rc<Self>,
+        window: &gtk::ApplicationWindow,
+        path: &Path,
+    ) -> io::Result<bool> {
+        if crate::settings::valid_keepass_path(path.to_str().unwrap_or_default()).is_none() {
+            return Err(io::Error::other(
+                "Выберите локальный файл с расширением .kdbx.",
+            ));
+        }
+        let Some(master) = ask_master_password(window, path, true).await? else {
+            return Ok(false);
+        };
+        let key = master.clone();
+        let target = path.to_owned();
+        gio::spawn_blocking(move || network_keepass::create_database(&target, &key))
+            .await
+            .map_err(|_| io::Error::other("Не удалось создать базу."))??;
+        self.remember(path, &master);
+        Ok(true)
     }
 
     pub(super) async fn unlock(
@@ -219,9 +288,14 @@ impl Manager {
         if save_requested.get() {
             let credential = supplied.borrow().clone();
             if let Some(credential) = credential {
-                self.store(settings, window, address, &credential)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                if let Err(error) = self.store(settings, window, address, &credential).await {
+                    warning(
+                        window,
+                        "Пароль не сохранён",
+                        "Подключение установлено. Проверьте настройки хранилища.",
+                        &error.to_string(),
+                    );
+                }
             }
         }
         Ok(())
@@ -283,7 +357,33 @@ impl Manager {
         Err(io::Error::other("KeePass не разблокирован."))
     }
 
-    async fn ensure_master(
+    pub(super) fn remember(self: &Rc<Self>, path: &Path, master: &Zeroizing<String>) {
+        let token = Rc::new(());
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_seconds_local_once(900, {
+            let token = token.clone();
+            move || {
+                if let Some(manager) = weak.upgrade() {
+                    if manager
+                        .session
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|s| Rc::ptr_eq(&s.token, &token))
+                    {
+                        manager.forget_master();
+                    }
+                }
+            }
+        });
+        *self.session.borrow_mut() = Some(Session {
+            token,
+            unlocked: std::time::Instant::now(),
+            path: path.to_path_buf(),
+            master: master.clone(),
+        });
+    }
+
+    pub(super) async fn ensure_master(
         self: &Rc<Self>,
         window: &gtk::ApplicationWindow,
         path: &std::path::Path,
@@ -292,7 +392,7 @@ impl Manager {
             return Ok(Some(master));
         }
         for _ in 0..3 {
-            let Some(master) = ask_master_password(window, path).await? else {
+            let Some(master) = ask_master_password(window, path, false).await? else {
                 return Ok(None);
             };
             let path_for_validate = path.to_path_buf();
@@ -303,29 +403,7 @@ impl Manager {
             .await
             .unwrap_or_else(|_| Err(io::Error::other("Сбой фоновой проверки KeePass.")));
             if valid.is_ok() {
-                let token = Rc::new(());
-                let weak = Rc::downgrade(self);
-                glib::timeout_add_seconds_local_once(900, {
-                    let token = token.clone();
-                    move || {
-                        if let Some(manager) = weak.upgrade() {
-                            if manager
-                                .session
-                                .borrow()
-                                .as_ref()
-                                .is_some_and(|s| Rc::ptr_eq(&s.token, &token))
-                            {
-                                manager.forget_master();
-                            }
-                        }
-                    }
-                });
-                *self.session.borrow_mut() = Some(Session {
-                    token,
-                    unlocked: std::time::Instant::now(),
-                    path: path.to_path_buf(),
-                    master: master.clone(),
-                });
+                self.remember(path, &master);
                 return Ok(Some(master));
             }
             warning(
@@ -346,19 +424,70 @@ fn apply_credential(operation: &gio::MountOperation, credential: &NetworkCredent
     operation.set_password_save(gio::PasswordSave::Never);
 }
 
-async fn ask_master_password(
+async fn choose_provider(window: &gtk::ApplicationWindow) -> Option<u32> {
+    let dialog = gtk::Dialog::builder()
+        .title("Хранение паролей SMB и SFTP")
+        .transient_for(window)
+        .modal(true)
+        .default_width(460)
+        .build();
+    let content = dialog.content_area();
+    content.set_spacing(10);
+    content.set_margin_top(16);
+    content.set_margin_bottom(16);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
+    let list = gtk::ComboBoxText::new();
+    for label in [
+        "Встроенная база KeePass",
+        "Создать базу KeePass в другой папке…",
+        "Подключить существующую базу KeePass…",
+        "Системное хранилище Secret Service",
+    ] {
+        list.append_text(label);
+    }
+    list.set_active(Some(0));
+    content.append(&list);
+    content.append(&gtk::Label::builder().wrap(true).xalign(0.0).label(format!("Выбор сохранится для следующих подключений. KeePassXC устанавливать не требуется.\nВстроенная база — {}",network_keepass::default_path().display())).build());
+    if gio::AppInfo::default_for_uri_scheme("appstream").is_some() {
+        content.append(&gtk::LinkButton::with_label(
+            "appstream://org.keepassxc.KeePassXC",
+            "KeePassXC в магазине приложений",
+        ));
+    }
+    dialog.add_button("Не сохранять", gtk::ResponseType::Cancel);
+    dialog.add_button("Продолжить", gtk::ResponseType::Accept);
+    let answer = dialog.run_future().await;
+    dialog.close();
+    list.active()
+        .filter(|_| answer == gtk::ResponseType::Accept)
+}
+
+pub(super) async fn ask_master_password(
     window: &gtk::ApplicationWindow,
     path: &std::path::Path,
+    creating: bool,
 ) -> io::Result<Option<Zeroizing<String>>> {
     let dialog = gtk::Dialog::builder()
-        .title("Мастер-пароль KeePass")
+        .title(if creating {
+            "Создать базу KeePass"
+        } else {
+            "Мастер-пароль KeePass"
+        })
         .transient_for(window)
         .modal(true)
         .default_width(440)
         .build();
     dialog.add_button("Отмена", gtk::ResponseType::Cancel);
     dialog
-        .add_button("Разблокировать", gtk::ResponseType::Accept)
+        .add_button(
+            if creating {
+                "Создать"
+            } else {
+                "Разблокировать"
+            },
+            gtk::ResponseType::Accept,
+        )
         .add_css_class("suggested-action");
     dialog.set_default_response(gtk::ResponseType::Accept);
     let content = dialog.content_area();
@@ -384,15 +513,39 @@ async fn ask_master_password(
         .build();
     password.update_property(&[gtk::accessible::Property::Label("Мастер-пароль KeePass")]);
     let note = gtk::Label::builder()
-        .label("Пароль хранится только в памяти до закрытия приложения.")
+        .label(if creating {
+            "Не менее 12 символов. Без мастер-пароля восстановить базу нельзя."
+        } else {
+            "Мастер-пароль остаётся в памяти до 15 минут."
+        })
         .xalign(0.0)
         .wrap(true)
         .build();
     content.append(&detail);
     content.append(&password);
+    let repeat = gtk::PasswordEntry::builder()
+        .placeholder_text("Повторите мастер-пароль")
+        .activates_default(true)
+        .build();
+    if creating {
+        content.append(&repeat);
+    }
     content.append(&note);
     password.grab_focus();
-    let response = dialog.run_future().await;
+    let response = loop {
+        let answer = dialog.run_future().await;
+        if answer != gtk::ResponseType::Accept || !creating {
+            break answer;
+        }
+        if password.text().chars().count() < 12 || password.text().len() > 1024 {
+            note.set_text("Введите не менее 12 символов и не более 1024 байтов.");
+        } else if password.text() != repeat.text() {
+            note.set_text("Пароли не совпадают.");
+        } else {
+            break answer;
+        }
+    };
+    repeat.set_text("");
     let master = (response == gtk::ResponseType::Accept)
         .then(|| password.text().to_string())
         .filter(|password| !password.is_empty() && password.len() <= 1024)

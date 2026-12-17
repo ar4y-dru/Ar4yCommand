@@ -3,7 +3,7 @@ set -eu
 
 case "$1" in
     arch)
-        pacman -Syu --noconfirm --needed rust gtk4 libsecret pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive desktop-file-utils weston
+        pacman -Syu --noconfirm --needed rust gtk4 gvfs gvfs-smb libsecret pkgconf libx11 dbus xorg-server-xvfb xorg-xauth xdotool ttf-dejavu libarchive desktop-file-utils weston
         useradd --create-home archbuilder
         build_dir=$(mktemp -d)
         trap 'rm -rf -- "$build_dir"' EXIT

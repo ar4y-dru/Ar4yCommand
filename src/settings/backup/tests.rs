@@ -502,3 +502,67 @@ fn backup_files_are_private_and_cannot_overwrite_the_active_config() -> io::Resu
     assert!(SettingsBackup::read_bytes(&copy).is_err());
     Ok(())
 }
+
+#[test]
+fn vault_migrates_to_clean_home_without_replacing_a_database() -> io::Result<()> {
+    use crate::settings::{NetworkCredential, network_keepass as vault};
+    use zeroize::Zeroizing;
+    let old = tempfile::tempdir()?;
+    let new = tempfile::tempdir()?;
+    let database = old.path().join("passwords.kdbx");
+    let master = "synthetic vault master";
+    let profile = source();
+    assert!(!profile.password_store_chosen());
+    vault::create_database(&database, master)?;
+    assert!(vault::create_database(&database, master).is_err());
+    let server = profile.network_favorites().remove(0).root;
+    vault::store_password(
+        &database,
+        master,
+        &server,
+        &NetworkCredential {
+            username: Some("login".into()),
+            domain: None,
+            password: Zeroizing::new("synthetic secret".into()),
+        },
+    )?;
+    profile.set_keepass_database(Some(&database));
+    profile.set_keepass_enabled(true);
+    let sealed =
+        EncryptedBackup::seal_vault(&profile.export_backup(layout(), true)?, &database, master)?;
+    let file = new.path().join("copy.ar4ybackup");
+    SettingsBackup::write_at(&file, &sealed, &old.path().join("settings.ini"))?;
+    drop(old);
+    let mut sealed = SettingsBackup::read_bytes(&file)?;
+    for private in [master, "nas.example", "synthetic secret"] {
+        assert!(
+            !sealed
+                .windows(private.len())
+                .any(|w| w == private.as_bytes())
+        );
+    }
+    assert!(EncryptedBackup::open_vault(&sealed, "wrong").is_err());
+    let (raw, bytes) = EncryptedBackup::open_vault(&sealed, master)?;
+    *sealed.last_mut().unwrap() ^= 1;
+    assert!(EncryptedBackup::open_vault(&sealed, master).is_err());
+    let backup = SettingsBackup::from_bytes(raw.as_bytes())?;
+    let target = new.path().join("passwords.kdbx");
+    let path = vault::restore_vault(&target, &bytes)?;
+    assert_eq!(path, target);
+    assert_ne!(vault::restore_vault(&target, b"other")?, target);
+    assert_eq!(
+        std::fs::metadata(&path)?.permissions().mode() & 0o777,
+        0o600
+    );
+    backup.attach_vault(&path)?;
+    let dest = settings("");
+    let config = new.path().join("settings.ini");
+    dest.import_backup_at(&backup, true, &config)?;
+    let restored = settings(&fs::read_to_string(config)?);
+    assert!(restored.keepass_enabled() && !restored.keepass_fallback());
+    assert_eq!(restored.keepass_database(), Some(path.clone()));
+    let folder = restored.network_favorites().remove(0).last;
+    let accounts = vault::lookup_accounts(&path, master, &folder)?;
+    assert_eq!(accounts[0].password.as_str(), "synthetic secret");
+    Ok(())
+}

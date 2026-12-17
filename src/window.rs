@@ -132,16 +132,7 @@ impl Job {
                 .map_err(|error| JobError::Other(error.to_string()))?;
         }
         let mut update = |name: &std::ffi::OsStr, copied, total| {
-            let mut current = progress.file.lock().unwrap();
-            if copied == 0 {
-                *current = Some(FileProgress {
-                    name: files::display(name),
-                    copied,
-                    total,
-                });
-            } else if let Some(file) = current.as_mut() {
-                file.copied = copied;
-            }
+            progress.update_local(name, copied, total);
         };
         let record_stage =
             |path: &Path| progress.record_stage(recovery::Stage::Local(path.to_owned()));
@@ -236,6 +227,9 @@ struct JobHistory {
 
 #[derive(Default)]
 struct JobProgress {
+    rate_limit: Arc<AtomicUsize>,
+    transferred: std::sync::atomic::AtomicU64,
+    pace: Mutex<Option<std::time::Instant>>,
     verify_copy: bool,
     cancelled: AtomicBool,
     pause: Mutex<bool>,
@@ -427,6 +421,9 @@ struct Commander {
     progress: gtk::ProgressBar,
     current_copy: gtk::Label,
     file_progress: gtk::ProgressBar,
+    rate_limit: Arc<AtomicUsize>,
+    transfer_menu: gtk::MenuButton,
+    power_after: gtk::CheckButton,
     queue_button: gtk::MenuButton,
     queue_rows: gtk::Box,
     pause: gtk::Button,
@@ -592,6 +589,8 @@ pub async fn build(app: &gtk::Application) {
     queue_button.set_popover(Some(&queue_popover));
     let transfer_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     transfer_bar.append(&progress);
+    let (transfer_menu, rate_limit, power_after) = operations::transfer_options();
+    transfer_bar.append(&transfer_menu);
     transfer_bar.append(&queue_button);
     transfer_bar.append(&pause);
     transfer_bar.append(&cancel);
@@ -631,6 +630,9 @@ pub async fn build(app: &gtk::Application) {
         progress,
         current_copy,
         file_progress,
+        transfer_menu,
+        rate_limit,
+        power_after,
         queue_button,
         queue_rows,
         pause,

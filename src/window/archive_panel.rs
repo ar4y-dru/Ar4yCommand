@@ -164,16 +164,7 @@ pub(super) fn copy(
                 target,
                 &|| progress.interrupted(),
                 &mut |name, copied, total| {
-                    let mut file = progress.file.lock().unwrap();
-                    if copied == 0 {
-                        *file = Some(FileProgress {
-                            name: files::display(name),
-                            copied,
-                            total,
-                        });
-                    } else if let Some(file) = file.as_mut() {
-                        file.copied = copied;
-                    }
+                    progress.update_local(name, copied, total);
                 },
                 Some(&|path| progress.record_stage(recovery::Stage::Local(path.to_owned()))),
             )?);

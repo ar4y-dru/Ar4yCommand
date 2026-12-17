@@ -141,6 +141,14 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
     button
 }
 
+pub(super) fn offer_poweroff(state: &Rc<Commander>) {
+    activate(
+        state,
+        "Копирование завершено. Выключить компьютер?",
+        Action::System(&["systemctl", "poweroff"]),
+    );
+}
+
 fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
     let system = &state.system_actions;
     if matches!(action, Action::CancelPower) {

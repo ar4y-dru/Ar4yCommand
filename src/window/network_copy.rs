@@ -176,9 +176,7 @@ fn upload_local_file(
             return Err("Сервер не подтвердил запись всего блока.".into());
         }
         copied += size as u64;
-        if let Some(file) = progress.file.lock().unwrap().as_mut() {
-            file.copied = copied;
-        }
+        progress.update_bytes(copied, None);
     }
     output
         .close(cancellable)
@@ -276,12 +274,10 @@ fn stage_tree(
                             if progress.interrupted() {
                                 return;
                             }
-                            if let Some(file) = progress.file.lock().unwrap().as_mut() {
-                                file.copied = copied.max(0) as u64;
-                                if total > 0 {
-                                    file.total = total as u64;
-                                }
-                            }
+                            progress.update_bytes(
+                                copied.max(0) as u64,
+                                (total > 0).then_some(total as u64),
+                            );
                         }),
                     )
                     .map_err(|error| error.to_string())?;

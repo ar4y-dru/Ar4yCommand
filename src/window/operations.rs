@@ -1,4 +1,94 @@
 use super::*;
+use std::time::Instant;
+
+pub(super) fn transfer_options() -> (gtk::MenuButton, Arc<AtomicUsize>, gtk::CheckButton) {
+    let limit = Arc::new(AtomicUsize::new(0));
+    let button = gtk::MenuButton::builder()
+        .icon_name("preferences-system-symbolic")
+        .tooltip_text("Параметры передачи")
+        .visible(false)
+        .build();
+    let options = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    options.set_margin_top(12);
+    options.set_margin_start(12);
+    options.set_margin_end(12);
+    options.set_margin_bottom(12);
+    options.append(&gtk::Label::new(Some("Лимит, МиБ/с (0 — без ограничения)")));
+    let rate = gtk::SpinButton::with_range(0.0, 10240.0, 1.0);
+    let value = limit.clone();
+    rate.connect_value_changed(move |rate| {
+        value.store(rate.value_as_int() as usize, Ordering::Relaxed)
+    });
+    options.append(&rate);
+    let power = gtk::CheckButton::with_label("Предложить выключение после успешной очереди");
+    power.set_visible(
+        std::env::var_os("FLATPAK_ID").is_none() && !Path::new("/.flatpak-info").exists(),
+    );
+    options.append(&power);
+    button.set_popover(Some(&gtk::Popover::builder().child(&options).build()));
+    (button, limit, power)
+}
+
+impl JobProgress {
+    pub(super) fn update_local(&self, name: &std::ffi::OsStr, copied: u64, total: u64) {
+        if copied == 0 {
+            self.file.lock().unwrap().replace(FileProgress {
+                name: files::display(name),
+                copied,
+                total,
+            });
+        } else {
+            self.update_bytes(copied, None);
+        }
+    }
+
+    pub(super) fn update_bytes(&self, copied: u64, total: Option<u64>) {
+        let delta = {
+            let mut guard = self.file.lock().unwrap();
+            let Some(file) = guard.as_mut() else {
+                return;
+            };
+            let delta = copied.saturating_sub(file.copied);
+            file.copied = copied;
+            if let Some(total) = total {
+                file.total = total;
+            }
+            delta
+        };
+        self.transferred.fetch_add(delta, Ordering::Relaxed);
+        // Pace worker callbacks without holding the UI progress lock.
+        let mut clock = self.pace.lock().unwrap();
+        let now = Instant::now();
+        let start = clock.unwrap_or(now);
+        loop {
+            let rate = self.rate_limit.load(Ordering::Relaxed);
+            if rate == 0 || self.interrupted() {
+                break;
+            }
+            let target = Duration::from_secs_f64(delta as f64 / (rate as f64 * 1048576.0));
+            let wait = target.saturating_sub(start.elapsed());
+            if wait.is_zero() {
+                break;
+            }
+            std::thread::sleep(wait.min(Duration::from_millis(40)));
+        }
+        *clock = Some(Instant::now());
+    }
+}
+
+fn progress_text(fraction: f64, remaining: u64, speed: f64, paused: bool) -> String {
+    let mut label = format!("Текущий файл: {:.0}%", fraction * 100.0);
+    if paused {
+        label.push_str(" · Пауза");
+    } else if speed > 0.0 {
+        label.push_str(&format!(" · {:.2} МиБ/с", speed / 1048576.0));
+        if remaining > 0 {
+            let seconds = (remaining as f64 / speed).ceil() as u64;
+            label.push_str(&format!(" · осталось {}:{:02}", seconds / 60, seconds % 60));
+        }
+    }
+    label
+}
 
 impl Commander {
     pub(super) fn enqueue_copy(self: &Rc<Self>, job: Job, items: Vec<JobItem>, name: &str) {
@@ -200,6 +290,30 @@ impl Commander {
         rows.set_margin_bottom(12);
         rows.set_margin_start(12);
         rows.set_margin_end(12);
+        if self.copying.get() || self.has_waiting_copy() {
+            let status = if self.paused.get() {
+                "Пауза"
+            } else {
+                "Копирование"
+            };
+            let summary = gtk::Label::builder()
+                .label(format!(
+                    "{status} · Ожидают: {}",
+                    self.copy_queue.borrow().len()
+                ))
+                .xalign(0.0)
+                .build();
+            rows.append(&summary);
+            for job in self.copy_queue.borrow().iter() {
+                rows.append(
+                    &gtk::Label::builder()
+                        .label(&job.label)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .build(),
+                );
+            }
+        }
         self.append_recovery(&rows, &dialog);
         for entry in self.job_history.borrow().iter() {
             let label = gtk::Label::builder()
@@ -376,6 +490,8 @@ impl Commander {
         let transferring = copying || matches!(&job, Job::Move { .. });
         let remote_changed = copying || matches!(&job, Job::Remote(_));
         self.copying.set(copying);
+        self.transfer_menu.set_visible(transferring);
+        self.power_after.set_sensitive(copying);
         let count = items.len();
         let files = items
             .iter()
@@ -396,6 +512,7 @@ impl Commander {
         self.update_buttons();
         let durable = active.is_some();
         let progress = Arc::new(JobProgress {
+            rate_limit: self.rate_limit.clone(),
             verify_copy: self
                 .preferences
                 .settings
@@ -442,6 +559,8 @@ impl Commander {
         });
         let updates = progress.clone();
         let weak = Rc::downgrade(self);
+        let mut sample = (Instant::now(), 0);
+        let mut speed = 0.0;
         let timer = glib::timeout_add_local(Duration::from_millis(100), move || {
             let Some(state) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -459,6 +578,12 @@ impl Commander {
                 summary.push_str(&format!(" · Файлов в текущем объекте: {staged_files}"));
             }
             state.progress.set_text(Some(&summary));
+            let elapsed = sample.0.elapsed().as_secs_f64();
+            if elapsed >= 0.5 {
+                let bytes = updates.transferred.load(Ordering::Relaxed);
+                speed = bytes.saturating_sub(sample.1) as f64 / elapsed;
+                sample = (Instant::now(), bytes);
+            }
             let file = updates.file.lock().unwrap();
             if let Some(file) = &*file {
                 let fraction = if file.total == 0 {
@@ -468,9 +593,12 @@ impl Commander {
                 };
                 state.current_copy.set_text(&file.name);
                 state.file_progress.set_fraction(fraction);
-                state
-                    .file_progress
-                    .set_text(Some(&format!("Текущий файл: {:.0}%", fraction * 100.0)));
+                state.file_progress.set_text(Some(&progress_text(
+                    fraction,
+                    file.total.saturating_sub(file.copied),
+                    speed,
+                    state.paused.get(),
+                )));
             }
             glib::ControlFlow::Continue
         });
@@ -495,6 +623,17 @@ impl Commander {
                 state.refresh_recovery().await;
                 state.cancel.disconnect(cancel_handler);
                 state.cancel.set_visible(false);
+                state.transfer_menu.set_visible(false);
+                if !copying
+                    || !result.as_ref().is_ok_and(|r| {
+                        !r.cancelled
+                            && r.failures.is_empty()
+                            && r.skipped == 0
+                            && r.journal_error.is_none()
+                    })
+                {
+                    state.power_after.set_active(false);
+                }
                 state.progress.set_visible(false);
                 state.current_copy.set_visible(false);
                 state.file_progress.set_visible(false);
@@ -617,6 +756,18 @@ impl Commander {
                 }
                 state.update_queue();
                 if !state.start_next_copy().await {
+                    if !state.has_waiting_copy() && state.power_after.is_active() {
+                        state.power_after.set_active(false);
+                        let owner = Rc::downgrade(&state);
+                        glib::idle_add_local_once(move || {
+                            if let Some(state) = owner
+                                .upgrade()
+                                .filter(|s| !s.file_operations_busy() && !s.has_waiting_copy())
+                            {
+                                system_actions::offer_poweroff(&state);
+                            }
+                        });
+                    }
                     state.copy_policy.lock().unwrap().take();
                     for (i, pane) in state.panes.iter().enumerate() {
                         if !pane.loading.get() {
@@ -680,5 +831,39 @@ impl Commander {
             dialog.close();
         });
         dialog.present();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn speed_respects_resume_offsets_and_eta() {
+        let job = JobProgress::default();
+        job.file.lock().unwrap().replace(FileProgress {
+            name: "resume".into(),
+            total: 600,
+            copied: 400,
+        });
+        job.update_bytes(500, None);
+        job.update_bytes(500, None);
+        assert_eq!(job.transferred.load(Ordering::Relaxed), 100);
+        assert!(progress_text(0.5, 65, 1.0, false).contains("1:05"));
+        assert!(!progress_text(0.5, 65, 1.0, true).contains("1:05"));
+    }
+
+    #[test]
+    fn limit_can_be_cancelled_mid_chunk() {
+        let job = Arc::new(JobProgress::default());
+        job.rate_limit.store(1, Ordering::Relaxed);
+        job.update_local(std::ffi::OsStr::new("x"), 0, 4194304);
+        let worker = job.clone();
+        let start = Instant::now();
+        let thread = std::thread::spawn(move || worker.update_bytes(4194304, None));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!thread.is_finished());
+        job.cancel();
+        thread.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(3));
     }
 }

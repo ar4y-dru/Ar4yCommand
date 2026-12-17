@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use super::{Commander, apply, workspaces};
 use crate::{
     files,
-    settings::{EncryptedBackup, OptionId, SettingsBackup, restore_passwords},
+    settings::{EncryptedBackup, OptionId, SettingsBackup, network_keepass, restore_passwords},
     window::shortcuts,
 };
 
@@ -65,6 +65,33 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         "Включить пароли избранных подключений",
         Some(&network),
     );
+    let vault_path = weak.upgrade().and_then(|state| {
+        let config = &state.preferences.settings;
+        config
+            .keepass_database()
+            .filter(|_| config.keepass_enabled())
+    });
+    let vault = choice(
+        &options,
+        "Включить всю базу KeePass, включая записи других приложений",
+        Some(&network),
+    );
+    vault.set_visible(vault_path.is_some());
+    if vault_path.is_some() {
+        passwords.set_label(Some("Включить пароли из Secret Service"));
+        let other = passwords.clone();
+        vault.connect_toggled(move |vault| {
+            if vault.is_active() {
+                other.set_active(false);
+            }
+        });
+        let other = vault.clone();
+        passwords.connect_toggled(move |button| {
+            if button.is_active() {
+                other.set_active(false);
+            }
+        });
+    }
     passwords.set_tooltip_text(Some("Копия будет зашифрована отдельным паролем."));
     prompt
         .add_button("Выбрать файл…", gtk::ResponseType::Accept)
@@ -76,7 +103,7 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         return;
     }
     let include_network = network.is_active();
-    let include_passwords = passwords.is_active();
+    let include_passwords = passwords.is_active() || vault.is_active();
     let path = match choose_file(window, gtk::FileChooserAction::Save, include_passwords).await {
         Ok(Some(path)) => path,
         Ok(None) => return,
@@ -89,6 +116,37 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         Ok(data) => data,
         Err(error) => return failure(window, EXPORT, "Не удалось сохранить копию", &error),
     };
+    if vault.is_active() {
+        let Some(source) = vault_path else {
+            return;
+        };
+        let master = match state
+            .network_credentials
+            .ensure_master(window, &source)
+            .await
+        {
+            Ok(Some(key)) => key,
+            Ok(None) => return,
+            Err(e) => return failure(window, EXPORT, "Не удалось открыть базу", &e),
+        };
+        let result = gio::spawn_blocking(move || {
+            let bytes = EncryptedBackup::seal_vault(&data, &source, &master)?;
+            SettingsBackup::write(&path, &bytes)
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::Error::other("Сбой экспорта.")));
+        match result {
+            Ok(()) => message(
+                window,
+                EXPORT,
+                "Зашифрованная копия сохранена",
+                "Настройки, сетевые адреса и вся база KeePass защищены мастер-паролем этой базы.",
+                gtk::MessageType::Info,
+            ),
+            Err(error) => failure(window, EXPORT, "Не удалось сохранить копию", &error),
+        }
+        return;
+    }
     drop(state);
     let label = files::display(path.as_os_str());
     let mut count = 0;
@@ -160,6 +218,7 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         Ok(None) => return,
         Err(error) => return failure(window, IMPORT, "Не удалось прочитать копию", &error),
     };
+    let input = path.clone();
     let result = gio::spawn_blocking(move || SettingsBackup::read_bytes(&path))
         .await
         .unwrap_or_else(|_| Err(io::Error::other("Не удалось открыть файл.")));
@@ -170,7 +229,32 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         Ok(data) => data,
         Err(error) => return failure(window, IMPORT, "Не удалось прочитать копию", &error),
     };
-    let (backup, passwords) = if EncryptedBackup::is_encrypted(&data) {
+    let mut vault = None;
+    let (backup, passwords) = if EncryptedBackup::has_vault(&data) {
+        let key =
+            match crate::window::network_credentials::ask_master_password(window, &input, false)
+                .await
+            {
+                Ok(Some(key)) => key,
+                Ok(None) => return,
+                Err(error) => return failure(window, IMPORT, "Введите мастер-пароль", &error),
+            };
+        let master = key.clone();
+        let result = gio::spawn_blocking(move || EncryptedBackup::open_vault(&data, &master))
+            .await
+            .unwrap_or_else(|_| Err(io::Error::other("Сбой чтения копии.")));
+        match result.and_then(|(profile, bytes)| {
+            Ok((SettingsBackup::from_bytes(profile.as_bytes())?, bytes))
+        }) {
+            Ok((backup, bytes)) => {
+                vault = Some((key, bytes));
+                (backup, Vec::new())
+            }
+            Err(error) => {
+                return failure(window, IMPORT, "Не удалось открыть копию KeePass", &error);
+            }
+        }
+    } else if EncryptedBackup::is_encrypted(&data) {
         let Some(passphrase) = ask_passphrase(window, false).await else {
             return;
         };
@@ -207,7 +291,16 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     );
     let (network, restore) = if backup.includes_network() {
         let options = options_box(&prompt);
-        let network = choice(&options, "Восстановить сетевые адреса", None);
+        let network = choice(
+            &options,
+            if vault.is_some() {
+                "Восстановить сетевые адреса и базу KeePass в новый файл"
+            } else {
+                "Восстановить сетевые адреса"
+            },
+            None,
+        );
+        network.set_active(vault.is_some());
         let restore = (!passwords.is_empty()).then(|| {
             choice(
                 &options,
@@ -238,11 +331,32 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     };
     let preferences = &state.preferences;
     let settings = &preferences.settings;
+    let include_network = network.is_some_and(|choice| choice.is_active());
+    let mut restored = None;
+    if let Some((master, bytes)) = vault.filter(|_| include_network) {
+        let result = gio::spawn_blocking(move || {
+            network_keepass::restore_vault(&network_keepass::default_path(), &bytes)
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::Error::other("Сбой записи базы.")));
+        let path = match result {
+            Ok(path) => path,
+            Err(error) => return failure(window, IMPORT, "Не удалось восстановить базу", &error),
+        };
+        if let Err(error) = backup.attach_vault(&path) {
+            return failure(window, IMPORT, "Не удалось подключить базу", &error);
+        }
+        restored = Some((path, master));
+    }
     let unique = settings.get(OptionId::Unique);
-    if let Err(error) =
-        settings.import_backup(&backup, network.is_some_and(|choice| choice.is_active()))
-    {
+    if let Err(error) = settings.import_backup(&backup, include_network) {
         return failure(window, IMPORT, "Не удалось восстановить настройки", &error);
+    }
+    if include_network {
+        state.network_credentials.forget_master();
+    }
+    if let Some((path, key)) = &restored {
+        state.network_credentials.remember(path, key);
     }
     workspaces::reload_saved(&state);
     shortcuts::refresh(&state);
@@ -255,6 +369,9 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         "Настройки применены. Режим одного экземпляра изменится при следующем запуске."
     }
     .to_owned();
+    if let Some((path, _)) = restored {
+        detail.push_str(&format!("\nБаза KeePass подключена: {}", path.display()));
+    }
     drop(state);
     let mut kind = gtk::MessageType::Info;
     if restore.is_some_and(|choice| choice.is_active()) {

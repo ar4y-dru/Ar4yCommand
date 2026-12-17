@@ -74,6 +74,53 @@ fn read_account(entry: &Entry) -> io::Result<NetworkCredential> {
     })
 }
 
+pub(crate) fn default_path() -> std::path::PathBuf {
+    glib::user_data_dir().join("ar4ycommander/passwords.kdbx")
+}
+
+pub(crate) fn validated_snapshot(path: &Path, master: &str) -> io::Result<Vec<u8>> {
+    let bytes = snapshot(path)?.ok_or_else(open_error)?;
+    validate_bytes(&bytes, master)?;
+    Ok(bytes)
+}
+
+pub(crate) fn validate_bytes(bytes: &[u8], master: &str) -> io::Result<()> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_KDBX_BYTES {
+        return Err(open_error());
+    }
+    decode(bytes, master).map(drop)
+}
+
+pub(crate) fn create_database(path: &Path, master: &str) -> io::Result<()> {
+    if master.chars().count() < 12 || master.len() > 1024 {
+        return Err(invalid());
+    }
+    fs::create_dir_all(path.parent().ok_or_else(open_error)?)?;
+    let db = new_database(path)?;
+    let mut output = Vec::new();
+    db.save(&mut output, DatabaseKey::new().with_password(master))
+        .map_err(|_| open_error())?;
+    commit_database(path, None, &output)
+}
+
+pub(crate) fn restore_vault(path: &Path, bytes: &[u8]) -> io::Result<std::path::PathBuf> {
+    let dir = path.parent().ok_or_else(open_error)?;
+    fs::create_dir_all(dir)?;
+    for index in 0..1000 {
+        let target = if index == 0 {
+            path.to_owned()
+        } else {
+            dir.join(format!("passwords-restored-{index}.kdbx"))
+        };
+        match commit_database(&target, None, bytes) {
+            Ok(()) => return Ok(target),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(open_error())
+}
+
 pub(crate) fn validate_database(path: &Path, master_password: &str) -> io::Result<()> {
     open_database(path, master_password).map(drop)
 }

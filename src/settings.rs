@@ -373,6 +373,12 @@ impl Settings {
             .set_boolean(KEEPASS_GROUP, "SecretServiceFallback", allowed);
     }
 
+    pub fn password_store_chosen(&self) -> bool {
+        self.data
+            .has_key(KEEPASS_GROUP, KEEPASS_ENABLED_KEY)
+            .unwrap_or(false)
+    }
+
     pub fn keepass_enabled(&self) -> bool {
         self.data
             .boolean(KEEPASS_GROUP, KEEPASS_ENABLED_KEY)
@@ -765,7 +771,7 @@ impl Settings {
     }
 }
 
-fn valid_keepass_path(value: &str) -> Option<PathBuf> {
+pub(crate) fn valid_keepass_path(value: &str) -> Option<PathBuf> {
     let path = Path::new(value);
     (value.len() <= 4096
         && !value.chars().any(char::is_control)

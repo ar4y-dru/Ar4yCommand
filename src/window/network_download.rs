@@ -126,9 +126,7 @@ fn pump(
             .ok_or(PumpError::Length)?;
         output.write_all(&buffer[..n]).map_err(PumpError::Output)?;
         *bytes = next;
-        if let Some(file) = progress.file.lock().unwrap().as_mut() {
-            file.copied = *bytes;
-        }
+        progress.update_bytes(*bytes, None);
     }
 }
 

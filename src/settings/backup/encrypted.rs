@@ -12,6 +12,8 @@ use super::{SettingsBackup, check_file_size, check_size, invalid};
 use crate::settings::SavedPassword;
 
 pub(super) const MAX_ENCRYPTED_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const VAULT_LIMIT: usize = 66 * 1024 * 1024;
+const VAULT: &[u8] = b"ar4yCommander encrypted backup 2\n";
 const FAMILY: &[u8] = b"ar4yCommander encrypted backup ";
 const MAGIC: &[u8] = b"ar4yCommander encrypted backup 1\n";
 const SALT_BYTES: usize = 16;
@@ -48,16 +50,6 @@ impl EncryptedBackup {
         {
             return Err(invalid());
         }
-        let mut salt = [0u8; SALT_BYTES];
-        let mut nonce = [0u8; NONCE_BYTES];
-        OsRng.try_fill_bytes(&mut salt).map_err(|_| unavailable())?;
-        OsRng
-            .try_fill_bytes(&mut nonce)
-            .map_err(|_| unavailable())?;
-        let mut header = MAGIC.to_vec();
-        header.extend_from_slice(&salt);
-        header.extend_from_slice(&nonce);
-
         let mut payload = Zeroizing::new(Vec::new());
         serde_json::to_writer(
             &mut *payload,
@@ -67,7 +59,56 @@ impl EncryptedBackup {
             },
         )
         .map_err(|_| invalid())?;
-        check_file_size(header.len() + payload.len() + TAG_BYTES, true)?;
+        Self::encrypt(payload, passphrase, MAGIC)
+    }
+
+    pub fn has_vault(bytes: &[u8]) -> bool {
+        bytes.starts_with(VAULT)
+    }
+
+    pub fn seal_vault(settings: &str, path: &std::path::Path, master: &str) -> io::Result<Vec<u8>> {
+        if !SettingsBackup::from_bytes(settings.as_bytes())?.includes_network() {
+            return Err(invalid());
+        }
+        let vault = crate::settings::network_keepass::validated_snapshot(path, master)?;
+        let mut payload = Zeroizing::new(Vec::new());
+        payload.extend_from_slice(&(settings.len() as u32).to_le_bytes());
+        payload.extend_from_slice(settings.as_bytes());
+        payload.extend_from_slice(&vault);
+        Self::encrypt(payload, master, VAULT)
+    }
+
+    pub fn open_vault(data: &[u8], master: &str) -> io::Result<(String, Vec<u8>)> {
+        let payload = Self::decrypt(data, master, VAULT)?;
+        let size =
+            u32::from_le_bytes(payload.get(..4).ok_or_else(invalid)?.try_into().unwrap()) as usize;
+        check_size(size)?;
+        let settings = std::str::from_utf8(payload.get(4..4 + size).ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if !SettingsBackup::from_bytes(settings.as_bytes())?.includes_network() {
+            return Err(invalid());
+        }
+        let vault = &payload[4 + size..];
+        crate::settings::network_keepass::validate_bytes(vault, master)?;
+        Ok((settings.to_owned(), vault.to_vec()))
+    }
+
+    fn encrypt(
+        mut payload: Zeroizing<Vec<u8>>,
+        passphrase: &str,
+        magic: &[u8],
+    ) -> io::Result<Vec<u8>> {
+        let mut salt = [0u8; SALT_BYTES];
+        let mut nonce = [0u8; NONCE_BYTES];
+        OsRng.try_fill_bytes(&mut salt).map_err(|_| unavailable())?;
+        OsRng
+            .try_fill_bytes(&mut nonce)
+            .map_err(|_| unavailable())?;
+        let mut header = magic.to_vec();
+        header.extend_from_slice(&salt);
+        header.extend_from_slice(&nonce);
+
+        Self::check_length(header.len() + payload.len() + TAG_BYTES, magic)?;
         cipher(passphrase, &salt)?
             .encrypt_in_place(XNonce::from_slice(&nonce), &header, &mut *payload)
             .map_err(|_| unavailable())?;
@@ -78,8 +119,26 @@ impl EncryptedBackup {
     // This half can run off the GTK thread. KeyFile parsing and credential
     // scope validation are performed before offering the Import button.
     pub fn open(data: &[u8], passphrase: &str) -> io::Result<(String, Vec<SavedPassword>)> {
-        check_file_size(data.len(), true)?;
-        if !data.starts_with(MAGIC) {
+        let ciphertext = Self::decrypt(data, passphrase, MAGIC)?;
+        let decoded: Payload<String, Vec<SavedPassword>> =
+            serde_json::from_slice(&ciphertext).map_err(|_| invalid())?;
+        check_size(decoded.settings.len())?;
+        Ok((decoded.settings, decoded.passwords))
+    }
+    fn check_length(size: usize, magic: &[u8]) -> io::Result<()> {
+        if magic == VAULT {
+            if size >= VAULT_LIMIT {
+                return Err(invalid());
+            }
+            Ok(())
+        } else {
+            check_file_size(size, true)
+        }
+    }
+
+    fn decrypt(data: &[u8], passphrase: &str, magic: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
+        Self::check_length(data.len(), magic)?;
+        if !data.starts_with(magic) {
             return Err(io::Error::other(
                 "Версия зашифрованной копии не поддерживается.",
             ));
@@ -101,10 +160,8 @@ impl EncryptedBackup {
                 tag[..].into(),
             )
             .map_err(|_| io::Error::other("Неверный пароль или копия повреждена."))?;
-        let decoded: Payload<String, Vec<SavedPassword>> =
-            serde_json::from_slice(ciphertext).map_err(|_| invalid())?;
-        check_size(decoded.settings.len())?;
-        Ok((decoded.settings, decoded.passwords))
+        payload.truncate(body.len() - TAG_BYTES);
+        Ok(payload)
     }
 }
 

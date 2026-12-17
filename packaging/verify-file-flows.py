@@ -2095,7 +2095,7 @@ def backup_export(path, *, passwords=False):
     wait_for(lambda: visible_window(BACKUP_EXPORT) is None, "export result closed")
 
 
-def backup_import(path, *, passphrase=None):
+def backup_import(path, *, passphrase=None, vault=False):
     activate_action("import-settings")
     title = "Выбрать копию настроек"
     focus(title)
@@ -2113,7 +2113,7 @@ def backup_import(path, *, passphrase=None):
         button(title, "Открыть")
     wait_for(lambda: visible_window(title) is None, "backup file chooser closed")
     if passphrase is not None:
-        title = "Открыть зашифрованную копию"
+        title = "Мастер-пароль KeePass" if vault else "Открыть зашифрованную копию"
         focus(title)
         x("type", "--", passphrase)
         key("Return")
@@ -2134,6 +2134,58 @@ def backup_fixture(base):
     right.mkdir()
     (left / "backup-preview.txt").write_text("preview fixture", encoding="utf-8")
     return left, right
+
+
+def vault_flow(binary, base):
+    left, right = backup_fixture(base)
+    old, fresh = base / "old", base / "fresh"
+    vault, archive = left / "nas.kdbx", left / "nas.ar4ybackup"
+    backup_profile(old, "[Network favorite 0]\nname=Test NAS\nroot=smb://nas.invalid/share/\n")
+    app = start(binary, old, left, right, chooser_cwd=True)
+    try:
+        title = "Сетевые подключения"
+        activate_action("network-favorites")
+        focus(title)
+        button(title, "Создать базу…")
+        focus("Выберите базу KeePass")
+        key("Control_L", "l")
+        key("Control_L", "a")
+        x("type", "--", vault)
+        key("Return")
+        focus("Создать базу KeePass")
+        x("type", "--", BACKUP_PASSPHRASE)
+        key("Tab")
+        x("type", "--", BACKUP_PASSPHRASE)
+        key("Return")
+        find(title, "База создана. Нажмите «Применить KeePass».", Atspi.Role.LABEL, timeout=30)
+        button(title, "Применить KeePass")
+        find(title, "KeePass подключён. Мастер-пароль сохранён только в памяти.", Atspi.Role.LABEL)
+        button(title, "Закрыть")
+        activate_action("export-settings")
+        focus(BACKUP_EXPORT)
+        click(BACKUP_EXPORT, backup_option(BACKUP_EXPORT, "Включить сетевые адреса"))
+        click(BACKUP_EXPORT, backup_option(BACKUP_EXPORT, "Включить всю базу KeePass, включая записи других приложений"))
+        button(BACKUP_EXPORT, "Выбрать файл…")
+        choose_backup_save_path(archive)
+        find(BACKUP_EXPORT, "Зашифрованная копия сохранена", Atspi.Role.LABEL, timeout=30)
+        original = vault.read_bytes()
+        assert b"nas.invalid" not in archive.read_bytes()
+    finally:
+        stop(app)
+    vault.unlink()
+    fresh.mkdir()
+    app = start(binary, fresh, left, right, chooser_cwd=True)
+    try:
+        backup_import(archive, passphrase=BACKUP_PASSPHRASE, vault=True)
+        button(BACKUP_IMPORT, "Импортировать")
+        find(BACKUP_IMPORT, "Настройки восстановлены", Atspi.Role.LABEL, timeout=30)
+        restored = fresh / "data/ar4ycommander/passwords.kdbx"
+        assert restored.read_bytes() == original
+        config = backup_profile(fresh).read_text()
+        assert str(restored) in config and "nas.invalid" in config
+        assert BACKUP_PASSPHRASE not in config
+    finally:
+        stop(app)
 
 
 def settings_backup_flow(binary, base):
@@ -2456,6 +2508,7 @@ if __name__ == "__main__":
     parser.add_argument("--bench-large-panels", action="store_true")
     parser.add_argument("--bench-search", action="store_true")
     parser.add_argument("--repeats", type=int, default=7, help="timed trials per size (after warm-up)")
+    parser.add_argument("--vault-only", action="store_true")
     parser.add_argument("--settings-only", action="store_true", help="only run settings backup checks")
     parser.add_argument("--search-templates-only", action="store_true", help="only run search template checks")
     parser.add_argument("--with-keyring", action="store_true", help="test password backup using a temporary keyring")
@@ -2479,6 +2532,8 @@ if __name__ == "__main__":
             sys.exit(0)
         if args.settings_keyring_child:
             tests = (settings_keyring_flow,)
+        elif args.vault_only:
+            tests = (vault_flow,)
         elif args.settings_only:
             tests = (settings_backup_flow,)
         elif args.search_templates_only:
@@ -2489,7 +2544,7 @@ if __name__ == "__main__":
                      panel_flows, cross_volume_flow, preview_flow, command_palette_flow,
                      command_palette_navigation_flow, workspace_flow, linked_panels_flow,
                      filter_panel_flow, refresh_address_flow, central_panel_flow, file_shelf_flow,
-                     rename_undo_flow, settings_backup_flow)
+                     rename_undo_flow, settings_backup_flow, vault_flow)
         if args.with_keyring:
             tests = (*tests, run_settings_keyring_flow)
         for test in tests:
