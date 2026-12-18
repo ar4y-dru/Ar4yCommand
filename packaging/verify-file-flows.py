@@ -2136,6 +2136,26 @@ def backup_fixture(base):
     return left, right
 
 
+def sync_flow(binary, base):
+    left, right = base / "left", base / "right"
+    left.mkdir()
+    right.mkdir()
+    (left / "sync.txt").write_text("sync")
+    app = start(binary, base, left, right)
+    try:
+        activate_action("synchronize")
+        title = "Синхронизация папок"
+        focus(title)
+        button(title, "Синхронизировать")
+        button("Подтверждение синхронизации", "В очередь")
+        wait_for(lambda: (right / "sync.txt").exists(), "sync")
+        activate_action("backup-directory")
+        button("Создать резервную копию папки?", "Создать")
+        wait_for(lambda: list(right.glob("Backup-*/left/sync.txt")), "snapshot")
+    finally:
+        stop(app)
+
+
 def vault_flow(binary, base):
     left, right = backup_fixture(base)
     old, fresh = base / "old", base / "fresh"
@@ -2508,6 +2528,7 @@ if __name__ == "__main__":
     parser.add_argument("--bench-large-panels", action="store_true")
     parser.add_argument("--bench-search", action="store_true")
     parser.add_argument("--repeats", type=int, default=7, help="timed trials per size (after warm-up)")
+    parser.add_argument("--sync-only", action="store_true")
     parser.add_argument("--vault-only", action="store_true")
     parser.add_argument("--settings-only", action="store_true", help="only run settings backup checks")
     parser.add_argument("--search-templates-only", action="store_true", help="only run search template checks")
@@ -2532,6 +2553,8 @@ if __name__ == "__main__":
             sys.exit(0)
         if args.settings_keyring_child:
             tests = (settings_keyring_flow,)
+        elif args.sync_only:
+            tests = (sync_flow,)
         elif args.vault_only:
             tests = (vault_flow,)
         elif args.settings_only:
@@ -2544,7 +2567,7 @@ if __name__ == "__main__":
                      panel_flows, cross_volume_flow, preview_flow, command_palette_flow,
                      command_palette_navigation_flow, workspace_flow, linked_panels_flow,
                      filter_panel_flow, refresh_address_flow, central_panel_flow, file_shelf_flow,
-                     rename_undo_flow, settings_backup_flow, vault_flow)
+                     rename_undo_flow, settings_backup_flow, vault_flow, sync_flow)
         if args.with_keyring:
             tests = (*tests, run_settings_keyring_flow)
         for test in tests:

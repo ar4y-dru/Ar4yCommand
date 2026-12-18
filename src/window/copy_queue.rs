@@ -416,6 +416,8 @@ fn record(copy: &QueuedCopy) -> Option<CopyRecord> {
         let (mode, expected) = match intent {
             CopyIntent::Ordinary => (false.into(), None),
             CopyIntent::Shelf => ("shelf".into(), None),
+            // Reconfirm replacements after a restart.
+            CopyIntent::Sync(expected) => (true.into(), Some(expected.record())),
             CopyIntent::Compared(expected) => (true.into(), expected.map(FileIdentity::record)),
         };
         (

@@ -2,6 +2,9 @@ use std::{collections::BTreeMap, ffi::OsString};
 
 use super::*;
 
+mod sync;
+pub(super) use sync::{backup, synchronize};
+
 const LIMIT: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,7 +241,7 @@ fn plan(
             directory,
             intent: files::CopyIntent::Compared(expected),
         }
-    } else if network_copy::accepts_network_copy(Some(&roots[from]), Some(&roots[1 - from]))
+    } else if network_copy::accepts_network_copy(Some(&source), Some(&target))
         && matches!(
             source.file().query_file_type(NO_LINKS, Some(cancel)),
             gio::FileType::Regular | gio::FileType::Directory

@@ -139,6 +139,28 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
     });
     window.add_action(&compare);
     menu.append(Some("Сравнить папки…"), Some("win.compare-directories"));
+    for (id, label, open) in [
+        (
+            "synchronize",
+            "Синхронизировать папки…",
+            super::compare_dirs::synchronize as fn(&Rc<Commander>),
+        ),
+        (
+            "backup-directory",
+            "Резервная копия папки…",
+            super::compare_dirs::backup,
+        ),
+    ] {
+        let action = gio::SimpleAction::new(id, None);
+        let weak = Rc::downgrade(state);
+        action.connect_activate(move |_, _| {
+            if let Some(state) = weak.upgrade() {
+                open(&state);
+            }
+        });
+        window.add_action(&action);
+        menu.append(Some(label), Some(&format!("win.{id}")));
+    }
     menu.append_section(None, &super::file_shelf::menu(state, window));
     for group in GROUPS {
         let section = gio::Menu::new();

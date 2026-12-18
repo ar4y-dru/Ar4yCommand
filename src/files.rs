@@ -474,6 +474,8 @@ pub(crate) enum CopyIntent {
     Shelf,
     // None means that the name was absent in the other panel.
     Compared(Option<FileIdentity>),
+    // Approval applies only to the exact destination shown in the preview.
+    Sync(FileIdentity),
 }
 
 pub(crate) fn copy_with_conflicts(
@@ -509,6 +511,13 @@ fn copy_staged(
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
+        if let CopyIntent::Sync(expected) = intent {
+            if destination_meta.as_ref().map(FileIdentity::from_metadata) != Some(expected) {
+                return Err(io::Error::other(
+                    "Назначение изменилось. Повторите синхронизацию.",
+                ));
+            }
+        }
         if let CopyIntent::Compared(expected) = intent {
             if !keep_both && destination_meta.as_ref().map(FileIdentity::from_metadata) != expected
             {
@@ -525,11 +534,16 @@ fn copy_staged(
                     && source_meta.is_file()
                     && meta.is_file()
                     && (source_meta.dev(), source_meta.ino()) != (meta.dev(), meta.ino());
-                match resolve(CopyConflict {
-                    destination: destination.clone(),
-                    can_replace,
-                    remember: matches!(intent, CopyIntent::Ordinary),
-                }) {
+                let choice = if matches!(intent, CopyIntent::Sync(_)) {
+                    CopyChoice::Replace
+                } else {
+                    resolve(CopyConflict {
+                        destination: destination.clone(),
+                        can_replace,
+                        remember: matches!(intent, CopyIntent::Ordinary),
+                    })
+                };
+                match choice {
                     CopyChoice::Skip => return Ok(false),
                     CopyChoice::KeepBoth => keep_both = true,
                     CopyChoice::Replace if can_replace => {

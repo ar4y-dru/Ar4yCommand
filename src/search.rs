@@ -179,7 +179,7 @@ impl Filename {
     }
 }
 
-fn mask_pattern(masks: &str, case: bool) -> Result<Option<regex::Regex>, String> {
+pub(crate) fn mask_pattern(masks: &str, case: bool) -> Result<Option<regex::Regex>, String> {
     let mut masks = masks
         .split(';')
         .map(str::trim)
