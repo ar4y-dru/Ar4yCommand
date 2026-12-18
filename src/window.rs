@@ -28,6 +28,7 @@ mod compare_dirs;
 mod context_menu;
 mod copy_queue;
 mod diagnostics;
+mod disk_usage;
 mod file_menu;
 mod file_shelf;
 mod inline_preview;

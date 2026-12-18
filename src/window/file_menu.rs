@@ -141,6 +141,11 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
     menu.append(Some("Сравнить папки…"), Some("win.compare-directories"));
     for (id, label, open) in [
         (
+            "disk-usage",
+            "Анализ дискового пространства…",
+            super::disk_usage::open as fn(&Rc<Commander>),
+        ),
+        (
             "synchronize",
             "Синхронизировать папки…",
             super::compare_dirs::synchronize as fn(&Rc<Commander>),

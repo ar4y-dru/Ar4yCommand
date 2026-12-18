@@ -1,4 +1,5 @@
 mod archive;
+mod disk_usage;
 mod file_commands;
 mod files;
 mod locations;
