@@ -114,6 +114,12 @@ const COMMANDS: &[Command] = &[
         Target::Menu,
     ),
     Command::new(
+        "disk-usage",
+        "Анализ дискового пространства",
+        "диск место размер занято disk space usage",
+        Target::Menu,
+    ),
+    Command::new(
         "batch-rename",
         "Групповое переименование",
         "маски пакетное batch rename",
