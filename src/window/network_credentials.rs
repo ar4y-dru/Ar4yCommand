@@ -229,7 +229,8 @@ impl Manager {
         let save_for_signal = save_requested.clone();
         let asking_for_signal = asking.clone();
         let window_for_signal = window.clone();
-        operation.connect_ask_password(
+        connect_password_prompt(
+            &operation,
             move |operation, message, default_user, default_domain, flags| {
                 if first_ask.replace(false) {
                     if let Some(credential) = saved_for_signal.clone() {
@@ -415,6 +416,39 @@ impl Manager {
         }
         Err(io::Error::other("KeePass не разблокирован."))
     }
+}
+
+fn connect_password_prompt(
+    operation: &gio::MountOperation,
+    prompt: impl Fn(&gio::MountOperation, &str, &str, &str, gio::AskPasswordFlags) + 'static,
+) {
+    operation.connect_ask_password(move |op, message, user, domain, flags| {
+        // The default handler schedules UNHANDLED before the GTK dialog can answer.
+        op.stop_signal_emission_by_name("ask-password");
+        prompt(op, message, user, domain, flags);
+    });
+}
+
+#[test]
+fn async_password_prompt_waits_for_explicit_reply() {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let op = gio::MountOperation::new();
+            let replies = Rc::new(RefCell::new(Vec::new()));
+            let events = replies.clone();
+            op.connect_reply(move |_, result| events.borrow_mut().push(result));
+            connect_password_prompt(&op, |_, _, _, _, _| {});
+            op.emit_by_name::<()>(
+                "ask-password",
+                &[&"SMB", &"", &"", &gio::AskPasswordFlags::NEED_PASSWORD],
+            );
+            while context.iteration(false) {}
+            assert!(replies.borrow().is_empty());
+            op.reply(gio::MountOperationResult::Handled);
+            assert_eq!(*replies.borrow(), [gio::MountOperationResult::Handled]);
+        })
+        .unwrap();
 }
 
 fn apply_credential(operation: &gio::MountOperation, credential: &NetworkCredential) {
