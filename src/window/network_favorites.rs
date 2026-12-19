@@ -131,7 +131,17 @@ pub(super) fn open(state: &Rc<Commander>) {
             .unwrap_or_default(),
     );
     keepass.set_active(state.preferences.settings.keepass_enabled());
+    let keepass_keyfile = gtk::Entry::builder()
+        .placeholder_text("/путь/к keyfile (необязательно)")
+        .hexpand(true)
+        .build();
+    keepass_keyfile.set_text(
+        &settings_keepass_keyfile(state)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
     let browse_keepass = gtk::Button::with_label("Выбрать базу…");
+    let browse_keyfile = gtk::Button::with_label("Выбрать keyfile…");
     let apply_keepass = gtk::Button::with_label("Применить KeePass");
     let forget_master = gtk::Button::with_label("Забыть мастер-пароль");
     let keepass_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -142,13 +152,15 @@ pub(super) fn open(state: &Rc<Commander>) {
         let window = window.clone();
         let feedback = feedback.clone();
         let keepass_path = keepass_path.clone();
+        let keepass_keyfile = keepass_keyfile.clone();
         let keepass = keepass.clone();
         create.connect_clicked(move |_| {
-            let (credentials, window, feedback, keepass_path, keepass) = (
+            let (credentials, window, feedback, keepass_path, keepass_keyfile, keepass) = (
                 credentials.clone(),
                 window.clone(),
                 feedback.clone(),
                 keepass_path.clone(),
+                keepass_keyfile.clone(),
                 keepass.clone(),
             );
             gtk::glib::spawn_future_local(async move {
@@ -156,12 +168,18 @@ pub(super) fn open(state: &Rc<Commander>) {
                     return;
                 };
                 match credentials.create(&window, &path).await {
-                    Ok(true) => {
+                    Ok(Some(access)) => {
                         keepass.set_active(true);
                         keepass_path.set_text(&path.to_string_lossy());
+                        keepass_keyfile.set_text(
+                            &access
+                                .keyfile()
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                        );
                         feedback.set_text("База создана. Нажмите «Применить KeePass».");
                     }
-                    Ok(false) => {}
+                    Ok(None) => {}
                     Err(error) => feedback.set_text(&error.to_string()),
                 }
             });
@@ -173,7 +191,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         gtk::CheckButton::with_label("Разрешить резервное хранилище Secret Service для KeePass");
     fallback.set_active(state.preferences.settings.keepass_fallback());
     let keepass_hint = gtk::Label::builder()
-        .label("Мастер-пароль хранится в памяти 15 минут после разблокировки. При нескольких совпадениях можно выбрать учётную запись.")
+        .label("Можно использовать мастер-пароль, keyfile или оба компонента. Данные остаются в памяти 15 минут после разблокировки.")
         .xalign(0.0)
         .wrap(true)
         .css_classes(["dim-label"])
@@ -335,24 +353,41 @@ pub(super) fn open(state: &Rc<Commander>) {
     }
 
     {
-        let weak = Rc::downgrade(state);
-        let window = window.clone();
-        let keepass = keepass.clone();
-        let keepass_path = keepass_path.clone();
-        let feedback = feedback.clone();
+        let browse_window = window.clone();
+        let browse_keepass_button = keepass.clone();
+        let browse_path = keepass_path.clone();
+        let browse_feedback = feedback.clone();
         browse_keepass.connect_clicked(move |_| {
-            let Some(state) = weak.upgrade() else { return };
-            let window = window.clone();
-            let keepass = keepass.clone();
-            let keepass_path = keepass_path.clone();
-            let feedback = feedback.clone();
+            let window = browse_window.clone();
+            let keepass = browse_keepass_button.clone();
+            let keepass_path = browse_path.clone();
+            let feedback = browse_feedback.clone();
             gtk::glib::spawn_future_local(async move {
-                if let Some(path) = choose_keepass_database(&window,false).await {
+                if let Some(path) = choose_keepass_database(&window, false).await {
                     keepass.set_active(true);
                     keepass_path.set_text(&path.to_string_lossy());
-                    feedback.set_text("Нажмите «Применить KeePass», чтобы проверить базу и запомнить мастер-пароль.");
+                    feedback.set_text(
+                        "Нажмите «Применить KeePass», чтобы проверить базу и запомнить доступ.",
+                    );
                 }
-                let _ = state;
+            });
+        });
+        let browse_window = window.clone();
+        let browse_keepass_button = keepass.clone();
+        let browse_keyfile_entry = keepass_keyfile.clone();
+        let browse_feedback = feedback.clone();
+        browse_keyfile.connect_clicked(move |_| {
+            let window = browse_window.clone();
+            let keepass = browse_keepass_button.clone();
+            let keepass_keyfile = browse_keyfile_entry.clone();
+            let feedback = browse_feedback.clone();
+            gtk::glib::spawn_future_local(async move {
+                if let Some(path) = choose_keepass_keyfile(&window).await {
+                    keepass.set_active(true);
+                    keepass_keyfile.set_text(&path.to_string_lossy());
+                    feedback
+                        .set_text("Нажмите «Применить KeePass», чтобы проверить базу и keyfile.");
+                }
             });
         });
     }
@@ -362,6 +397,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         let window = window.clone();
         let keepass = keepass.clone();
         let keepass_path = keepass_path.clone();
+        let keepass_keyfile = keepass_keyfile.clone();
         let feedback = feedback.clone();
         let fallback = fallback.clone();
         apply_keepass.connect_clicked(move |_| {
@@ -372,13 +408,25 @@ pub(super) fn open(state: &Rc<Commander>) {
             if keepass.is_active()
                 && path
                     .as_ref()
-                    .is_none_or(|path| !path.is_absolute() || !path.is_file())
+                    .is_none_or(|path| !path.is_absolute() || !regular_file(path))
             {
                 feedback.set_text("Выберите существующую базу KeePass в формате KDBX4.");
                 return;
             }
+            let keyfile_text = keepass_keyfile.text().to_string();
+            let keyfile = (!keyfile_text.trim().is_empty())
+                .then(|| std::path::PathBuf::from(keyfile_text.trim()));
+            if keyfile.as_ref().is_some_and(|path| {
+                crate::settings::valid_keepass_keyfile_path(path.to_str().unwrap_or_default())
+                    .is_none()
+                    || !regular_file(path)
+            }) {
+                feedback.set_text("Выберите существующий локальный keyfile.");
+                return;
+            }
             let settings = &state.preferences.settings;
             settings.set_keepass_database(path.as_deref());
+            settings.set_keepass_keyfile(keyfile.as_deref());
             settings.set_keepass_fallback(fallback.is_active());
             settings.set_keepass_enabled(keepass.is_active());
             if let Err(error) = settings.save() {
@@ -439,6 +487,10 @@ pub(super) fn open(state: &Rc<Commander>) {
     keepass_row.append(&keepass_path);
     keepass_row.append(&browse_keepass);
     content.append(&keepass_row);
+    let keyfile_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    keyfile_row.append(&keepass_keyfile);
+    keyfile_row.append(&browse_keyfile);
+    content.append(&keyfile_row);
     content.append(&keepass_buttons);
     content.append(&fallback);
     content.append(&keepass_hint);
@@ -449,6 +501,40 @@ pub(super) fn open(state: &Rc<Commander>) {
 
 fn settings_keepass_path(state: &Commander) -> Option<std::path::PathBuf> {
     state.preferences.settings.keepass_database()
+}
+
+fn settings_keepass_keyfile(state: &Commander) -> Option<std::path::PathBuf> {
+    state.preferences.settings.keepass_keyfile()
+}
+
+fn regular_file(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+pub(super) async fn choose_keepass_keyfile(
+    window: &gtk::ApplicationWindow,
+) -> Option<std::path::PathBuf> {
+    let dialog = gtk::FileChooserDialog::new(
+        Some("Выберите keyfile"),
+        Some(window),
+        gtk::FileChooserAction::Open,
+        &[
+            ("Отмена", gtk::ResponseType::Cancel),
+            ("Выбрать", gtk::ResponseType::Accept),
+        ],
+    );
+    dialog.set_modal(true);
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Файлы keyfile (любое расширение)"));
+    filter.add_pattern("*");
+    dialog.add_filter(&filter);
+    let result = dialog.run_future().await;
+    let path = (result == gtk::ResponseType::Accept)
+        .then(|| dialog.file())
+        .flatten()
+        .and_then(|file| file.path());
+    dialog.close();
+    path
 }
 
 pub(super) async fn choose_keepass_database(

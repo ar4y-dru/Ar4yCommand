@@ -325,6 +325,7 @@ const WINDOW_TRANSPARENCY_KEY: &str = "window-transparency";
 const RAIL_WIDTH_KEY: &str = "rail-width";
 const KEEPASS_ENABLED_KEY: &str = "enabled";
 const KEEPASS_DATABASE_KEY: &str = "database";
+const KEEPASS_KEYFILE_KEY: &str = "keyfile";
 const KEEPASS_GROUP: &str = "KeePass";
 pub const MAX_WINDOW_TRANSPARENCY: i32 = 90;
 pub const MIN_RAIL_WIDTH: i32 = 36;
@@ -422,6 +423,25 @@ impl Settings {
                 .set_string(KEEPASS_GROUP, KEEPASS_DATABASE_KEY, path);
         } else {
             let _ = self.data.remove_key(KEEPASS_GROUP, KEEPASS_DATABASE_KEY);
+        }
+    }
+
+    pub fn keepass_keyfile(&self) -> Option<PathBuf> {
+        self.data
+            .string(KEEPASS_GROUP, KEEPASS_KEYFILE_KEY)
+            .ok()
+            .and_then(|value| valid_keepass_keyfile_path(&value))
+    }
+
+    pub fn set_keepass_keyfile(&self, path: Option<&Path>) {
+        if let Some(path) = path
+            .and_then(Path::to_str)
+            .filter(|path| valid_keepass_keyfile_path(path).is_some())
+        {
+            self.data
+                .set_string(KEEPASS_GROUP, KEEPASS_KEYFILE_KEY, path);
+        } else {
+            let _ = self.data.remove_key(KEEPASS_GROUP, KEEPASS_KEYFILE_KEY);
         }
     }
 
@@ -785,6 +805,15 @@ impl Settings {
         fs::create_dir_all(parent)?;
         write_private(path, data.as_bytes())
     }
+}
+
+pub(crate) fn valid_keepass_keyfile_path(value: &str) -> Option<PathBuf> {
+    let path = Path::new(value);
+    (value.len() <= 4096
+        && !value.chars().any(char::is_control)
+        && path.is_absolute()
+        && path.file_name().is_some())
+    .then(|| path.to_path_buf())
 }
 
 pub(crate) fn valid_keepass_path(value: &str) -> Option<PathBuf> {

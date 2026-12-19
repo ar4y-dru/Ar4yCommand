@@ -11,7 +11,11 @@ use zeroize::Zeroizing;
 use super::{Commander, apply, workspaces};
 use crate::{
     files,
-    settings::{EncryptedBackup, OptionId, SettingsBackup, network_keepass, restore_passwords},
+    settings::{
+        EncryptedBackup, OptionId, SettingsBackup,
+        network_keepass::{self, DatabaseAccess},
+        restore_passwords,
+    },
     window::shortcuts,
 };
 
@@ -120,17 +124,21 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         let Some(source) = vault_path else {
             return;
         };
-        let master = match state
+        let keyfile = preferences.settings.keepass_keyfile();
+        let access = match state
             .network_credentials
-            .ensure_master(window, &source)
+            .ensure_access(window, &source, keyfile.as_deref())
             .await
         {
-            Ok(Some(key)) => key,
+            Ok(Some(access)) => access,
             Ok(None) => return,
             Err(e) => return failure(window, EXPORT, "Не удалось открыть базу", &e),
         };
+        let Some(passphrase) = ask_passphrase(window, true).await else {
+            return;
+        };
         let result = gio::spawn_blocking(move || {
-            let bytes = EncryptedBackup::seal_vault(&data, &source, &master)?;
+            let bytes = EncryptedBackup::seal_vault(&data, &source, &access, &passphrase)?;
             SettingsBackup::write(&path, &bytes)
         })
         .await
@@ -140,7 +148,7 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
                 window,
                 EXPORT,
                 "Зашифрованная копия сохранена",
-                "Настройки, сетевые адреса и вся база KeePass защищены мастер-паролем этой базы.",
+                "Настройки, сетевые адреса, база KeePass и выбранный keyfile защищены отдельным паролем резервной копии.",
                 gtk::MessageType::Info,
             ),
             Err(error) => failure(window, EXPORT, "Не удалось сохранить копию", &error),
@@ -218,7 +226,6 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         Ok(None) => return,
         Err(error) => return failure(window, IMPORT, "Не удалось прочитать копию", &error),
     };
-    let input = path.clone();
     let result = gio::spawn_blocking(move || SettingsBackup::read_bytes(&path))
         .await
         .unwrap_or_else(|_| Err(io::Error::other("Не удалось открыть файл.")));
@@ -231,27 +238,34 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     };
     let mut vault = None;
     let (backup, passwords) = if EncryptedBackup::has_vault(&data) {
-        let key =
-            match crate::window::network_credentials::ask_master_password(window, &input, false)
-                .await
-            {
-                Ok(Some(key)) => key,
-                Ok(None) => return,
-                Err(error) => return failure(window, IMPORT, "Введите мастер-пароль", &error),
-            };
-        let master = key.clone();
-        let result = gio::spawn_blocking(move || EncryptedBackup::open_vault(&data, &master))
+        let Some(passphrase) = ask_passphrase(window, false).await else {
+            return;
+        };
+        let result = gio::spawn_blocking(move || EncryptedBackup::open_vault(&data, &passphrase))
             .await
             .unwrap_or_else(|_| Err(io::Error::other("Сбой чтения копии.")));
-        match result.and_then(|(profile, bytes)| {
-            Ok((SettingsBackup::from_bytes(profile.as_bytes())?, bytes))
-        }) {
-            Ok((backup, bytes)) => {
-                vault = Some((key, bytes));
+        if weak.upgrade().is_none() {
+            return;
+        }
+        let opened = match result {
+            Ok(opened) => opened,
+            Err(error) => {
+                return failure(window, IMPORT, "Не удалось открыть копию KeePass", &error);
+            }
+        };
+        let (profile, master, keyfile, bytes) = opened.into_parts();
+        match SettingsBackup::from_bytes(profile.as_bytes()) {
+            Ok(backup) => {
+                vault = Some((master, keyfile, bytes));
                 (backup, Vec::new())
             }
             Err(error) => {
-                return failure(window, IMPORT, "Не удалось открыть копию KeePass", &error);
+                return failure(
+                    window,
+                    IMPORT,
+                    "Не удалось прочитать настройки копии",
+                    &error,
+                );
             }
         }
     } else if EncryptedBackup::is_encrypted(&data) {
@@ -333,20 +347,29 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     let settings = &preferences.settings;
     let include_network = network.is_some_and(|choice| choice.is_active());
     let mut restored = None;
-    if let Some((master, bytes)) = vault.filter(|_| include_network) {
+    if let Some((master, keyfile, bytes)) = vault.filter(|_| include_network) {
         let result = gio::spawn_blocking(move || {
-            network_keepass::restore_vault(&network_keepass::default_path(), &bytes)
+            let keyfile = keyfile.as_ref().map(|bytes| bytes.as_slice());
+            network_keepass::restore_vault_with_keyfile(
+                &network_keepass::default_path(),
+                &bytes,
+                keyfile,
+            )
         })
         .await
         .unwrap_or_else(|_| Err(io::Error::other("Сбой записи базы.")));
-        let path = match result {
-            Ok(path) => path,
+        let (path, restored_keyfile) = match result {
+            Ok(paths) => paths,
             Err(error) => return failure(window, IMPORT, "Не удалось восстановить базу", &error),
         };
-        if let Err(error) = backup.attach_vault(&path) {
+        if let Err(error) = backup.attach_vault(&path, restored_keyfile.as_deref()) {
             return failure(window, IMPORT, "Не удалось подключить базу", &error);
         }
-        restored = Some((path, master));
+        let access = match DatabaseAccess::new(master, restored_keyfile) {
+            Ok(access) => access,
+            Err(error) => return failure(window, IMPORT, "Не удалось открыть базу", &error),
+        };
+        restored = Some((path, access));
     }
     let unique = settings.get(OptionId::Unique);
     if let Err(error) = settings.import_backup(&backup, include_network) {
@@ -355,8 +378,8 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     if include_network {
         state.network_credentials.forget_master();
     }
-    if let Some((path, key)) = &restored {
-        state.network_credentials.remember(path, key);
+    if let Some((path, access)) = &restored {
+        state.network_credentials.remember(path, access);
     }
     workspaces::reload_saved(&state);
     shortcuts::refresh(&state);
@@ -369,8 +392,11 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         "Настройки применены. Режим одного экземпляра изменится при следующем запуске."
     }
     .to_owned();
-    if let Some((path, _)) = restored {
+    if let Some((path, access)) = &restored {
         detail.push_str(&format!("\nБаза KeePass подключена: {}", path.display()));
+        if let Some(keyfile) = access.keyfile() {
+            detail.push_str(&format!("\nKeyfile: {}", keyfile.display()));
+        }
     }
     drop(state);
     let mut kind = gtk::MessageType::Info;

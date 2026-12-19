@@ -177,13 +177,19 @@ impl SettingsBackup {
         })
     }
 
-    pub fn attach_vault(&self, path: &Path) -> io::Result<()> {
+    pub fn attach_vault(&self, path: &Path, keyfile: Option<&Path>) -> io::Result<()> {
         if !self.includes_network
             || super::valid_keepass_path(path.to_str().ok_or_else(invalid)?).is_none()
+            || keyfile.is_some_and(|path| {
+                path.to_str()
+                    .and_then(super::valid_keepass_keyfile_path)
+                    .is_none()
+            })
         {
             return Err(invalid());
         }
         self.profile.set_keepass_database(Some(path));
+        self.profile.set_keepass_keyfile(keyfile);
         self.profile.set_keepass_fallback(false);
         self.profile.set_keepass_enabled(true);
         Ok(())
@@ -336,6 +342,13 @@ fn project(source: &Settings, network: bool) -> io::Result<Settings> {
                 return Err(invalid());
             }
             profile.set_keepass_database(Some(Path::new(database)));
+        }
+        let keyfile = optional(data.string("KeePass", "keyfile"))?;
+        if let Some(keyfile) = keyfile.as_ref() {
+            if super::valid_keepass_keyfile_path(keyfile).is_none() {
+                return Err(invalid());
+            }
+            profile.set_keepass_keyfile(Some(Path::new(keyfile)));
         }
         if enabled == Some(true) && database.is_none() {
             return Err(invalid());

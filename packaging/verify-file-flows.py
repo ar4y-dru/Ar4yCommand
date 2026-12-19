@@ -2114,7 +2114,7 @@ def backup_import(path, *, passphrase=None, vault=False):
         button(title, "Открыть")
     wait_for(lambda: visible_window(title) is None, "backup file chooser closed")
     if passphrase is not None:
-        title = "Мастер-пароль KeePass" if vault else "Открыть зашифрованную копию"
+        title = "Открыть зашифрованную копию"
         focus(title)
         x("type", "--", passphrase)
         key("Return")
@@ -2161,6 +2161,7 @@ def vault_flow(binary, base):
     left, right = backup_fixture(base)
     old, fresh = base / "old", base / "fresh"
     vault, archive = left / "nas.kdbx", left / "nas.ar4ybackup"
+    vault_master = "a separate fixture vault master"
     backup_profile(old, "[Network favorite 0]\nname=Test NAS\nroot=smb://nas.invalid/share/\n")
     app = start(binary, old, left, right, chooser_cwd=True)
     try:
@@ -2174,9 +2175,9 @@ def vault_flow(binary, base):
         x("type", "--", vault)
         key("Return")
         focus("Создать базу KeePass")
-        x("type", "--", BACKUP_PASSPHRASE)
+        x("type", "--", vault_master)
         key("Tab")
-        x("type", "--", BACKUP_PASSPHRASE)
+        x("type", "--", vault_master)
         key("Return")
         find(title, "База создана. Нажмите «Применить KeePass».", Atspi.Role.LABEL, timeout=30)
         button(title, "Применить KeePass")
@@ -2188,6 +2189,11 @@ def vault_flow(binary, base):
         click(BACKUP_EXPORT, backup_option(BACKUP_EXPORT, "Включить всю базу KeePass, включая записи других приложений"))
         button(BACKUP_EXPORT, "Выбрать файл…")
         choose_backup_save_path(archive)
+        focus("Защитить копию паролем")
+        x("type", "--", BACKUP_PASSPHRASE)
+        key("Tab")
+        x("type", "--", BACKUP_PASSPHRASE)
+        key("Return")
         find(BACKUP_EXPORT, "Зашифрованная копия сохранена", Atspi.Role.LABEL, timeout=30)
         original = vault.read_bytes()
         assert b"nas.invalid" not in archive.read_bytes()

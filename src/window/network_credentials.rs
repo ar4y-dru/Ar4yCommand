@@ -11,7 +11,9 @@ use zeroize::Zeroizing;
 use crate::{
     locations::RemoteUri,
     settings::{
-        NetworkCredential, Settings, lookup_system_password, network_keepass, store_system_password,
+        NetworkCredential, Settings, lookup_system_password,
+        network_keepass::{self, DatabaseAccess},
+        store_system_password,
     },
 };
 
@@ -24,7 +26,7 @@ struct Session {
     token: Rc<()>,
     unlocked: std::time::Instant,
     path: PathBuf,
-    master: Zeroizing<String>,
+    access: DatabaseAccess,
 }
 
 impl Manager {
@@ -32,12 +34,16 @@ impl Manager {
         self.session.borrow_mut().take();
     }
 
-    fn cached_master(&self, path: &Path) -> Option<Zeroizing<String>> {
+    fn cached_access(&self, path: &Path, keyfile: Option<&Path>) -> Option<DatabaseAccess> {
         self.session
             .borrow()
             .as_ref()
-            .filter(|session| session.path == path && session.unlocked.elapsed().as_secs() < 900)
-            .map(|session| session.master.clone())
+            .filter(|session| {
+                session.path == path
+                    && session.access.keyfile() == keyfile
+                    && session.unlocked.elapsed().as_secs() < 900
+            })
+            .map(|session| session.access.clone())
     }
 
     pub(super) async fn lookup(
@@ -48,7 +54,11 @@ impl Manager {
     ) -> Option<NetworkCredential> {
         if settings.keepass_enabled() {
             if let Some(path) = settings.keepass_database() {
-                match self.keepass_lookup(window, path, address).await {
+                let keyfile = settings.keepass_keyfile();
+                match self
+                    .keepass_lookup(window, path, keyfile.as_deref(), address)
+                    .await
+                {
                     Ok(Some(credential)) => return Some(credential),
                     Ok(None) => {}
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => return None,
@@ -101,14 +111,19 @@ impl Manager {
                             path
                         }
                     };
-                    if provider == 2 || (provider == 0 && path.try_exists()?) {
-                        if self.ensure_master(window, &path).await?.is_none() {
+                    let access = if provider == 2 || (provider == 0 && path.try_exists()?) {
+                        let Some(access) = self.ensure_access(window, &path, None).await? else {
                             return Ok(());
-                        }
-                    } else if !self.create(window, &path).await? {
-                        return Ok(());
-                    }
+                        };
+                        access
+                    } else {
+                        let Some(access) = self.create(window, &path).await? else {
+                            return Ok(());
+                        };
+                        access
+                    };
                     settings.set_keepass_database(Some(&path));
+                    settings.set_keepass_keyfile(access.keyfile());
                     settings.set_keepass_enabled(true);
                     settings.set_keepass_fallback(false);
                 }
@@ -124,15 +139,16 @@ impl Manager {
         let mut keepass_problem = None;
         if settings.keepass_enabled() {
             if let Some(path) = settings.keepass_database() {
-                match self.ensure_master(window, &path).await {
-                    Ok(Some(master)) => {
+                let keyfile = settings.keepass_keyfile();
+                match self.ensure_access(window, &path, keyfile.as_deref()).await {
+                    Ok(Some(access)) => {
                         let path_for_save = path.clone();
                         let address_for_save = address.clone();
                         let credential_for_save = credential.clone();
                         let saved = gio::spawn_blocking(move || {
                             network_keepass::store_password(
                                 &path_for_save,
-                                &master,
+                                &access,
                                 &address_for_save,
                                 &credential_for_save,
                             )
@@ -174,22 +190,22 @@ impl Manager {
         self: &Rc<Self>,
         window: &gtk::ApplicationWindow,
         path: &Path,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Option<DatabaseAccess>> {
         if crate::settings::valid_keepass_path(path.to_str().unwrap_or_default()).is_none() {
             return Err(io::Error::other(
                 "Выберите локальный файл с расширением .kdbx.",
             ));
         }
-        let Some(master) = ask_master_password(window, path, true).await? else {
-            return Ok(false);
+        let Some(access) = ask_keepass_access(window, path, true, None).await? else {
+            return Ok(None);
         };
-        let key = master.clone();
+        let key = access.clone();
         let target = path.to_owned();
         gio::spawn_blocking(move || network_keepass::create_database(&target, &key))
             .await
             .map_err(|_| io::Error::other("Не удалось создать базу."))??;
-        self.remember(path, &master);
-        Ok(true)
+        self.remember(path, &access);
+        Ok(Some(access))
     }
 
     pub(super) async fn unlock(
@@ -200,10 +216,11 @@ impl Manager {
         let path = settings
             .keepass_database()
             .ok_or_else(|| io::Error::other("Выберите существующую базу KeePass .kdbx."))?;
-        self.ensure_master(window, &path)
+        let keyfile = settings.keepass_keyfile();
+        self.ensure_access(window, &path, keyfile.as_deref())
             .await?
             .map(drop)
-            .ok_or_else(|| io::Error::other("Мастер-пароль KeePass не введён."))
+            .ok_or_else(|| io::Error::other("Доступ к KeePass не подтверждён."))
     }
 
     pub(super) async fn mount(
@@ -306,17 +323,18 @@ impl Manager {
         self: &Rc<Self>,
         window: &gtk::ApplicationWindow,
         path: std::path::PathBuf,
+        keyfile: Option<&Path>,
         address: &RemoteUri,
     ) -> io::Result<Option<NetworkCredential>> {
         for attempt in 0..2 {
-            let cached = self.cached_master(&path).is_some();
-            let Some(master) = self.ensure_master(window, &path).await? else {
+            let cached = self.cached_access(&path, keyfile).is_some();
+            let Some(access) = self.ensure_access(window, &path, keyfile).await? else {
                 return Ok(None);
             };
             let path_for_read = path.clone();
             let address_for_read = address.clone();
             let result = gio::spawn_blocking(move || {
-                network_keepass::lookup_accounts(&path_for_read, &master, &address_for_read)
+                network_keepass::lookup_accounts(&path_for_read, &access, &address_for_read)
             })
             .await
             .unwrap_or_else(|_| Err(io::Error::other("Сбой фонового чтения KeePass.")));
@@ -358,7 +376,7 @@ impl Manager {
         Err(io::Error::other("KeePass не разблокирован."))
     }
 
-    pub(super) fn remember(self: &Rc<Self>, path: &Path, master: &Zeroizing<String>) {
+    pub(super) fn remember(self: &Rc<Self>, path: &Path, access: &DatabaseAccess) {
         let token = Rc::new(());
         let weak = Rc::downgrade(self);
         glib::timeout_add_seconds_local_once(900, {
@@ -380,37 +398,38 @@ impl Manager {
             token,
             unlocked: std::time::Instant::now(),
             path: path.to_path_buf(),
-            master: master.clone(),
+            access: access.clone(),
         });
     }
 
-    pub(super) async fn ensure_master(
+    pub(super) async fn ensure_access(
         self: &Rc<Self>,
         window: &gtk::ApplicationWindow,
         path: &std::path::Path,
-    ) -> io::Result<Option<Zeroizing<String>>> {
-        if let Some(master) = self.cached_master(path) {
-            return Ok(Some(master));
+        keyfile: Option<&Path>,
+    ) -> io::Result<Option<DatabaseAccess>> {
+        if let Some(access) = self.cached_access(path, keyfile) {
+            return Ok(Some(access));
         }
         for _ in 0..3 {
-            let Some(master) = ask_master_password(window, path, false).await? else {
+            let Some(access) = ask_keepass_access(window, path, false, keyfile).await? else {
                 return Ok(None);
             };
             let path_for_validate = path.to_path_buf();
-            let attempt = master.clone();
+            let attempt = access.clone();
             let valid = gio::spawn_blocking(move || {
                 network_keepass::validate_database(&path_for_validate, &attempt)
             })
             .await
             .unwrap_or_else(|_| Err(io::Error::other("Сбой фоновой проверки KeePass.")));
             if valid.is_ok() {
-                self.remember(path, &master);
-                return Ok(Some(master));
+                self.remember(path, &access);
+                return Ok(Some(access));
             }
             warning(
                 window,
                 "Не удалось открыть KeePass",
-                "Проверьте мастер-пароль и формат базы KDBX4. Попробуйте ещё раз.",
+                "Проверьте мастер-пароль, keyfile и формат базы KDBX4. Попробуйте ещё раз.",
                 &valid.unwrap_err().to_string(),
             );
         }
@@ -497,20 +516,21 @@ async fn choose_provider(window: &gtk::ApplicationWindow) -> Option<u32> {
         .filter(|_| answer == gtk::ResponseType::Accept)
 }
 
-pub(super) async fn ask_master_password(
+pub(super) async fn ask_keepass_access(
     window: &gtk::ApplicationWindow,
     path: &std::path::Path,
     creating: bool,
-) -> io::Result<Option<Zeroizing<String>>> {
+    default_keyfile: Option<&Path>,
+) -> io::Result<Option<DatabaseAccess>> {
     let dialog = gtk::Dialog::builder()
         .title(if creating {
             "Создать базу KeePass"
         } else {
-            "Мастер-пароль KeePass"
+            "Доступ к KeePass"
         })
         .transient_for(window)
         .modal(true)
-        .default_width(440)
+        .default_width(520)
         .build();
     dialog.add_button("Отмена", gtk::ResponseType::Cancel);
     dialog
@@ -541,16 +561,41 @@ pub(super) async fn ask_master_password(
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .build();
     let password = gtk::PasswordEntry::builder()
-        .placeholder_text("Мастер-пароль")
+        .placeholder_text("Мастер-пароль (можно оставить пустым при keyfile)")
         .activates_default(true)
         .show_peek_icon(true)
         .build();
     password.update_property(&[gtk::accessible::Property::Label("Мастер-пароль KeePass")]);
+    let keyfile = gtk::Entry::builder()
+        .placeholder_text("/путь/к/keyfile (необязательно)")
+        .hexpand(true)
+        .build();
+    if let Some(path) = default_keyfile {
+        keyfile.set_text(&path.to_string_lossy());
+    }
+    let browse = gtk::Button::with_label("Выбрать keyfile…");
+    {
+        let window = window.clone();
+        let keyfile = keyfile.clone();
+        browse.connect_clicked(move |_| {
+            let window = window.clone();
+            let keyfile = keyfile.clone();
+            glib::spawn_future_local(async move {
+                if let Some(path) = super::network_favorites::choose_keepass_keyfile(&window).await
+                {
+                    keyfile.set_text(&path.to_string_lossy());
+                }
+            });
+        });
+    }
+    let keyfile_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    keyfile_row.append(&keyfile);
+    keyfile_row.append(&browse);
     let note = gtk::Label::builder()
         .label(if creating {
-            "Не менее 12 символов. Без мастер-пароля восстановить базу нельзя."
+            "Укажите мастер-пароль, существующий keyfile или оба компонента. Пароль — не менее 12 символов; без пароля используется только keyfile."
         } else {
-            "Мастер-пароль остаётся в памяти до 15 минут."
+            "Можно использовать мастер-пароль, keyfile или оба компонента. Данные остаются в памяти до 15 минут."
         })
         .xalign(0.0)
         .wrap(true)
@@ -564,34 +609,48 @@ pub(super) async fn ask_master_password(
     if creating {
         content.append(&repeat);
     }
+    content.append(&keyfile_row);
     content.append(&note);
     password.grab_focus();
     let response = loop {
         let answer = dialog.run_future().await;
-        if answer != gtk::ResponseType::Accept || !creating {
+        if answer != gtk::ResponseType::Accept {
             break answer;
         }
-        if password.text().chars().count() < 12 || password.text().len() > 1024 {
-            note.set_text("Введите не менее 12 символов и не более 1024 байтов.");
-        } else if password.text() != repeat.text() {
+        let password_text = password.text().to_string();
+        let keyfile_text = keyfile.text().trim().to_string();
+        let keyfile_path = (!keyfile_text.is_empty()).then(|| PathBuf::from(&keyfile_text));
+        if password_text.is_empty() && keyfile_path.is_none() {
+            note.set_text("Введите мастер-пароль или выберите keyfile.");
+        } else if password_text.len() > 1024 {
+            note.set_text("Мастер-пароль должен быть не длиннее 1024 байтов.");
+        } else if creating && !password_text.is_empty() && password_text.chars().count() < 12 {
+            note.set_text("Мастер-пароль должен содержать не менее 12 символов.");
+        } else if creating && password_text != repeat.text() {
             note.set_text("Пароли не совпадают.");
+        } else if keyfile_path.as_ref().is_some_and(|path| {
+            crate::settings::valid_keepass_keyfile_path(path.to_str().unwrap_or_default()).is_none()
+                || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+        }) {
+            note.set_text("Выберите существующий локальный keyfile.");
         } else {
             break answer;
         }
     };
     repeat.set_text("");
-    let master = (response == gtk::ResponseType::Accept)
-        .then(|| password.text().to_string())
-        .filter(|password| !password.is_empty() && password.len() <= 1024)
-        .map(Zeroizing::new);
+    let password_value = password.text().to_string();
+    let keyfile_text = keyfile.text().trim().to_string();
+    let keyfile = (!keyfile_text.is_empty()).then(|| PathBuf::from(keyfile_text));
     password.set_text("");
     dialog.close();
-    if response == gtk::ResponseType::Accept && master.is_none() {
-        return Err(io::Error::other(
-            "Введите мастер-пароль длиной до 1024 байтов.",
-        ));
+    let password = Zeroizing::new(password_value);
+    if response != gtk::ResponseType::Accept {
+        return Ok(None);
     }
-    Ok(master)
+    let access = DatabaseAccess::new(password, keyfile).map_err(|_| {
+        io::Error::other("Укажите мастер-пароль, существующий keyfile или оба компонента.")
+    })?;
+    Ok(Some(access))
 }
 
 async fn ask_network_credential(

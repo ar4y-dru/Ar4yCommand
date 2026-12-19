@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use gtk::glib;
@@ -25,14 +25,44 @@ const CUSTOM_ENDPOINT: &str = "ar4yCommanderEndpoint";
 const CUSTOM_DOMAIN: &str = "ar4yCommanderDomain";
 const CREATED_NOTE: &str = "Сетевой пароль ar4yCommander";
 const MAX_KDBX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_KEYFILE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone)]
+pub(crate) struct DatabaseAccess {
+    master: Zeroizing<String>,
+    keyfile: Option<PathBuf>,
+}
+
+impl DatabaseAccess {
+    pub(crate) fn new(master: Zeroizing<String>, keyfile: Option<PathBuf>) -> io::Result<Self> {
+        if master.len() > 1024 || (master.is_empty() && keyfile.is_none()) {
+            return Err(invalid_access());
+        }
+        if let Some(keyfile) = &keyfile {
+            let value = keyfile.to_str().ok_or_else(invalid_access)?;
+            if super::valid_keepass_keyfile_path(value).is_none() {
+                return Err(invalid_access());
+            }
+        }
+        Ok(Self { master, keyfile })
+    }
+
+    pub(crate) fn master(&self) -> &str {
+        &self.master
+    }
+
+    pub(crate) fn keyfile(&self) -> Option<&Path> {
+        self.keyfile.as_deref()
+    }
+}
 
 pub(crate) fn lookup_accounts(
     path: &Path,
-    master_password: &str,
+    access: &DatabaseAccess,
     address: &RemoteUri,
 ) -> io::Result<Vec<NetworkCredential>> {
     let endpoint = Endpoint::parse(address).ok_or_else(invalid)?;
-    let db = open_database(path, master_password)?;
+    let db = open_database(path, access)?;
     let mut matches = Vec::new();
     visit_entries(&db.root, &mut |entry| {
         if let Some(score) = entry_score(entry, &endpoint) {
@@ -48,10 +78,10 @@ pub(crate) fn lookup_accounts(
 #[cfg(test)]
 fn lookup_password(
     path: &Path,
-    master: &str,
+    access: &DatabaseAccess,
     address: &RemoteUri,
 ) -> io::Result<Option<NetworkCredential>> {
-    Ok(lookup_accounts(path, master, address)?.into_iter().next())
+    Ok(lookup_accounts(path, access, address)?.into_iter().next())
 }
 
 fn read_account(entry: &Entry) -> io::Result<NetworkCredential> {
@@ -74,36 +104,61 @@ fn read_account(entry: &Entry) -> io::Result<NetworkCredential> {
     })
 }
 
-pub(crate) fn default_path() -> std::path::PathBuf {
+pub(crate) fn default_path() -> PathBuf {
     glib::user_data_dir().join("ar4ycommander/passwords.kdbx")
 }
 
-pub(crate) fn validated_snapshot(path: &Path, master: &str) -> io::Result<Vec<u8>> {
+pub(crate) fn validated_snapshot(path: &Path, access: &DatabaseAccess) -> io::Result<Vec<u8>> {
     let bytes = snapshot(path)?.ok_or_else(open_error)?;
-    validate_bytes(&bytes, master)?;
+    validate_bytes(&bytes, access)?;
     Ok(bytes)
 }
 
-pub(crate) fn validate_bytes(bytes: &[u8], master: &str) -> io::Result<()> {
+pub(crate) fn keyfile_snapshot(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
+    read_keyfile(path)
+}
+
+pub(crate) fn validate_bytes(bytes: &[u8], access: &DatabaseAccess) -> io::Result<()> {
+    let keyfile = access.keyfile().map(read_keyfile).transpose()?;
+    validate_bytes_with_keyfile(
+        bytes,
+        access.master(),
+        keyfile.as_deref().map(Vec::as_slice),
+    )
+}
+
+pub(crate) fn validate_bytes_with_keyfile(
+    bytes: &[u8],
+    master: &str,
+    keyfile: Option<&[u8]>,
+) -> io::Result<()> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_KDBX_BYTES {
         return Err(open_error());
     }
-    decode(bytes, master).map(drop)
+    decode(bytes, master, keyfile).map(drop)
 }
 
-pub(crate) fn create_database(path: &Path, master: &str) -> io::Result<()> {
-    if master.chars().count() < 12 || master.len() > 1024 {
-        return Err(invalid());
+pub(crate) fn create_database(path: &Path, access: &DatabaseAccess) -> io::Result<()> {
+    if !access.master.is_empty()
+        && (access.master.chars().count() < 12 || access.master.len() > 1024)
+    {
+        return Err(io::Error::other(
+            "Мастер-пароль базы должен содержать не менее 12 символов.",
+        ));
     }
     fs::create_dir_all(path.parent().ok_or_else(open_error)?)?;
     let db = new_database(path)?;
+    let key = database_key(access.master(), access.keyfile())?;
     let mut output = Vec::new();
-    db.save(&mut output, DatabaseKey::new().with_password(master))
-        .map_err(|_| open_error())?;
+    db.save(&mut output, key).map_err(|_| open_error())?;
     commit_database(path, None, &output)
 }
 
-pub(crate) fn restore_vault(path: &Path, bytes: &[u8]) -> io::Result<std::path::PathBuf> {
+pub(crate) fn restore_vault_with_keyfile(
+    path: &Path,
+    bytes: &[u8],
+    keyfile: Option<&[u8]>,
+) -> io::Result<(PathBuf, Option<PathBuf>)> {
     let dir = path.parent().ok_or_else(open_error)?;
     fs::create_dir_all(dir)?;
     for index in 0..1000 {
@@ -112,22 +167,40 @@ pub(crate) fn restore_vault(path: &Path, bytes: &[u8]) -> io::Result<std::path::
         } else {
             dir.join(format!("passwords-restored-{index}.kdbx"))
         };
+        let keyfile_target = keyfile.map(|_| target.with_extension("keyfile"));
+        if keyfile_target
+            .as_ref()
+            .is_some_and(|target| fs::symlink_metadata(target).is_ok())
+        {
+            continue;
+        }
         match commit_database(&target, None, bytes) {
-            Ok(()) => return Ok(target),
+            Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
+        let Some((bytes, keyfile_target)) = keyfile.zip(keyfile_target) else {
+            return Ok((target, None));
+        };
+        if let Err(error) = write_new_private(&keyfile_target, bytes) {
+            let _ = fs::remove_file(&target);
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(error);
+        }
+        return Ok((target, Some(keyfile_target)));
     }
     Err(open_error())
 }
 
-pub(crate) fn validate_database(path: &Path, master_password: &str) -> io::Result<()> {
-    open_database(path, master_password).map(drop)
+pub(crate) fn validate_database(path: &Path, access: &DatabaseAccess) -> io::Result<()> {
+    open_database(path, access).map(drop)
 }
 
 pub(crate) fn store_password(
     path: &Path,
-    master_password: &str,
+    access: &DatabaseAccess,
     address: &RemoteUri,
     credential: &NetworkCredential,
 ) -> io::Result<()> {
@@ -143,7 +216,7 @@ pub(crate) fn store_password(
     let _guard = WRITER.lock().map_err(|_| invalid())?;
     let original = snapshot(path)?;
     let mut db = match original.as_deref() {
-        Some(bytes) => decode(bytes, master_password)?,
+        Some(bytes) => decode_path(bytes, access)?,
         None => new_database(path)?,
     };
     let root_url = endpoint.url(credential.username.as_deref(), true);
@@ -169,7 +242,7 @@ pub(crate) fn store_password(
     } else {
         add_entry(&mut db, &root_url, credential);
     }
-    let key = DatabaseKey::new().with_password(master_password);
+    let key = database_key(access.master(), access.keyfile())?;
     let mut output = Vec::new();
     db.save(&mut output, key).map_err(|_| {
         io::Error::other(
@@ -200,7 +273,7 @@ fn commit_database(path: &Path, original: Option<&[u8]>, output: &[u8]) -> io::R
         let backup = |suffix: &str| {
             let mut name = path.as_os_str().to_owned();
             name.push(suffix);
-            std::path::PathBuf::from(name)
+            PathBuf::from(name)
         };
         let latest = backup(".ar4yCommander.bak");
         let previous = backup(".ar4yCommander.bak.1");
@@ -216,6 +289,16 @@ fn commit_database(path: &Path, original: Option<&[u8]>, output: &[u8]) -> io::R
     } else {
         temp.persist_noclobber(path)?;
     }
+    Ok(())
+}
+
+fn write_new_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().ok_or_else(open_error)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(data)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path)?;
     Ok(())
 }
 
@@ -237,38 +320,78 @@ fn snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
     if fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
         return Ok(None);
     }
-    let file = fs::File::from(
-        rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| open_error())?,
-    );
-    let meta = file.metadata().map_err(|_| open_error())?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_KDBX_BYTES {
-        return Err(open_error());
+    read_regular_file(path, MAX_KDBX_BYTES)
+        .map(Some)
+        .map_err(|_| open_error())
+}
+
+fn read_keyfile(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
+    read_regular_file(path, MAX_KEYFILE_BYTES)
+        .map(Zeroizing::new)
+        .map_err(|_| keyfile_error())
+}
+
+fn read_regular_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = fs::File::from(rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
+        return Err(io::Error::other("Недопустимый файл."));
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(MAX_KDBX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| open_error())?;
-    if bytes.len() as u64 > MAX_KDBX_BYTES {
-        return Err(open_error());
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other("Файл слишком большой."));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
-fn open_database(path: &Path, master_password: &str) -> io::Result<Database> {
-    decode(&snapshot(path)?.ok_or_else(open_error)?, master_password)
+fn open_database(path: &Path, access: &DatabaseAccess) -> io::Result<Database> {
+    decode_path(&snapshot(path)?.ok_or_else(open_error)?, access)
 }
 
-fn decode(mut bytes: &[u8], master_password: &str) -> io::Result<Database> {
+fn decode_path(bytes: &[u8], access: &DatabaseAccess) -> io::Result<Database> {
+    let keyfile = access.keyfile().map(read_keyfile).transpose()?;
+    decode(
+        bytes,
+        access.master(),
+        keyfile.as_deref().map(Vec::as_slice),
+    )
+}
+
+fn decode(bytes: &[u8], master_password: &str, keyfile: Option<&[u8]>) -> io::Result<Database> {
+    let mut bytes = bytes;
     Database::open(
         &mut bytes,
-        DatabaseKey::new().with_password(master_password),
+        database_key_from_bytes(master_password, keyfile)?,
     )
     .map_err(|_| open_error())
+}
+
+fn database_key(master_password: &str, keyfile_path: Option<&Path>) -> io::Result<DatabaseKey> {
+    let keyfile = keyfile_path.map(read_keyfile).transpose()?;
+    database_key_from_bytes(master_password, keyfile.as_deref().map(Vec::as_slice))
+}
+
+fn database_key_from_bytes(
+    master_password: &str,
+    keyfile: Option<&[u8]>,
+) -> io::Result<DatabaseKey> {
+    if master_password.is_empty() && keyfile.is_none() {
+        return Err(open_error());
+    }
+    let mut key = DatabaseKey::new();
+    if !master_password.is_empty() {
+        key = key.with_password(master_password);
+    }
+    if let Some(bytes) = keyfile {
+        let mut reader = bytes;
+        key = key.with_keyfile(&mut reader).map_err(|_| open_error())?;
+    }
+    Ok(key)
 }
 
 fn visit_entries<'a>(group: &'a Group, visit: &mut impl FnMut(&'a Entry)) {
@@ -426,8 +549,16 @@ fn valid_password(password: &str) -> bool {
 
 fn open_error() -> io::Error {
     io::Error::other(
-        "Не удалось открыть базу KeePass. Проверьте путь, мастер-пароль и формат KDBX.",
+        "Не удалось открыть базу KeePass. Проверьте путь, мастер-пароль, keyfile и формат KDBX.",
     )
+}
+
+fn keyfile_error() -> io::Error {
+    io::Error::other("Не удалось прочитать keyfile KeePass. Проверьте путь и права доступа.")
+}
+
+fn invalid_access() -> io::Error {
+    io::Error::other("Укажите мастер-пароль, keyfile или оба компонента.")
 }
 
 fn invalid() -> io::Error {
@@ -438,6 +569,14 @@ fn invalid() -> io::Error {
 mod tests {
     use super::*;
     use crate::locations::RemoteUri;
+
+    fn access(master: &str) -> DatabaseAccess {
+        DatabaseAccess::new(Zeroizing::new(master.into()), None).unwrap()
+    }
+
+    fn keyfile_access(master: &str, keyfile: &Path) -> DatabaseAccess {
+        DatabaseAccess::new(Zeroizing::new(master.into()), Some(keyfile.to_path_buf())).unwrap()
+    }
 
     fn credential(password: &str) -> NetworkCredential {
         NetworkCredential {
@@ -454,14 +593,26 @@ mod tests {
         let smb = RemoteUri::parse("smb://server/share/folder").unwrap();
         let sftp = RemoteUri::parse("sftp://backup-user@server/team/docs").unwrap();
 
-        store_password(&path, "master password", &smb, &credential("smb-secret"))?;
-        let found = lookup_password(&path, "master password", &smb)?.expect("SMB credential");
+        store_password(
+            &path,
+            &access("master password"),
+            &smb,
+            &credential("smb-secret"),
+        )?;
+        let found =
+            lookup_password(&path, &access("master password"), &smb)?.expect("SMB credential");
         assert_eq!(found.username.as_deref(), Some("backup-user"));
         assert_eq!(found.domain.as_deref(), Some("WORKGROUP"));
         assert_eq!(found.password.as_str(), "smb-secret");
 
-        store_password(&path, "master password", &sftp, &credential("sftp-secret"))?;
-        let found = lookup_password(&path, "master password", &sftp)?.expect("SFTP credential");
+        store_password(
+            &path,
+            &access("master password"),
+            &sftp,
+            &credential("sftp-secret"),
+        )?;
+        let found =
+            lookup_password(&path, &access("master password"), &sftp)?.expect("SFTP credential");
         assert_eq!(found.password.as_str(), "sftp-secret");
         assert!(
             path.with_file_name("network.kdbx.ar4yCommander.bak")
@@ -502,15 +653,16 @@ mod tests {
         fs::write(&path, bytes)?;
 
         let address = RemoteUri::parse("smb://nas.example/team/projects/2026").unwrap();
-        let found = lookup_password(&path, "master password", &address)?.expect("credential");
+        let found =
+            lookup_password(&path, &access("master password"), &address)?.expect("credential");
         assert_eq!(found.username.as_deref(), Some("alice"));
         assert_eq!(found.domain, None);
         assert_eq!(found.password.as_str(), "existing-secret");
         let mut updated = credential("new");
         updated.username = Some("alice".into());
         updated.domain = None;
-        store_password(&path, "master password", &address, &updated)?;
-        let accounts = lookup_accounts(&path, "master password", &address)?;
+        store_password(&path, &access("master password"), &address, &updated)?;
+        let accounts = lookup_accounts(&path, &access("master password"), &address)?;
         assert_eq!(accounts.len(), 2);
         assert!(
             accounts
@@ -526,9 +678,20 @@ mod tests {
         let path = dir.path().join("network.kdbx");
         let address = RemoteUri::parse("sftp://backup-user@server/team").unwrap();
 
-        store_password(&path, "master password", &address, &credential("first"))?;
-        store_password(&path, "master password", &address, &credential("second"))?;
-        let found = lookup_password(&path, "master password", &address)?.expect("credential");
+        store_password(
+            &path,
+            &access("master password"),
+            &address,
+            &credential("first"),
+        )?;
+        store_password(
+            &path,
+            &access("master password"),
+            &address,
+            &credential("second"),
+        )?;
+        let found =
+            lookup_password(&path, &access("master password"), &address)?.expect("credential");
         assert_eq!(found.password.as_str(), "second");
         Ok(())
     }
@@ -565,13 +728,69 @@ mod tests {
         for name in ["alice", "bob"] {
             let mut account = credential(name);
             account.username = Some(name.to_string());
-            store_password(&path, "master", &address, &account)?;
+            store_password(&path, &access("master"), &address, &account)?;
         }
-        let accounts = lookup_accounts(&path, "master", &address)?;
+        let accounts = lookup_accounts(&path, &access("master"), &address)?;
         assert_eq!(accounts.len(), 2);
         for account in accounts {
             assert_eq!(account.username.as_deref(), Some(account.password.as_str()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn supports_password_and_keyfile_and_rejects_a_wrong_keyfile() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("protected.kdbx");
+        let keyfile = dir.path().join("vault.key");
+        let wrong = dir.path().join("wrong.key");
+        fs::write(&keyfile, b"01234567890123456789012345678901")?;
+        fs::write(&wrong, b"abcdefghijklmnopqrstuvwxyz123456")?;
+        let address = RemoteUri::parse("smb://nas/private").unwrap();
+        let good = keyfile_access("master password", &keyfile);
+
+        create_database(&path, &good)?;
+        store_password(&path, &good, &address, &credential("private-secret"))?;
+        let found = lookup_password(&path, &good, &address)?.expect("credential");
+        assert_eq!(found.password.as_str(), "private-secret");
+        assert!(lookup_password(&path, &access("master password"), &address).is_err());
+        assert!(
+            lookup_password(&path, &keyfile_access("master password", &wrong), &address,).is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn supports_keyfile_only_database() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("keyfile-only.kdbx");
+        let keyfile = dir.path().join("only.key");
+        fs::write(&keyfile, b"01234567890123456789012345678901")?;
+        let vault_access = keyfile_access("", &keyfile);
+        let address = RemoteUri::parse("sftp://backup-user@server/team").unwrap();
+
+        create_database(&path, &vault_access)?;
+        store_password(
+            &path,
+            &vault_access,
+            &address,
+            &credential("keyfile-secret"),
+        )?;
+        let found = lookup_password(&path, &vault_access, &address)?.expect("credential");
+        assert_eq!(found.password.as_str(), "keyfile-secret");
+        assert!(lookup_password(&path, &access("master password"), &address).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_missing_and_oversized_keyfiles() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let missing = dir.path().join("missing.key");
+        assert!(read_keyfile(&missing).is_err());
+        let oversized = dir.path().join("oversized.key");
+        let file = fs::File::create(&oversized)?;
+        file.set_len(MAX_KEYFILE_BYTES + 1)?;
+        assert!(read_keyfile(&oversized).is_err());
         Ok(())
     }
 }
