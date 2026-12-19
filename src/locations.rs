@@ -254,6 +254,7 @@ pub struct Entry {
     pub modified: Option<std::time::SystemTime>,
     pub identity: Option<files::FileIdentity>,
     pub remote_identity: Option<RemoteIdentity>,
+    pub label: Option<String>,
 }
 
 const REMOTE_QUERY_FLAGS: gio::FileQueryInfoFlags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
@@ -526,6 +527,7 @@ pub async fn scan_remote(uri: RemoteUri, show_hidden: bool) -> Result<Listing, g
                     modified,
                     identity: None,
                     remote_identity,
+                    label: None,
                 },
             ));
         }

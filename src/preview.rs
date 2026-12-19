@@ -6,6 +6,7 @@ use std::{
     path::Path,
 };
 
+use gtk::{gdk, glib, prelude::*};
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbaImage};
 use rustix::fs::{Mode, OFlags, open};
 
@@ -29,6 +30,47 @@ pub enum Content {
         pixels: RgbaImage,
         dimensions: (u32, u32),
     },
+}
+
+pub fn is_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "gif" | "webp"
+            )
+        })
+}
+
+/// Decode a local image into a small, cover-sized RGBA preview for a file row.
+/// The source file is pinned and checked exactly like the large preview.
+pub fn thumbnail(
+    path: &Path,
+    expected: FileIdentity,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage, Error> {
+    match read(path, expected)? {
+        Content::Image { pixels, .. } => Ok(DynamicImage::ImageRgba8(pixels)
+            .thumbnail(width.max(1), height.max(1))
+            .into_rgba8()),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+/// Convert decoded pixels into a GTK texture without copying the pixel buffer.
+pub fn texture(pixels: RgbaImage) -> gdk::Texture {
+    let (width, height) = pixels.dimensions();
+    let bytes = glib::Bytes::from_owned(pixels.into_raw());
+    gdk::MemoryTexture::new(
+        width as i32,
+        height as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        4 * width as usize,
+    )
+    .upcast()
 }
 
 #[derive(Debug)]

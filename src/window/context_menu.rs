@@ -568,14 +568,37 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
             {
                 menu.with_state(
                     &section,
-                    "Комментарий…",
-                    None,
+                    "Цветовая метка…",
+                    Some("mark-location-symbolic"),
                     state,
-                    move |state| {
-                        super::comments::open(state, path.clone(), identity);
+                    {
+                        let path = path.clone();
+                        move |state| super::labels::open(state, path.clone(), identity)
                     },
                 );
+                menu.with_state(&section, "Комментарий…", None, state, {
+                    let path = path.clone();
+                    move |state| {
+                        super::comments::open(state, path.clone(), identity);
+                    }
+                });
             }
+        }
+        if !multiple
+            && entry.as_ref().is_some_and(|entry| {
+                entry.kind == Kind::File && crate::preview::is_image_path(&path)
+            })
+        {
+            menu.with_state(
+                &section,
+                "Открыть в галерее",
+                Some("image-x-generic-symbolic"),
+                state,
+                {
+                    let path = path.clone();
+                    move |state| super::gallery::open(state, i, path.clone())
+                },
+            );
         }
         root.append_section(None, &section);
     }

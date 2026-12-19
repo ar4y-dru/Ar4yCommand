@@ -17,8 +17,11 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.2.17" date="2026-12-18">
-      <description><p>Keep SMB and SFTP password prompts open until the user responds.</p></description>
+    <release version="0.2.18" date="2026-12-19">
+      <description>
+        <p>Preview image thumbnails, browse images in a gallery, assign custom color labels, analyze disk usage, and open the parent-folder row with one click.</p>
+        <p xml:lang="ru">Просматривайте миниатюры и изображения в галерее, назначайте цветовые метки с собственным цветом, анализируйте дисковое пространство и открывайте родительский каталог по строке .. одним кликом.</p>
+      </description>
     </release>
     <release version="0.2.16" date="2026-12-18">
       <description><p>Preview folder synchronization, create dated backups and optionally install updates at startup.</p></description>

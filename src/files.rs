@@ -17,7 +17,7 @@ use std::{
 
 use crate::locations::{Entry, Kind, Listing, Location};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileIdentity {
     device: u64,
     inode: u64,
@@ -180,6 +180,7 @@ pub fn scan_within(path: &Path, show_hidden: bool, anchor: Option<&Path>) -> io:
                 modified: metadata.modified().ok(),
                 identity: Some(FileIdentity::from_metadata(&metadata)),
                 remote_identity: None,
+                label: read_label_path(&item.path()),
             },
         ));
     }
@@ -221,6 +222,7 @@ pub fn scan_results(results: std::sync::Arc<crate::locations::SearchResults>) ->
             modified: metadata.modified().ok(),
             identity: Some(FileIdentity::from_metadata(&metadata)),
             remote_identity: None,
+            label: read_label_path(path),
         });
     }
     Listing {
@@ -242,6 +244,8 @@ pub fn make_dir(parent: &Path, name: &str) -> io::Result<()> {
 
 pub const COMMENT_LIMIT: usize = 4096;
 const COMMENT: &str = "user.ar4ycommander.comment";
+pub const LABEL_LIMIT: usize = 7;
+const LABEL: &str = "user.ar4ycommander.label";
 
 fn comment_file(path: &Path, identity: FileIdentity) -> io::Result<File> {
     identity.verify(path)?;
@@ -297,6 +301,67 @@ fn copy_comment(source: impl AsFd, destination: impl AsFd) {
             &bytes[..size],
             rx::XattrFlags::empty(),
         );
+    }
+}
+
+/// Accepts `#RRGGBB` (and the convenient `RRGGBB` spelling) and returns the
+/// canonical upper-case representation stored in the extended attribute.
+pub fn normalize_label(value: &str) -> Option<String> {
+    let value = value.trim();
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", hex.to_ascii_uppercase()))
+}
+
+pub fn read_label(path: &Path, identity: FileIdentity) -> io::Result<Option<String>> {
+    let file = comment_file(path, identity)?;
+    let mut bytes = [0; LABEL_LIMIT];
+    match rx::fgetxattr(file, LABEL, &mut bytes[..]) {
+        Ok(size) => Ok(std::str::from_utf8(&bytes[..size])
+            .ok()
+            .and_then(normalize_label)),
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::OPNOTSUPP) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn read_label_path(path: &Path) -> Option<String> {
+    let mut bytes = [0; LABEL_LIMIT];
+    let size = rx::lgetxattr(path, LABEL, &mut bytes[..]).ok()?;
+    std::str::from_utf8(&bytes[..size])
+        .ok()
+        .and_then(normalize_label)
+}
+
+pub fn write_label(path: &Path, identity: FileIdentity, color: &str) -> io::Result<()> {
+    let label = if color.trim().is_empty() {
+        None
+    } else {
+        Some(normalize_label(color).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Введите цвет в формате #RRGGBB.",
+            )
+        })?)
+    };
+    let file = comment_file(path, identity)?;
+    if let Some(label) = label {
+        rx::fsetxattr(file, LABEL, label.as_bytes(), rx::XattrFlags::empty())?;
+        Ok(())
+    } else {
+        match rx::fremovexattr(file, LABEL) {
+            Ok(()) | Err(rustix::io::Errno::NODATA) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn copy_label(source: impl AsFd, destination: impl AsFd) {
+    let mut bytes = [0; LABEL_LIMIT];
+    if let Ok(size) = rx::fgetxattr(source, LABEL, &mut bytes[..]) {
+        let _ = rx::fsetxattr(destination, LABEL, &bytes[..size], rx::XattrFlags::empty());
     }
 }
 
@@ -835,6 +900,7 @@ fn copy_entry(
                 output.sync_all()?;
             } else {
                 copy_comment(&input, &output);
+                copy_label(&input, &output);
             }
         }
         rx::FileType::Symlink => {
@@ -921,6 +987,7 @@ fn copy_entry(
                 preserve_move_metadata(&input, &output, &metadata)?;
             } else {
                 copy_comment(&input, &output);
+                copy_label(&input, &output);
                 if let Ok(modified) = metadata.modified() {
                     match output.set_times(FileTimes::new().set_modified(modified)) {
                         // Some mounted volumes allow data writes but reject setting the timestamp.

@@ -218,6 +218,7 @@ impl Index {
                 modified: None,
                 identity: None,
                 remote_identity: None,
+                label: None,
             });
         }
         entries.sort_by_cached_key(|entry| {

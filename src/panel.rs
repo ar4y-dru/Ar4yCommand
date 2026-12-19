@@ -4,7 +4,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use gtk::{gdk, gio, glib, pango, prelude::*};
@@ -165,10 +165,46 @@ struct MouseSelection {
     context: RefCell<Option<ContextHandler>>,
     marked: RefCell<std::collections::BTreeSet<u32>>,
     insert_mode: Cell<bool>,
+    parent_navigation: Cell<Option<Instant>>,
 }
 
 type ContextHandler = Box<dyn Fn(Option<u32>, &gtk::Widget, f64, f64)>;
-type NameCells = Rc<RefCell<HashMap<glib::BoxedAnyObject, glib::WeakRef<gtk::Box>>>>;
+
+#[derive(Clone)]
+struct NameCells {
+    bound: Rc<RefCell<HashMap<glib::BoxedAnyObject, glib::WeakRef<gtk::Box>>>>,
+    compact: Rc<Cell<bool>>,
+}
+
+impl Default for NameCells {
+    fn default() -> Self {
+        Self {
+            bound: Rc::new(RefCell::new(HashMap::new())),
+            compact: Rc::new(Cell::new(false)),
+        }
+    }
+}
+
+impl NameCells {
+    fn apply_compact(&self, compact: bool) {
+        self.compact.set(compact);
+        for cell in self
+            .bound
+            .borrow()
+            .values()
+            .filter_map(glib::WeakRef::upgrade)
+        {
+            set_row_thumbnail_mode(&cell, compact);
+        }
+    }
+}
+
+type ThumbnailKey = (PathBuf, crate::files::FileIdentity);
+
+thread_local! {
+    static THUMBNAIL_CACHE: RefCell<HashMap<ThumbnailKey, Option<gdk::Texture>>> =
+        RefCell::new(HashMap::new());
+}
 
 impl Panel {
     pub fn new(name: &'static str) -> Self {
@@ -383,6 +419,7 @@ impl Panel {
         } else {
             self.view.remove_css_class("compact-list");
         }
+        self.name_cells.apply_compact(compact);
     }
 
     pub fn is_compact(&self) -> bool {
@@ -724,7 +761,7 @@ impl Panel {
             .filtered
             .item(position)
             .and_downcast::<glib::BoxedAnyObject>()?;
-        let cell = self.name_cells.borrow().get(&item)?.upgrade()?;
+        let cell = self.name_cells.bound.borrow().get(&item)?.upgrade()?;
         if !cell.is_mapped() {
             return None;
         }
@@ -1054,6 +1091,121 @@ fn row_context(
     cell.add_controller(right);
 }
 
+fn file_row_widgets(cell: &gtk::Box) -> (gtk::Image, gtk::Picture, gtk::Box, gtk::Label) {
+    let icon = cell.first_child().and_downcast::<gtk::Image>().unwrap();
+    let thumbnail = icon.next_sibling().and_downcast::<gtk::Picture>().unwrap();
+    let marker = thumbnail.next_sibling().and_downcast::<gtk::Box>().unwrap();
+    let label = cell.last_child().and_downcast::<gtk::Label>().unwrap();
+    (icon, thumbnail, marker, label)
+}
+
+fn set_row_thumbnail_mode(cell: &gtk::Box, compact: bool) {
+    let (icon, thumbnail, _, _) = file_row_widgets(cell);
+    let has_thumbnail = cell.has_css_class("has-thumbnail");
+    thumbnail.set_visible(!compact && has_thumbnail);
+    icon.set_visible(compact || !has_thumbnail);
+}
+
+fn apply_row_thumbnail(cell: &gtk::Box, texture: &gdk::Texture, compact: bool) {
+    let (icon, thumbnail, _, _) = file_row_widgets(cell);
+    cell.add_css_class("has-thumbnail");
+    thumbnail.set_paintable(Some(texture));
+    thumbnail.set_visible(!compact);
+    icon.set_visible(compact);
+}
+
+fn image_thumbnail_key(entry: &Entry) -> Option<ThumbnailKey> {
+    if entry.kind != Kind::File {
+        return None;
+    }
+    let path = entry.location.local_path()?;
+    let identity = entry.identity?;
+    crate::preview::is_image_path(path).then(|| (path.to_path_buf(), identity))
+}
+
+fn attach_icon_selection(
+    target: &impl IsA<gtk::Widget>,
+    item: &glib::WeakRef<gtk::ListItem>,
+    selection: &glib::WeakRef<gtk::MultiSelection>,
+    mouse: &Rc<MouseSelection>,
+) {
+    let icon = gtk::GestureClick::builder()
+        .button(1)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    let weak_item = item.clone();
+    let weak_selection = selection.clone();
+    let mouse = Rc::clone(mouse);
+    icon.connect_pressed(move |gesture, _, _, _| {
+        if !mouse.icon.get()
+            || mouse.touch_only.get()
+                && !gesture
+                    .current_event_device()
+                    .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen)
+        {
+            return;
+        }
+        if let (Some(item), Some(selection)) = (weak_item.upgrade(), weak_selection.upgrade()) {
+            let position = item.position();
+            if position == gtk::INVALID_LIST_POSITION
+                || item.item().as_ref().is_some_and(Row::is_parent)
+            {
+                return;
+            }
+            if selection.is_selected(position) {
+                selection.unselect_item(position);
+            } else {
+                selection.select_item(position, false);
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+        }
+    });
+    target.add_controller(icon);
+}
+
+fn attach_parent_activation(
+    target: &impl IsA<gtk::Widget>,
+    item: &glib::WeakRef<gtk::ListItem>,
+    mouse: &Rc<MouseSelection>,
+) {
+    let click = gtk::GestureClick::builder()
+        .button(1)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    let weak_item = item.clone();
+    let mouse = Rc::clone(mouse);
+    click.connect_pressed(move |gesture, _, _, _| {
+        let (Some(item), Some(widget)) = (weak_item.upgrade(), gesture.widget()) else {
+            return;
+        };
+        let position = item.position();
+        if position == gtk::INVALID_LIST_POSITION
+            || !item.item().as_ref().is_some_and(Row::is_parent)
+        {
+            return;
+        }
+        let Some(view) = widget
+            .ancestor(gtk::ColumnView::static_type())
+            .and_downcast::<gtk::ColumnView>()
+        else {
+            return;
+        };
+
+        // A parent row reacts to one click. The short guard keeps a double
+        // click from navigating twice when the next listing appears quickly.
+        let now = Instant::now();
+        let repeated = mouse
+            .parent_navigation
+            .replace(Some(now))
+            .is_some_and(|previous| now.duration_since(previous) < Duration::from_millis(450));
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        if !repeated {
+            view.emit_by_name::<()>("activate", &[&position]);
+        }
+    });
+    target.add_controller(click);
+}
+
 fn name_factory(
     selection: &gtk::MultiSelection,
     cursor: &Rc<RowCursor>,
@@ -1068,14 +1220,31 @@ fn name_factory(
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let image = gtk::Image::new();
         image.set_pixel_size(16);
+        image.add_css_class("file-icon");
+        let thumbnail = gtk::Picture::builder()
+            .can_shrink(true)
+            .content_fit(gtk::ContentFit::Cover)
+            .width_request(64)
+            .height_request(50)
+            .visible(false)
+            .build();
+        thumbnail.add_css_class("file-thumbnail");
+        let marker = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        marker.set_size_request(9, 9);
+        marker.set_valign(gtk::Align::Center);
+        marker.set_visible(false);
+        marker.add_css_class("label-marker");
         let label = gtk::Label::builder()
             .xalign(0.0)
             .ellipsize(pango::EllipsizeMode::End)
             .hexpand(true)
             .build();
+        label.add_css_class("file-name-label");
         let cell = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         cell.add_css_class("file-name-cell");
         cell.append(&image);
+        cell.append(&thumbnail);
+        cell.append(&marker);
         cell.append(&label);
         item.set_child(Some(&cell));
 
@@ -1118,49 +1287,28 @@ fn name_factory(
             ))
         });
         cell.add_controller(drag);
-        let icon = gtk::GestureClick::builder()
-            .button(1)
-            .propagation_phase(gtk::PropagationPhase::Capture)
-            .build();
         let weak_item = item.downgrade();
         let weak_selection = selection.clone();
-        let mouse_options = setup_mouse.clone();
-        icon.connect_pressed(move |gesture, _, _, _| {
-            if !mouse_options.icon.get()
-                || mouse_options.touch_only.get()
-                    && !gesture
-                        .current_event_device()
-                        .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen)
-            {
-                return;
-            }
-            if let (Some(item), Some(selection)) = (weak_item.upgrade(), weak_selection.upgrade()) {
-                let position = item.position();
-                if position == gtk::INVALID_LIST_POSITION
-                    || item.item().as_ref().is_some_and(Row::is_parent)
-                {
-                    return;
-                }
-                if selection.is_selected(position) {
-                    selection.unselect_item(position);
-                } else {
-                    selection.select_item(position, false);
-                }
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-            }
-        });
-        image.add_controller(icon);
+        attach_icon_selection(&image, &weak_item, &weak_selection, &setup_mouse);
+        attach_icon_selection(&thumbnail, &weak_item, &weak_selection, &setup_mouse);
+        attach_parent_activation(&cell, &weak_item, &setup_mouse);
     });
     let rows = mouse.clone();
     let bound = cells.clone();
+    let compact = cells.clone();
     factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
         let row = object.borrow::<Row>();
         let entry = row.entry();
         let cell = item.child().and_downcast::<gtk::Box>().unwrap();
-        let image = cell.first_child().and_downcast::<gtk::Image>().unwrap();
-        let label = cell.last_child().and_downcast::<gtk::Label>().unwrap();
+        let (image, thumbnail, marker, label) = file_row_widgets(&cell);
+        cell.remove_css_class("has-thumbnail");
+        thumbnail.set_paintable(gdk::Paintable::NONE);
+        thumbnail.set_visible(false);
+        image.set_visible(true);
+        marker.set_visible(false);
+        crate::window::labels::apply_color(&marker, None);
         item.set_selectable(entry.is_some());
         image.set_icon_name(Some(match entry.map(|entry| entry.kind) {
             None => "go-up-symbolic",
@@ -1172,9 +1320,61 @@ fn name_factory(
         }));
         label.set_text(entry.map_or("..", |entry| &entry.name));
         label.set_tooltip_text(Some(entry.map_or("На уровень выше", |entry| &entry.name)));
+        if let Some(entry) = entry {
+            crate::window::labels::apply_color(&marker, entry.label.as_deref());
+            marker.set_visible(entry.label.is_some());
+        }
+        let thumbnail_key = entry.and_then(image_thumbnail_key);
         paint_row(item, &rows);
         drop(row);
-        bound.borrow_mut().insert(object, cell.downgrade());
+        bound
+            .bound
+            .borrow_mut()
+            .insert(object.clone(), cell.downgrade());
+
+        let Some(key) = thumbnail_key else {
+            return;
+        };
+        let cached = THUMBNAIL_CACHE.with(|cache| cache.borrow().get(&key).cloned());
+        if let Some(cached) = cached {
+            if let Some(texture) = cached {
+                apply_row_thumbnail(&cell, &texture, compact.compact.get());
+            }
+            return;
+        }
+
+        let weak_item = item.downgrade();
+        let weak_cell = cell.downgrade();
+        let compact = compact.clone();
+        glib::spawn_future_local(async move {
+            let (path, identity) = key.clone();
+            let result =
+                gio::spawn_blocking(move || crate::preview::thumbnail(&path, identity, 128, 96))
+                    .await;
+            let texture = result
+                .ok()
+                .and_then(Result::ok)
+                .map(crate::preview::texture);
+            THUMBNAIL_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if cache.len() >= 512 {
+                    cache.clear();
+                }
+                cache.insert(key, texture.clone());
+            });
+            let Some(item) = weak_item.upgrade() else {
+                return;
+            };
+            if !item.item().is_some_and(|current| current == object) {
+                return;
+            }
+            let Some(cell) = weak_cell.upgrade() else {
+                return;
+            };
+            if let Some(texture) = texture {
+                apply_row_thumbnail(&cell, &texture, compact.compact.get());
+            }
+        });
     });
     let unbound = cells.clone();
     factory.connect_unbind(move |_, item| {
@@ -1183,7 +1383,7 @@ fn name_factory(
             .and_then(gtk::ListItem::item)
             .and_downcast::<glib::BoxedAnyObject>()
         {
-            unbound.borrow_mut().remove(&object);
+            unbound.bound.borrow_mut().remove(&object);
         }
     });
     factory
