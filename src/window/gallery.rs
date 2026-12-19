@@ -147,11 +147,11 @@ fn load_thumbnail(picture: gtk::Picture, item: GalleryItem) {
     glib::spawn_future_local(async move {
         let result =
             gio::spawn_blocking(move || preview::thumbnail(&path, identity, 176, 124)).await;
-        if let Ok(Ok(pixels)) = result
-            && let Some(picture) = weak.upgrade()
-        {
-            let texture = preview::texture(pixels);
-            picture.set_paintable(Some(&texture));
+        if let Ok(Ok(pixels)) = result {
+            if let Some(picture) = weak.upgrade() {
+                let texture = preview::texture(pixels);
+                picture.set_paintable(Some(&texture));
+            }
         }
     });
 }
