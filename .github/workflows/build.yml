@@ -190,7 +190,7 @@ jobs:
             image: archlinux:base-devel
           - id: opensuse
             artifact: tumbleweed
-            image: registry.opensuse.org/opensuse/tumbleweed:latest
+            image: opensuse/tumbleweed:latest
           - id: opensuse
             artifact: leap
             image: opensuse/leap:16.0

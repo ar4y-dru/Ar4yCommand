@@ -8,7 +8,7 @@ trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
 if docker pull "$image"; then exit 0; fi
 case "$image" in
     opensuse/leap:*) mirror="registry.opensuse.org/$image" ;;
-    registry.opensuse.org/*) mirror="$image" ;;
+    registry.opensuse.org/*) mirror="${image#registry.opensuse.org/}" ;;
     *) mirror="mirror.gcr.io/library/$image" ;;
 esac
 docker pull "$mirror"
