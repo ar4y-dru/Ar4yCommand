@@ -968,7 +968,8 @@ def preview_flow(binary, base):
         find(MAIN, "Доступны текст UTF-8 и изображения PNG, JPEG, GIF и WebP.")
         assert not showing(image_name)
 
-        click(MAIN, cell(long_line))
+        # Thumbnail rows can push the final fixture below the visible list; use keyboard navigation.
+        key("Down")
         find(MAIN, "Показано начало файла")
         shows_text("x" * 4096)
 
