@@ -45,9 +45,9 @@ pub(super) struct InlinePreview {
 
 impl InlinePreview {
     pub(super) fn new(split: &gtk::Paned) -> Self {
-        let toggle = gtk::ToggleButton::with_label("Предпросмотр");
+        let toggle = gtk::ToggleButton::with_label(crate::tr!("Предпросмотр"));
         toggle.set_focus_on_click(false);
-        toggle.set_tooltip_text(Some("Предпросмотр файла под курсором (Ctrl+P)"));
+        toggle.set_tooltip_text(Some(crate::tr!("Предпросмотр файла под курсором (Ctrl+P)")));
 
         let title = gtk::Label::builder()
             .hexpand(true)
@@ -81,7 +81,9 @@ impl InlinePreview {
             .top_margin(6)
             .bottom_margin(6)
             .build();
-        view.update_property(&[gtk::accessible::Property::Label("Текст предпросмотра")]);
+        view.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+            "Текст предпросмотра"
+        ))]);
         let text = view.buffer();
         let scroll = gtk::ScrolledWindow::builder().child(&view).build();
         let picture = gtk::Picture::builder()
@@ -91,9 +93,9 @@ impl InlinePreview {
             .margin_start(10)
             .margin_end(10)
             .build();
-        picture.update_property(&[gtk::accessible::Property::Label(
-            "Изображение предпросмотра",
-        )]);
+        picture.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+            "Изображение предпросмотра"
+        ))]);
 
         let body = gtk::Stack::builder()
             .height_request(78)
@@ -107,7 +109,9 @@ impl InlinePreview {
             .accessible_role(gtk::AccessibleRole::Region)
             .visible(false)
             .build();
-        area.update_property(&[gtk::accessible::Property::Label("Панель предпросмотра")]);
+        area.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+            "Панель предпросмотра"
+        ))]);
         area.append(&heading);
         area.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         area.append(&body);
@@ -159,11 +163,11 @@ impl InlinePreview {
 
     fn render(&self, content: preview::Content) {
         match content {
-            preview::Content::Empty => self.show_message("Файл пуст."),
+            preview::Content::Empty => self.show_message(crate::tr!("Файл пуст.")),
             preview::Content::Text { text, truncated } => {
                 self.text.set_text(&text);
                 if truncated {
-                    self.details.set_text("Показано начало файла");
+                    self.details.set_text(crate::tr!("Показано начало файла"));
                 }
                 self.body.set_visible_child(&self.scroll);
                 let adjustment = self.scroll.vadjustment();
@@ -181,7 +185,7 @@ impl InlinePreview {
                 );
                 self.picture.set_paintable(Some(&texture));
                 self.details
-                    .set_text(&format!("{} × {} пикс.", dimensions.0, dimensions.1));
+                    .set_text(&crate::trf!("{} × {} пикс.", dimensions.0, dimensions.1));
                 self.body.set_visible_child(&self.picture);
             }
         }
@@ -292,13 +296,14 @@ fn synchronize(state: &Rc<Commander>) {
     preview.area.set_visible(visible);
     match &target {
         Target::Hidden => preview.reset("", ""),
-        Target::Loading => preview.reset("Предпросмотр", "Читаю каталог…"),
-        Target::NoFile => {
-            preview.reset("Предпросмотр", "Выберите локальный файл в активной панели.")
-        }
+        Target::Loading => preview.reset(crate::tr!("Предпросмотр"), crate::tr!("Читаю каталог…")),
+        Target::NoFile => preview.reset(
+            crate::tr!("Предпросмотр"),
+            crate::tr!("Выберите локальный файл в активной панели."),
+        ),
         Target::File { path, .. } => {
             let name = files::display(path.file_name().unwrap_or(path.as_os_str()));
-            preview.reset(&name, "Читаю файл…");
+            preview.reset(&name, crate::tr!("Читаю файл…"));
             let weak = Rc::downgrade(state);
             preview
                 .debounce
@@ -340,7 +345,7 @@ fn start_ready(state: &Rc<Commander>) {
             match result {
                 Ok(Ok(content)) => preview.render(content),
                 Ok(Err(error)) => preview.show_message(&error.to_string()),
-                Err(_) => preview.show_message("Сбой фонового чтения файла."),
+                Err(_) => preview.show_message(crate::tr!("Сбой фонового чтения файла.")),
             }
         }
         start_ready(&state);

@@ -88,7 +88,9 @@ impl Stage {
         match self {
             Self::Local(path) => path_label(path),
             Self::Remote(uri) => Location::Remote(uri.clone()).label(),
-            Self::UnavailableRemote => "Сетевой временный каталог (адрес недоступен)".into(),
+            Self::UnavailableRemote => {
+                crate::tr!("Сетевой временный каталог (адрес недоступен)").into()
+            }
         }
     }
 
@@ -194,14 +196,14 @@ impl Live {
     pub fn before_item(&self, label: String) -> io::Result<()> {
         let mut note = self.note.lock().unwrap();
         if note.leftovers.len() >= MAX_STAGES {
-            return Err(io::Error::other(
-                "Слишком много временных объектов. Проверьте журнал операций.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Слишком много временных объектов. Проверьте журнал операций."
+            )));
         }
         if note.checked == 0 && self.store.ids()?.len() >= MAX_RECORDS {
-            return Err(io::Error::other(
-                "Сначала проверьте сохранённые записи в журнале операций.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Сначала проверьте сохранённые записи в журнале операций."
+            )));
         }
         note.current = Some(label);
         if let Err(error) = self.store.save(&note) {
@@ -302,7 +304,9 @@ impl Store {
             {
                 ids.push(id.to_owned());
                 if ids.len() > MAX_RECORDS {
-                    return Err(io::Error::other("Слишком много записей журнала операций."));
+                    return Err(io::Error::other(crate::tr!(
+                        "Слишком много записей журнала операций."
+                    )));
                 }
             }
         }
@@ -385,7 +389,7 @@ impl Store {
 }
 
 fn invalid_note() -> io::Error {
-    io::Error::other("Недопустимая запись в журнале операций.")
+    io::Error::other(crate::tr!("Недопустимая запись в журнале операций."))
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -403,12 +407,19 @@ pub(super) fn read_notes(store: &Store, active: Option<&str>) -> (Vec<Note>, Opt
     match store.load(active) {
         Ok((notes, invalid)) => (
             notes,
-            (invalid != 0)
-                .then(|| format!("Не удалось прочитать записей восстановления: {invalid}.")),
+            (invalid != 0).then(|| {
+                crate::trf!(
+                    "Не удалось прочитать записей восстановления: {invalid}.",
+                    invalid = invalid
+                )
+            }),
         ),
         Err(error) => (
             Vec::new(),
-            Some(format!("Не удалось прочитать журнал: {error}")),
+            Some(crate::trf!(
+                "Не удалось прочитать журнал: {error}",
+                error = error
+            )),
         ),
     }
 }
@@ -426,7 +437,7 @@ impl Commander {
             self.recovery_warning.replace(warning);
         } else {
             self.recovery_warning
-                .replace(Some("Сбой фонового чтения журнала.".into()));
+                .replace(Some(crate::tr!("Сбой фонового чтения журнала.").into()));
         }
     }
 
@@ -438,38 +449,44 @@ impl Commander {
         if !self.has_recovery() {
             return;
         }
-        let heading = recovery_label("Требуют проверки");
+        let heading = recovery_label(crate::tr!("Требуют проверки"));
         heading.add_css_class("heading");
         rows.append(&heading);
-        rows.append(&recovery_label(
+        rows.append(&recovery_label(crate::tr!(
             "Операции не будут повторены. Проверьте исходник и назначение. \
              Отметка о проверке убирает только запись, не файлы. \
-             Если для загрузки доступно «Докачать», не удаляйте её временный файл.",
-        ));
+             Если для загрузки доступно «Докачать», не удаляйте её временный файл."
+        )));
         if let Some(warning) = self.recovery_warning.borrow().as_ref() {
             rows.append(&recovery_label(warning));
         }
         for note in self.recovery_notes.borrow().iter() {
-            let mut text = format!(
+            let mut text = crate::trf!(
                 "{}\nПодтверждено: {}. Проверено: {} из {}.",
-                note.operation, note.completed, note.checked, note.total
+                note.operation,
+                note.completed,
+                note.checked,
+                note.total
             );
             if !note.recent.is_empty() {
-                text.push_str("\nПоследние завершённые:\n");
+                text.push_str(crate::tr!("\nПоследние завершённые:\n"));
                 text.push_str(&note.recent.join("\n"));
             }
             if let Some(current) = &note.current {
-                text.push_str(&format!("\nРезультат не подтверждён:\n{current}"));
+                text.push_str(&crate::trf!(
+                    "\nРезультат не подтверждён:\n{current}",
+                    current = current
+                ));
             }
             rows.append(&recovery_label(&text));
             for stage in note.stages() {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                let label = recovery_label(&format!("Возможный остаток: {}", stage.label()));
+                let label = recovery_label(&crate::trf!("Возможный остаток: {}", stage.label()));
                 label.set_hexpand(true);
                 label.set_width_chars(25);
                 row.append(&label);
                 if let Some(folder) = stage.parent() {
-                    let open = gtk::Button::with_label("Открыть папку");
+                    let open = gtk::Button::with_label(crate::tr!("Открыть папку"));
                     open.set_valign(gtk::Align::Center);
                     open.set_sensitive(self.can_navigate());
                     let state = Rc::downgrade(self);
@@ -480,16 +497,16 @@ impl Commander {
                                 dialog.close();
                             }
                             state.navigate(state.active.get(), folder.clone());
-                            state.set_status(
-                                "Временные объекты могут быть скрыты. Сверьте имя с журналом.",
-                            );
+                            state.set_status(crate::tr!(
+                                "Временные объекты могут быть скрыты. Сверьте имя с журналом."
+                            ));
                         }
                     });
                     row.append(&open);
                 }
                 rows.append(&row);
             }
-            let reviewed = gtk::Button::with_label("Пометить проверенным");
+            let reviewed = gtk::Button::with_label(crate::tr!("Пометить проверенным"));
             reviewed.set_halign(gtk::Align::Start);
             let state = Rc::downgrade(self);
             let dialog = dialog.downgrade();
@@ -516,12 +533,18 @@ impl Commander {
                     let (recovery, record) = (store.recovery(), id.clone());
                     let removed = gio::spawn_blocking(move || recovery.dismiss(&record))
                         .await
-                        .unwrap_or_else(|_| Err(io::Error::other("Сбой фоновой записи журнала.")));
+                        .unwrap_or_else(|_| {
+                            Err(io::Error::other(crate::tr!("Сбой фоновой записи журнала.")))
+                        });
                     if let Some(dialog) = dialog.upgrade() {
                         dialog.close();
                     }
                     if let Err(error) = &removed {
-                        task.show_error("Не удалось убрать запись", &error.to_string(), true);
+                        task.show_error(
+                            crate::tr!("Не удалось убрать запись"),
+                            &error.to_string(),
+                            true,
+                        );
                     }
                     if !task.busy.get() {
                         task.refresh_recovery().await;

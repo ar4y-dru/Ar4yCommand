@@ -6,14 +6,14 @@ pub(super) fn open(state: &Rc<Commander>, selected: Vec<Selected>) {
         return;
     };
     let dialog = gtk::Dialog::builder()
-        .title("Групповое переименование")
+        .title(crate::tr!("Групповое переименование"))
         .transient_for(&window)
         .default_width(640)
         .default_height(480)
         .modal(true)
         .build();
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
-    let apply = dialog.add_button("Переименовать", gtk::ResponseType::Accept);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
+    let apply = dialog.add_button(crate::tr!("Переименовать"), gtk::ResponseType::Accept);
     apply.add_css_class("suggested-action");
     apply.set_sensitive(false);
     let content = dialog.content_area();
@@ -29,15 +29,15 @@ pub(super) fn open(state: &Rc<Commander>, selected: Vec<Selected>) {
     start.set_value(1.0);
     let digits = gtk::SpinButton::with_range(1.0, 10.0, 1.0);
     digits.set_value(3.0);
-    let regex = gtk::CheckButton::with_label("Регулярное выражение");
+    let regex = gtk::CheckButton::with_label(crate::tr!("Регулярное выражение"));
     let grid = gtk::Grid::builder()
         .row_spacing(6)
         .column_spacing(12)
         .build();
     for (row, (label, widget)) in [
-        ("Маска имени", &mask),
-        ("Найти в новом имени", &find),
-        ("Заменить на", &replacement),
+        (crate::tr!("Маска имени"), &mask),
+        (crate::tr!("Найти в новом имени"), &find),
+        (crate::tr!("Заменить на"), &replacement),
     ]
     .into_iter()
     .enumerate()
@@ -53,14 +53,16 @@ pub(super) fn open(state: &Rc<Commander>, selected: Vec<Selected>) {
     }
     content.append(&grid);
     let counter = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    counter.append(&gtk::Label::new(Some("Счётчик с")));
+    counter.append(&gtk::Label::new(Some(crate::tr!("Счётчик с"))));
     counter.append(&start);
-    counter.append(&gtk::Label::new(Some("Разрядов")));
+    counter.append(&gtk::Label::new(Some(crate::tr!("Разрядов"))));
     counter.append(&digits);
     counter.append(&regex);
     content.append(&counter);
     let hint = gtk::Label::builder()
-        .label("[N] — имя, [E] — расширение с точкой, [C] — счётчик. Пример: фото-[C][E].")
+        .label(crate::tr!(
+            "[N] — имя, [E] — расширение с точкой, [C] — счётчик. Пример: фото-[C][E]."
+        ))
         .xalign(0.0)
         .wrap(true)
         .build();
@@ -100,14 +102,14 @@ pub(super) fn open(state: &Rc<Commander>, selected: Vec<Selected>) {
     // Filesystem checks run off the GTK main thread, and a changed form invalidates the preview.
     let ticket = Rc::new(Cell::new(0_u64));
     let selected = Arc::new(selected);
-    let preview = gtk::Button::with_label("Проверить имена");
+    let preview = gtk::Button::with_label(crate::tr!("Проверить имена"));
     content.append(&preview);
     let invalidate = {
         let (ticket, apply, status) = (ticket.clone(), apply.clone(), status.clone());
         move || {
             ticket.set(ticket.get().wrapping_add(1));
             apply.set_sensitive(false);
-            status.set_text("Проверьте новые имена перед применением.");
+            status.set_text(crate::tr!("Проверьте новые имена перед применением."));
         }
     };
     for entry in [&mask, &find, &replacement] {
@@ -133,7 +135,7 @@ pub(super) fn open(state: &Rc<Commander>, selected: Vec<Selected>) {
                 view.buffer(),
             );
             apply.set_sensitive(false);
-            status.set_text("Проверяю имена…");
+            status.set_text(crate::tr!("Проверяю имена…"));
             glib::spawn_future_local(async move {
                 let items = selection.clone();
                 let plan =
@@ -163,18 +165,22 @@ pub(super) fn open(state: &Rc<Commander>, selected: Vec<Selected>) {
                             .join("\n");
                         output.set_text(&report);
                         let extra = if selection.len() > 1000 {
-                            " Показаны первые 1000 строк."
+                            crate::tr!(" Показаны первые 1000 строк.")
                         } else {
                             ""
                         };
-                        status.set_text(&format!("Имена изменятся: {changed}.{extra}"));
+                        status.set_text(&crate::trf!(
+                            "Имена изменятся: {changed}.{extra}",
+                            changed = changed,
+                            extra = extra
+                        ));
                         apply.set_sensitive(changed > 0);
                     }
                     Ok(Err(e)) => {
                         output.set_text("");
                         status.set_text(&e.to_string());
                     }
-                    Err(_) => status.set_text("Не удалось проверить имена."),
+                    Err(_) => status.set_text(crate::tr!("Не удалось проверить имена.")),
                 }
             });
         }
@@ -193,7 +199,7 @@ pub(super) fn open(state: &Rc<Commander>, selected: Vec<Selected>) {
                 let items = selected.clone();
                 rename_undo::perform(
                     &state,
-                    "Групповое переименование",
+                    crate::tr!("Групповое переименование"),
                     move || file_commands::apply_rename_plan(&items, &rule),
                 );
             }

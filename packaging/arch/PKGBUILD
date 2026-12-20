@@ -1,16 +1,16 @@
 # Build from packaging/arch in a project checkout.
 pkgname=ar4ycommander
-pkgver=0.2.19
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Native two-panel file manager for Linux'
 arch=('x86_64' 'aarch64')
 url='https://github.com/ar4y-dru/Ar4yCommand'
 license=('MIT')
-depends=('gtk4' 'libarchive' 'libsecret' 'gvfs' 'gvfs-smb')
+depends=('gtk4' 'vte4' 'libarchive' 'libsecret' 'gvfs' 'gvfs-smb')
 makedepends=('cargo' 'pkgconf')
 options=('!debug')
 optdepends=(
-    'curl: check for application updates'
+    'curl: update checks and plugin catalogs'
     'org.freedesktop.secrets: restore saved network passwords'
 )
 

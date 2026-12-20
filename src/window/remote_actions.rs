@@ -36,11 +36,11 @@ impl Operation {
 
     pub fn description(&self) -> String {
         match &self.request {
-            Request::NewFolder(name) => format!("Создание сетевой папки «{name}»"),
-            Request::Rename(name) => format!("Сетевое переименование в «{name}»"),
-            Request::Move(target) => format!("Сетевое перемещение в {}", target.label()),
-            Request::Trash => "Сетевая корзина".into(),
-            Request::Delete => "Удаление сетевых объектов".into(),
+            Request::NewFolder(name) => crate::trf!("Создание сетевой папки «{name}»", name = name),
+            Request::Rename(name) => crate::trf!("Сетевое переименование в «{name}»", name = name),
+            Request::Move(target) => crate::trf!("Сетевое перемещение в {}", target.label()),
+            Request::Trash => crate::tr!("Сетевая корзина").into(),
+            Request::Delete => crate::tr!("Удаление сетевых объектов").into(),
         }
     }
 
@@ -61,7 +61,9 @@ impl Operation {
         let result = match &self.request {
             Request::NewFolder(name) => file.child(valid_name(name)?).make_directory(Some(cancel)),
             Request::Rename(name) => {
-                let parent = file.parent().ok_or("У объекта нет родительской папки.")?;
+                let parent = file
+                    .parent()
+                    .ok_or(crate::tr!("У объекта нет родительской папки."))?;
                 let target = parent.child(valid_name(name)?);
                 if target.equal(&file) {
                     return Ok(false);
@@ -71,18 +73,22 @@ impl Operation {
             }
             Request::Move(target) => {
                 if !same_mount(source, target) {
-                    return Err(
-                        "Перемещение доступно только в пределах одного сетевого ресурса.".into(),
-                    );
+                    return Err(crate::tr!(
+                        "Перемещение доступно только в пределах одного сетевого ресурса."
+                    )
+                    .into());
                 }
                 let directory = target.file();
-                let basename = file.basename().ok_or("У объекта нет имени.")?;
-                let basename = basename.file_name().ok_or("Недопустимое имя объекта.")?;
+                let basename = file.basename().ok_or(crate::tr!("У объекта нет имени."))?;
+                let basename = basename
+                    .file_name()
+                    .ok_or(crate::tr!("Недопустимое имя объекта."))?;
                 let target = directory.child(basename);
                 if directory.equal(&file) || directory.has_prefix(&file) || target.equal(&file) {
-                    return Err(
-                        "Нельзя переместить объект в него самого или во вложенную папку.".into(),
-                    );
+                    return Err(crate::tr!(
+                        "Нельзя переместить объект в него самого или во вложенную папку."
+                    )
+                    .into());
                 }
                 verify()?;
                 file.move_(&target, NO_FOLLOW, Some(cancel), None)
@@ -98,7 +104,7 @@ impl Operation {
         };
         result.map(|()| true).map_err(|error| {
             if matches!(self.request, Request::Trash) && error.matches(gio::IOErrorEnum::NotSupported) {
-                "Сервер не поддерживает корзину. Для файлов и пустых папок откройте в контекстном меню «Удалить без корзины…».".into()
+                crate::tr!("Сервер не поддерживает корзину. Для файлов и пустых папок откройте в контекстном меню «Удалить без корзины…».").into()
             } else {
                 error.to_string()
             }
@@ -108,7 +114,7 @@ impl Operation {
 
 fn valid_name(value: &str) -> Result<&str, String> {
     if value.contains('\\') {
-        return Err("Имя не должно содержать обратную косую черту.".into());
+        return Err(crate::tr!("Имя не должно содержать обратную косую черту.").into());
     }
     crate::file_commands::name(value).map_err(|e| e.to_string())
 }
@@ -153,11 +159,13 @@ pub(super) fn start(state: &Rc<Commander>, i: usize, current: &Location, action:
             if !peer.loading.get() && can_move(Some(current), target.as_ref()) {
                 confirm(state, i, Request::Move(target.unwrap()));
             } else {
-                state.set_status("Для перемещения откройте другую папку того же сетевого ресурса. Между ресурсами используйте F5.");
+                state.set_status(crate::tr!("Для перемещения откройте другую папку того же сетевого ресурса. Между ресурсами используйте F5."));
             }
         }
         Action::Trash => confirm(state, i, Request::Trash),
-        Action::Copy => state.set_status("Откройте папку назначения в соседней панели."),
+        Action::Copy => {
+            state.set_status(crate::tr!("Откройте папку назначения в соседней панели."))
+        }
         _ => (),
     }
 }
@@ -188,7 +196,7 @@ pub(super) fn rename(state: &Rc<Commander>, i: usize, cursor: bool) {
         selected = pane.selected_entries();
     }
     let [entry] = selected.as_slice() else {
-        state.set_status("Для переименования выберите один объект.");
+        state.set_status(crate::tr!("Для переименования выберите один объект."));
         return;
     };
     let (uri, identity) = match selection(entry) {
@@ -231,26 +239,28 @@ fn confirm(state: &Rc<Commander>, i: usize, request: Request) {
             }
         };
         if snapshots.insert(uri.clone(), identity.clone()).is_some() {
-            state.set_status("Сетевой объект выбран дважды. Обновите панель и повторите выбор.");
+            state.set_status(crate::tr!(
+                "Сетевой объект выбран дважды. Обновите панель и повторите выбор."
+            ));
             return;
         }
         items.push((entry.location, None));
     }
     let (title, caption, detail) = match &request {
         Request::Move(target) => (
-            "Переместить по сети?",
-            "Переместить",
-            format!("Куда: {}\nСовпадающие имена не заменяются.", target.label()),
+            crate::tr!("Переместить по сети?"),
+            crate::tr!("Переместить"),
+            crate::trf!("Куда: {}\nСовпадающие имена не заменяются.", target.label()),
         ),
         Request::Trash => (
-            "Отправить серверные объекты в корзину?",
-            "В корзину",
-            "Если на сервере нет корзины, ничего не будет удалено.".into(),
+            crate::tr!("Отправить серверные объекты в корзину?"),
+            crate::tr!("В корзину"),
+            crate::tr!("Если на сервере нет корзины, ничего не будет удалено.").into(),
         ),
         Request::Delete => (
-            "Удалить с сервера без корзины?",
-            "Удалить",
-            "Файлы удалятся безвозвратно. Непустые папки останутся на месте.".into(),
+            crate::tr!("Удалить с сервера без корзины?"),
+            crate::tr!("Удалить"),
+            crate::tr!("Файлы удалятся безвозвратно. Непустые папки останутся на месте.").into(),
         ),
         _ => return,
     };
@@ -265,7 +275,12 @@ fn confirm(state: &Rc<Commander>, i: usize, request: Request) {
     let action = Operation::new(request, snapshots);
     state.confirm(
         title,
-        &format!("{detail}\nОбъектов: {}\n{names}", items.len()),
+        &crate::trf!(
+            "{detail}\nОбъектов: {}\n{names}",
+            items.len(),
+            detail = detail,
+            names = names
+        ),
         caption,
         destructive,
         false,
@@ -284,9 +299,9 @@ fn prompt(state: &Rc<Commander>, uri: RemoteUri, current: &str, snapshot: Option
     let location = Location::Remote(uri.clone());
     let new_folder = snapshot.is_none();
     let title = if new_folder {
-        "Новая сетевая папка"
+        crate::tr!("Новая сетевая папка")
     } else {
-        "Переименовать на сервере"
+        crate::tr!("Переименовать на сервере")
     };
     let dialog = gtk::Dialog::builder()
         .title(title)
@@ -294,12 +309,12 @@ fn prompt(state: &Rc<Commander>, uri: RemoteUri, current: &str, snapshot: Option
         .modal(true)
         .default_width(480)
         .build();
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
     let ok = dialog.add_button(
         if new_folder {
-            "Создать"
+            crate::tr!("Создать")
         } else {
-            "Переименовать"
+            crate::tr!("Переименовать")
         },
         gtk::ResponseType::Accept,
     );
@@ -307,11 +322,11 @@ fn prompt(state: &Rc<Commander>, uri: RemoteUri, current: &str, snapshot: Option
     ok.set_sensitive(!current.is_empty());
     dialog.set_default_response(gtk::ResponseType::Accept);
     let input = gtk::Entry::builder()
-        .placeholder_text("Имя")
+        .placeholder_text(crate::tr!("Имя"))
         .text(current)
         .activates_default(true)
         .build();
-    input.update_property(&[gtk::accessible::Property::Label("Имя")]);
+    input.update_property(&[gtk::accessible::Property::Label(crate::tr!("Имя"))]);
     input.connect_changed(move |input| ok.set_sensitive(valid_name(&input.text()).is_ok()));
     let content = dialog.content_area();
     content.set_margin_top(12);

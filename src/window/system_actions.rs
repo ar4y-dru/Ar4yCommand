@@ -111,11 +111,12 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
     let menu = gio::Menu::new();
     for (title, items) in [
         (None, POWER),
-        (Some("Таймер питания"), TIMERS),
-        (Some("Сеть"), NETWORK),
+        (Some(crate::tr!("Таймер питания")), TIMERS),
+        (Some(crate::tr!("Сеть")), NETWORK),
     ] {
         let section = gio::Menu::new();
         for &(id, label, action) in items {
+            let label = crate::tr!(label);
             let item = gio::SimpleAction::new(id, None);
             let weak = Rc::downgrade(state);
             item.connect_activate(move |_, _| {
@@ -134,11 +135,13 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
     }
     let button = gtk::MenuButton::builder()
         .icon_name("system-shutdown-symbolic")
-        .tooltip_text("Питание и сеть")
+        .tooltip_text(crate::tr!("Питание и сеть"))
         .menu_model(&menu)
         .build();
     style_menu(&button);
-    button.update_property(&[gtk::accessible::Property::Label("Питание и сеть")]);
+    button.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Питание и сеть"
+    ))]);
     button.add_css_class("flat");
     button
 }
@@ -146,7 +149,7 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
 pub(super) fn offer_poweroff(state: &Rc<Commander>) {
     activate(
         state,
-        "Копирование завершено. Выключить компьютер?",
+        crate::tr!("Копирование завершено. Выключить компьютер?"),
         Action::System(&["systemctl", "poweroff"]),
     );
 }
@@ -156,9 +159,9 @@ fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
     if matches!(action, Action::CancelPower) {
         let message = if let Some(timer) = system.power_timer.take() {
             timer.remove();
-            "Таймер питания отменён."
+            crate::tr!("Таймер питания отменён.")
         } else {
-            "Таймер питания не запущен."
+            crate::tr!("Таймер питания не запущен.")
         };
         state.set_status(message);
         return;
@@ -166,13 +169,13 @@ fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
     if in_flatpak() {
         state.show_error(
             label,
-            "Эта команда доступна в нативной сборке приложения.",
+            crate::tr!("Эта команда доступна в нативной сборке приложения."),
             true,
         );
         return;
     }
     if system.running.get() != 0 {
-        state.set_status("Дождитесь завершения системной команды.");
+        state.set_status(crate::tr!("Дождитесь завершения системной команды."));
         return;
     }
     if matches!(action, Action::RestoreNetwork) {
@@ -182,19 +185,25 @@ fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
     if system.checkpoint.borrow().is_some()
         && !matches!(action, Action::System(["loginctl" | "xset", ..]))
     {
-        state.set_status("Дождитесь восстановления сети или завершите отключение досрочно.");
+        state.set_status(crate::tr!(
+            "Дождитесь восстановления сети или завершите отключение досрочно."
+        ));
         return;
     }
     if system.power_timer.borrow().is_some()
         && matches!(action, Action::TemporaryNetwork | Action::TemporaryAdapter)
     {
-        state.set_status("Сначала отмените таймер питания.");
+        state.set_status(crate::tr!("Сначала отмените таймер питания."));
         return;
     }
     if matches!(action, Action::System(["xset", ..]))
         && std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
     {
-        state.show_error(label, "Эта команда поддерживает только сеансы X11.", true);
+        state.show_error(
+            label,
+            crate::tr!("Эта команда поддерживает только сеансы X11."),
+            true,
+        );
         return;
     }
     let Some(window) = state.window.upgrade() else {
@@ -205,8 +214,8 @@ fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
         .transient_for(&window)
         .modal(true)
         .build();
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
-    dialog.add_button("Подтвердить", gtk::ResponseType::Accept);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Подтвердить"), gtk::ResponseType::Accept);
     dialog.set_default_response(gtk::ResponseType::Cancel);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     body.set_margin_top(12);
@@ -219,9 +228,9 @@ fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
     );
     let delay = timed.then(|| {
         let hint = if matches!(action, Action::Delayed(_)) {
-            "Задержка в секундах. Оставьте приложение открытым."
+            crate::tr!("Задержка в секундах. Оставьте приложение открытым.")
         } else {
-            "Задержка в секундах. NetworkManager восстановит подключение."
+            crate::tr!("Задержка в секундах. NetworkManager восстановит подключение.")
         };
         body.append(&gtk::Label::new(Some(hint)));
         let spin = gtk::SpinButton::with_range(1.0, 86_400.0, 1.0);
@@ -239,11 +248,11 @@ fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
             .collect();
         names.sort();
         if names.is_empty() {
-            state.show_error(label, "Сетевые адаптеры не найдены.", true);
+            state.show_error(label, crate::tr!("Сетевые адаптеры не найдены."), true);
             return;
         }
         let labels: Vec<_> = names.iter().map(String::as_str).collect();
-        body.append(&gtk::Label::new(Some("Сетевой адаптер")));
+        body.append(&gtk::Label::new(Some(crate::tr!("Сетевой адаптер"))));
         let dropdown = gtk::DropDown::from_strings(&labels);
         body.append(&dropdown);
         Some((dropdown, names))
@@ -251,7 +260,9 @@ fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
         None
     };
     if !timed {
-        body.append(&gtk::Label::new(Some("Выполнить системную команду?")));
+        body.append(&gtk::Label::new(Some(crate::tr!(
+            "Выполнить системную команду?"
+        ))));
     }
     dialog.content_area().append(&body);
     let weak = Rc::downgrade(state);
@@ -269,7 +280,7 @@ fn activate(state: &Rc<Commander>, label: &'static str, action: Action) {
                 .and_then(|(dropdown, names)| names.get(dropdown.selected() as usize).cloned());
             match action {
                 Action::System(["systemctl", ..]) if state.file_operations_busy() => {
-                    state.set_status("Дождитесь завершения файловой операции.");
+                    state.set_status(crate::tr!("Дождитесь завершения файловой операции."));
                 }
                 Action::System(args) => run(&state, label, owned(args), |state, _| {
                     state.set_status(label)
@@ -303,14 +314,14 @@ fn schedule_power(state: &Rc<Commander>, verb: &'static str, seconds: u32) {
             state.system_actions.power_timer.take();
             if state.file_operations_busy() {
                 state.show_error(
-                    "Таймер питания",
-                    "Команда отменена, потому что выполняется файловая операция.",
+                    crate::tr!("Таймер питания"),
+                    crate::tr!("Команда отменена, потому что выполняется файловая операция."),
                     true,
                 );
             } else {
                 run(
                     &state,
-                    "Таймер питания",
+                    crate::tr!("Таймер питания"),
                     owned(&["systemctl", verb]),
                     |_, _| {},
                 );
@@ -320,7 +331,10 @@ fn schedule_power(state: &Rc<Commander>, verb: &'static str, seconds: u32) {
     if let Some(previous) = state.system_actions.power_timer.replace(Some(timer)) {
         previous.remove();
     }
-    state.set_status(&format!("Таймер питания установлен на {seconds} с."));
+    state.set_status(&crate::trf!(
+        "Таймер питания установлен на {seconds} с.",
+        seconds = seconds
+    ));
 }
 
 fn owned(args: &[&str]) -> Vec<String> {
@@ -365,7 +379,7 @@ fn run(
                 error
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Системная команда завершилась с ошибкой."),
+                    .unwrap_or(crate::tr!("Системная команда завершилась с ошибкой.")),
                 true,
             ),
             Err(error) => state.show_error(label, &error.to_string(), true),

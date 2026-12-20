@@ -129,7 +129,7 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
         }
     });
     window.add_action(&search);
-    menu.append(Some("Поиск файлов…"), Some("win.search-files"));
+    menu.append(Some(crate::tr!("Поиск файлов…")), Some("win.search-files"));
     let compare = gio::SimpleAction::new("compare-directories", None);
     let weak = Rc::downgrade(state);
     compare.connect_activate(move |_, _| {
@@ -138,21 +138,24 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
         }
     });
     window.add_action(&compare);
-    menu.append(Some("Сравнить папки…"), Some("win.compare-directories"));
+    menu.append(
+        Some(crate::tr!("Сравнить папки…")),
+        Some("win.compare-directories"),
+    );
     for (id, label, open) in [
         (
             "disk-usage",
-            "Анализ дискового пространства…",
+            crate::tr!("Анализ дискового пространства…"),
             super::disk_usage::open as fn(&Rc<Commander>),
         ),
         (
             "synchronize",
-            "Синхронизировать папки…",
+            crate::tr!("Синхронизировать папки…"),
             super::compare_dirs::synchronize as fn(&Rc<Commander>),
         ),
         (
             "backup-directory",
-            "Резервная копия папки…",
+            crate::tr!("Резервная копия папки…"),
             super::compare_dirs::backup,
         ),
     ] {
@@ -181,7 +184,7 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
                 }
             });
             window.add_action(&action);
-            let item = gio::MenuItem::new(Some(label), Some(&format!("win.{id}")));
+            let item = gio::MenuItem::new(Some(crate::tr!(label)), Some(&format!("win.{id}")));
             if let Some(accelerator) = accelerator {
                 item.set_attribute_value("accel", Some(&accelerator.to_variant()));
             }
@@ -190,7 +193,7 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
         menu.append_section(None, &section);
     }
     gtk::MenuButton::builder()
-        .label("Файл")
+        .label(crate::tr!("Файл"))
         .menu_model(&menu)
         .build()
 }
@@ -223,7 +226,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         return;
     }
     if state.file_operations_busy() {
-        state.set_status("Дождитесь завершения файловой операции.");
+        state.set_status(crate::tr!("Дождитесь завершения файловой операции."));
         return;
     }
     let active = state.active.get();
@@ -248,9 +251,9 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
     }
     if selected.is_empty() || (comparison && selected.len() != 2) {
         state.set_status(if comparison {
-            "Выберите два файла для сравнения."
+            crate::tr!("Выберите два файла для сравнения.")
         } else {
-            "Выделите файл или папку."
+            crate::tr!("Выделите файл или папку.")
         });
         return;
     }
@@ -275,14 +278,14 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
             | VerifySums
     ) && selected.len() != 1
     {
-        state.set_status("Для этой команды выберите один объект.");
+        state.set_status(crate::tr!("Для этой команды выберите один объект."));
         return;
     }
     let first = selected[0].0.clone();
     let parent = if let Some(parent) = pane.local_dir() {
         parent
     } else if matches!(command, Pack | PackHere) {
-        state.set_status("Для упаковки откройте папку с файлами.");
+        state.set_status(crate::tr!("Для упаковки откройте папку с файлами."));
         return;
     } else {
         first.parent().unwrap_or(&first).to_owned()
@@ -322,8 +325,8 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         Context | ContextOne | UndoRename => unreachable!(),
         Rename | RenameOne => input_prompt(
             state,
-            "Переименовать",
-            "Новое имя",
+            crate::tr!("Переименовать"),
+            crate::tr!("Новое имя"),
             first
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -336,7 +339,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         BatchRename => super::batch_rename::open(state, selected),
         Link => path_prompt(
             state,
-            "Создать символическую ссылку",
+            crate::tr!("Создать символическую ссылку"),
             &format!("{label}.link"),
             destination,
             selected,
@@ -350,7 +353,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
             };
             path_prompt(
                 state,
-                "Упаковать: укажите имя с .tar.gz или .zip",
+                crate::tr!("Упаковать: укажите имя с .tar.gz или .zip"),
                 &format!("{label}.tar.gz"),
                 dest,
                 selected,
@@ -359,40 +362,48 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         }
         Extract => path_prompt(
             state,
-            "Распаковать в новую папку",
+            crate::tr!("Распаковать в новую папку"),
             &format!("{label}.extracted"),
             destination,
             selected,
             |files, path| commands::extract(&files[0].0, files[0].1, path),
         ),
-        Test => execute(state, "Проверка архивов", selected, commands::test_archives),
+        Test => execute(
+            state,
+            crate::tr!("Проверка архивов"),
+            selected,
+            commands::test_archives,
+        ),
         Compare | Diff => execute(
             state,
-            "Сравнение файлов",
+            crate::tr!("Сравнение файлов"),
             selected,
             move |files| commands::compare(&files[0].0, &files[1].0, command == Diff),
         ),
         Print => {
             let weak = Rc::downgrade(state);
             state.confirm(
-                "Отправить файл на печать?",
+                crate::tr!("Отправить файл на печать?"),
                 &path_label(&first),
-                "Печать",
+                crate::tr!("Печать"),
                 false,
                 false,
                 move || {
                     if let Some(state) = weak.upgrade() {
-                        execute(&state, "Печать", selected.clone(), |files| {
-                            commands::print(&files[0].0)
-                        });
+                        execute(
+                            &state,
+                            crate::tr!("Печать"),
+                            selected.clone(),
+                            |files| commands::print(&files[0].0),
+                        );
                     }
                 },
             );
         }
         Split => prompt(
             state,
-            "Разбить файл",
-            "Размер одной части в МиБ",
+            crate::tr!("Разбить файл"),
+            crate::tr!("Размер одной части в МиБ"),
             "64",
             selected,
             move |files, value| commands::split(&files[0].0, &destination, value),
@@ -404,7 +415,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
                 .unwrap_or_else(|| format!("{label}.joined"));
             path_prompt(
                 state,
-                "Собрать файлы из папки .parts",
+                crate::tr!("Собрать файлы из папки .parts"),
                 &output,
                 destination,
                 selected,
@@ -413,8 +424,8 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         }
         Encode => prompt(
             state,
-            "Кодировать",
-            "Формат MIME, UUE или XXE",
+            crate::tr!("Кодировать"),
+            crate::tr!("Формат MIME, UUE или XXE"),
             "MIME",
             selected,
             move |files, format| {
@@ -425,7 +436,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         ),
         Decode => path_prompt(
             state,
-            "Декодировать в новую папку",
+            crate::tr!("Декодировать в новую папку"),
             &format!("{label}.decoded"),
             destination,
             selected,
@@ -433,7 +444,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
         ),
         ShowSums | SaveSums | VerifySums => execute(
             state,
-            "Контрольные суммы",
+            crate::tr!("Контрольные суммы"),
             selected,
             move |files| {
                 let mode = match command {
@@ -450,7 +461,7 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
 fn tracing_status(dialog: &gtk::AppChooserDialog, message: &str) {
     let error = gtk::MessageDialog::builder()
         .transient_for(dialog)
-        .text("Не удалось открыть файл")
+        .text(crate::tr!("Не удалось открыть файл"))
         .secondary_text(message)
         .buttons(gtk::ButtonsType::Close)
         .build();
@@ -469,7 +480,7 @@ fn path_prompt(
     prompt(
         state,
         title,
-        &format!("Имя в папке {}", path_label(&directory)),
+        &crate::trf!("Имя в папке {}", path_label(&directory)),
         initial,
         selected,
         move |files, value| op(files, &directory.join(commands::name(value)?)),
@@ -526,11 +537,11 @@ fn input_prompt(
         .build();
     content.append(&caption);
     content.append(&entry);
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
-    dialog.add_button("Выполнить", gtk::ResponseType::Accept);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Выполнить"), gtk::ResponseType::Accept);
     dialog.set_default_response(gtk::ResponseType::Accept);
     let weak = Rc::downgrade(state);
-    let stem_only = title == "Переименовать"
+    let stem_only = title == crate::tr!("Переименовать")
         && state
             .preferences
             .settings
@@ -576,7 +587,7 @@ pub(super) fn execute(
         },
         |state, title, text| {
             if text.contains('\n') {
-                state.set_status("Готово.");
+                state.set_status(crate::tr!("Готово."));
                 show_report(state, title, &text);
             } else {
                 state.set_status(&text);
@@ -609,7 +620,7 @@ pub(super) fn run<T: Send + 'static>(
         match result {
             Ok(Ok(output)) => finish(&state, &title, output),
             Ok(Err(error)) => state.show_error(&title, &error.to_string(), true),
-            Err(_) => state.show_error(&title, "Фоновая операция прервалась.", true),
+            Err(_) => state.show_error(&title, crate::tr!("Фоновая операция прервалась."), true),
         }
         state.schedule_next_copy();
     });
@@ -638,7 +649,7 @@ pub(super) fn show_report(state: &Commander, title: &str, text: &str) {
         .child(&view)
         .build();
     dialog.content_area().append(&scroll);
-    dialog.add_button("Закрыть", gtk::ResponseType::Close);
+    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
     dialog.connect_response(|dialog, _| dialog.close());
     dialog.present();
 }

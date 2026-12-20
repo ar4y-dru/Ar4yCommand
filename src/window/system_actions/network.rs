@@ -41,9 +41,9 @@ async fn active_devices(
     let reply = call(bus, MANAGER, SERVICE, "GetDevices", None)
         .await
         .map_err(|error| error.to_string())?;
-    let (paths,) = reply
-        .get::<(Vec<ObjectPath>,)>()
-        .ok_or("Не удалось получить список устройств NetworkManager.")?;
+    let (paths,) = reply.get::<(Vec<ObjectPath>,)>().ok_or(crate::tr!(
+        "Не удалось получить список устройств NetworkManager."
+    ))?;
     let mut active = Vec::new();
     for path in paths {
         let reply = call(
@@ -57,7 +57,9 @@ async fn active_devices(
         .map_err(|error| error.to_string())?;
         let (properties,) = reply
             .get::<(HashMap<String, glib::Variant>,)>()
-            .ok_or("Не удалось прочитать состояние устройства NetworkManager.")?;
+            .ok_or(crate::tr!(
+                "Не удалось прочитать состояние устройства NetworkManager."
+            ))?;
         let name = properties.get("Interface").and_then(|value| value.str());
         let matches = name.is_some_and(|name| name != "lo" && adapter.is_none_or(|a| a == name));
         if matches && properties.get("State").and_then(glib::Variant::get::<u32>) == Some(100) {
@@ -77,13 +79,14 @@ async fn rollback(bus: &gio::DBusConnection, checkpoint: &ObjectPath) -> Result<
     )
     .await
     .map_err(|error| error.to_string())?;
-    let (results,) = reply
-        .get::<(HashMap<String, u32>,)>()
-        .ok_or("Не удалось получить результат восстановления сети.")?;
+    let (results,) = reply.get::<(HashMap<String, u32>,)>().ok_or(crate::tr!(
+        "Не удалось получить результат восстановления сети."
+    ))?;
     if results.values().any(|result| *result != 0) {
-        return Err(
-            "NetworkManager восстановил не все подключения. Проверьте настройки сети.".into(),
-        );
+        return Err(crate::tr!(
+            "NetworkManager восстановил не все подключения. Проверьте настройки сети."
+        )
+        .into());
     }
     Ok(())
 }
@@ -95,7 +98,7 @@ pub(super) fn disconnect(state: &Rc<Commander>, adapter: Option<String>, seconds
         let result = disconnect_with_checkpoint(&state, adapter.as_deref(), seconds).await;
         state.system_actions.running.set(0);
         if let Err(error) = result {
-            state.show_error("Временное отключение сети", &error, true);
+            state.show_error(crate::tr!("Временное отключение сети"), &error, true);
         }
     });
 }
@@ -110,7 +113,7 @@ async fn disconnect_with_checkpoint(
         .map_err(|error| error.to_string())?;
     let devices = active_devices(&bus, adapter).await?;
     if devices.is_empty() {
-        return Err("Нет активных подключений под управлением NetworkManager.".into());
+        return Err(crate::tr!("Нет активных подключений под управлением NetworkManager.").into());
     }
     // Measure from before the request so a delayed reply cannot extend the rollback window.
     let deadline = std::time::Instant::now() + Duration::from_secs(seconds.into());
@@ -122,19 +125,24 @@ async fn disconnect_with_checkpoint(
         Some(&(&devices, seconds, 0u32).to_variant()),
     )
     .await
-    .map_err(|error| format!("NetworkManager не создал точку восстановления. {error}"))?;
-    let (checkpoint,) = reply
-        .get::<(ObjectPath,)>()
-        .ok_or("NetworkManager не вернул путь точки восстановления.")?;
+    .map_err(|error| {
+        crate::trf!(
+            "NetworkManager не создал точку восстановления. {error}",
+            error = error
+        )
+    })?;
+    let (checkpoint,) = reply.get::<(ObjectPath,)>().ok_or(crate::tr!(
+        "NetworkManager не вернул путь точки восстановления."
+    ))?;
     let weak = Rc::downgrade(state);
     let timer =
         glib::timeout_add_local_once(Duration::from_secs(u64::from(seconds) + 1), move || {
             if let Some(state) = weak.upgrade() {
                 state.system_actions.network_timer.take();
                 state.system_actions.checkpoint.take();
-                state.set_status(
-                    "Время отключения истекло. NetworkManager восстанавливает подключения.",
-                );
+                state.set_status(crate::tr!(
+                    "Время отключения истекло. NetworkManager восстанавливает подключения."
+                ));
             }
         });
     state.system_actions.network_timer.replace(Some(timer));
@@ -154,8 +162,9 @@ async fn disconnect_with_checkpoint(
         }
     }
     if state.system_actions.checkpoint.borrow().is_some() {
-        state.set_status(&format!(
-            "NetworkManager восстановит подключение по таймеру ({seconds} с)."
+        state.set_status(&crate::trf!(
+            "NetworkManager восстановит подключение по таймеру ({seconds} с).",
+            seconds = seconds
         ));
     }
     Ok(())
@@ -170,7 +179,7 @@ fn clear(state: &Commander) {
 
 pub(super) fn restore(state: &Rc<Commander>) {
     let Some((bus, checkpoint)) = state.system_actions.checkpoint.borrow().clone() else {
-        state.set_status("Таймер отключения сети не запущен.");
+        state.set_status(crate::tr!("Таймер отключения сети не запущен."));
         return;
     };
     let state = Rc::clone(state);
@@ -181,9 +190,9 @@ pub(super) fn restore(state: &Rc<Commander>) {
         match result {
             Ok(()) => {
                 clear(&state);
-                state.set_status("Подключения восстановлены.");
+                state.set_status(crate::tr!("Подключения восстановлены."));
             }
-            Err(error) => state.show_error("Восстановление сети", &error, true),
+            Err(error) => state.show_error(crate::tr!("Восстановление сети"), &error, true),
         }
     });
 }

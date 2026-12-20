@@ -41,11 +41,19 @@ impl Location {
         let Self::Remote(uri) = self else {
             return false;
         };
-        uri.0.starts_with("sftp://")
-            || uri
-                .0
-                .strip_prefix("smb://")
-                .and_then(|address| address.split('/').nth(1))
+        let Some((scheme, rest)) = uri.0.split_once("://") else {
+            return false;
+        };
+        if matches!(
+            scheme,
+            "sftp" | "ftp" | "ftps" | "dav" | "davs" | "nfs" | "afp"
+        ) {
+            return true;
+        }
+        scheme == "smb"
+            && rest
+                .split('/')
+                .nth(1)
                 .is_some_and(|share| !share.is_empty())
     }
 
@@ -60,7 +68,7 @@ impl Location {
         match self {
             Self::Local(path) => files::display(path.as_os_str()),
             Self::Remote(uri) => files::display(OsStr::new(&uri.0)),
-            Self::Results(results) => format!(
+            Self::Results(results) => crate::trf!(
                 "Найденные файлы — {} ({})",
                 files::display(results.root.as_os_str()),
                 results.paths.len()
@@ -125,7 +133,11 @@ impl RemoteUri {
             return Some(Self(text.into()));
         }
         let (scheme, _) = text.split_once("://")?;
-        if !matches!(scheme, "smb" | "sftp" | "dns-sd") || text.chars().any(char::is_control) {
+        if !matches!(
+            scheme,
+            "smb" | "sftp" | "ftp" | "ftps" | "dav" | "davs" | "nfs" | "afp" | "dns-sd"
+        ) || text.chars().any(char::is_control)
+        {
             return None;
         }
         let uri = glib::Uri::parse(text, glib::UriFlags::ENCODED).ok()?;
@@ -139,7 +151,7 @@ impl RemoteUri {
         // GIO includes the login when it returns child URIs for an authenticated
         // SFTP mount. Accept a bare login, never passwords or auth parameters.
         if let Some(login) = uri.userinfo() {
-            if scheme != "sftp"
+            if !matches!(scheme, "sftp" | "ftp" | "ftps" | "dav" | "davs" | "afp")
                 || login.is_empty()
                 || login.starts_with('-')
                 || !login
@@ -161,9 +173,16 @@ impl RemoteUri {
     }
 
     fn is_bookmarkable(&self) -> bool {
-        !self.is_network_root()
-            && self.0 != "smb:///"
-            && (self.0.starts_with("smb://") || self.0.starts_with("sftp://"))
+        if self.is_network_root() || self.0 == "smb:///" {
+            return false;
+        }
+        let Some((scheme, _)) = self.0.split_once("://") else {
+            return false;
+        };
+        matches!(
+            scheme,
+            "smb" | "sftp" | "ftp" | "ftps" | "dav" | "davs" | "nfs" | "afp"
+        )
     }
 }
 
@@ -195,12 +214,12 @@ impl Place {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Home => "Домашняя папка",
-            Self::Downloads => "Загрузки",
-            Self::Root => "Корень файловой системы",
-            Self::Documents => "Документы",
-            Self::Music => "Музыка",
-            Self::Network => "Сеть",
+            Self::Home => crate::tr!("Домашняя папка"),
+            Self::Downloads => crate::tr!("Загрузки"),
+            Self::Root => crate::tr!("Корень файловой системы"),
+            Self::Documents => crate::tr!("Документы"),
+            Self::Music => crate::tr!("Музыка"),
+            Self::Network => crate::tr!("Сеть"),
         }
     }
 
@@ -425,7 +444,7 @@ impl RemoteIdentity {
     pub(crate) fn verify_info(&self, info: &gio::FileInfo) -> Result<(), String> {
         self.matches(info)
             .then_some(())
-            .ok_or_else(|| Self::STALE.into())
+            .ok_or_else(|| crate::tr!(Self::STALE).into())
     }
 
     pub(crate) fn verify(&self, file: &gio::File, cancel: &gio::Cancellable) -> Result<(), String> {
@@ -433,9 +452,12 @@ impl RemoteIdentity {
             .query_info(REMOTE_IDENTITY_ATTRIBUTES, REMOTE_QUERY_FLAGS, Some(cancel))
             .map_err(|error| {
                 if error.matches(gio::IOErrorEnum::NotFound) {
-                    Self::STALE.into()
+                    crate::tr!(Self::STALE).into()
                 } else {
-                    format!("Не удалось проверить выбранный сетевой объект: {error}")
+                    crate::trf!(
+                        "Не удалось проверить выбранный сетевой объект: {error}",
+                        error = error
+                    )
                 }
             })?;
         self.verify_info(&info)?;
@@ -742,6 +764,12 @@ mod tests {
             "smb://server/",
             "smb://server/Public",
             "sftp://user@server/home/user",
+            "ftp://server/pub",
+            "ftps://user@server/pub",
+            "dav://user@server/remote.php/dav/files/user/",
+            "davs://server/",
+            "nfs://server/export",
+            "afp://user@server/volume",
         ] {
             let location = Location::Remote(RemoteUri::parse(valid).unwrap());
             assert!(location.is_bookmarkable_remote(), "{valid}");
@@ -760,6 +788,12 @@ mod tests {
             "smb://server/Public%20Share",
             "sftp://[::1]:2222/",
             "sftp://build_user-3@server:2222/home/build_user-3",
+            "ftp://server/pub",
+            "ftps://user@server/pub",
+            "dav://user@server/remote.php/dav/files/user/",
+            "davs://server/",
+            "nfs://server/export",
+            "afp://user@server/volume",
             "dns-sd://local/",
         ] {
             assert!(RemoteUri::parse(valid).is_some(), "{valid}");
@@ -776,6 +810,8 @@ mod tests {
             "sftp://user;value@server/",
             "sftp://-user@server/",
             "sftp://@server/",
+            "ftp://user:secret@server/",
+            "dav://user:secret@server/",
             "smb://host/share#part",
             "smb://host/share\n",
         ] {

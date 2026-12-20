@@ -5,6 +5,7 @@ Summary:        Native two-panel file manager for Linux
 License:        MIT
 URL:            https://github.com/ar4y-dru/Ar4yCommand
 Requires:       libarchive13
+Requires:       libvte-2_91-0
 %global debug_package %{nil}
 
 %description

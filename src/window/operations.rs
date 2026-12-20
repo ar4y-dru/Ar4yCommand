@@ -5,7 +5,7 @@ pub(super) fn transfer_options() -> (gtk::MenuButton, Arc<AtomicUsize>, gtk::Che
     let limit = Arc::new(AtomicUsize::new(0));
     let button = gtk::MenuButton::builder()
         .icon_name("preferences-system-symbolic")
-        .tooltip_text("Параметры передачи")
+        .tooltip_text(crate::tr!("Параметры передачи"))
         .visible(false)
         .build();
     let options = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -13,14 +13,17 @@ pub(super) fn transfer_options() -> (gtk::MenuButton, Arc<AtomicUsize>, gtk::Che
     options.set_margin_start(12);
     options.set_margin_end(12);
     options.set_margin_bottom(12);
-    options.append(&gtk::Label::new(Some("Лимит, МиБ/с (0 — без ограничения)")));
+    options.append(&gtk::Label::new(Some(crate::tr!(
+        "Лимит, МиБ/с (0 — без ограничения)"
+    ))));
     let rate = gtk::SpinButton::with_range(0.0, 10240.0, 1.0);
     let value = limit.clone();
     rate.connect_value_changed(move |rate| {
         value.store(rate.value_as_int() as usize, Ordering::Relaxed)
     });
     options.append(&rate);
-    let power = gtk::CheckButton::with_label("Предложить выключение после успешной очереди");
+    let power =
+        gtk::CheckButton::with_label(crate::tr!("Предложить выключение после успешной очереди"));
     power.set_visible(
         std::env::var_os("FLATPAK_ID").is_none() && !Path::new("/.flatpak-info").exists(),
     );
@@ -77,14 +80,18 @@ impl JobProgress {
 }
 
 fn progress_text(fraction: f64, remaining: u64, speed: f64, paused: bool) -> String {
-    let mut label = format!("Текущий файл: {:.0}%", fraction * 100.0);
+    let mut label = crate::trf!("Текущий файл: {:.0}%", fraction * 100.0);
     if paused {
-        label.push_str(" · Пауза");
+        label.push_str(crate::tr!(" · Пауза"));
     } else if speed > 0.0 {
-        label.push_str(&format!(" · {:.2} МиБ/с", speed / 1048576.0));
+        label.push_str(&crate::trf!(" · {:.2} МиБ/с", speed / 1048576.0));
         if remaining > 0 {
             let seconds = (remaining as f64 / speed).ceil() as u64;
-            label.push_str(&format!(" · осталось {}:{:02}", seconds / 60, seconds % 60));
+            label.push_str(&crate::trf!(
+                " · осталось {}:{:02}",
+                seconds / 60,
+                seconds % 60
+            ));
         }
     }
     label
@@ -133,8 +140,8 @@ impl Commander {
         );
         if start + copies.len() + reserved > copy_queue::MAX_PENDING {
             self.show_error(
-                "Недостаточно места в очереди",
-                "Выберите меньше объектов, уберите задания из очереди или дождитесь их завершения.",
+                crate::tr!("Недостаточно места в очереди"),
+                crate::tr!("Выберите меньше объектов, уберите задания из очереди или дождитесь их завершения."),
                 true,
             );
             return Err(copies);
@@ -143,7 +150,11 @@ impl Commander {
         waiting.extend(copies.into_iter().map(Arc::new));
         if let Err(error) = self.persist_queue(&waiting).await {
             let copies = waiting.drain(start..).map(Arc::unwrap_or_clone).collect();
-            self.show_error("Не удалось сохранить очередь", &error.to_string(), true);
+            self.show_error(
+                crate::tr!("Не удалось сохранить очередь"),
+                &error.to_string(),
+                true,
+            );
             return Err(copies);
         }
         self.copy_queue.replace(waiting);
@@ -162,9 +173,9 @@ impl Commander {
     pub(super) fn update_pause(&self) {
         let paused = self.paused.get();
         self.pause.set_label(if paused {
-            "Продолжить"
+            crate::tr!("Продолжить")
         } else {
-            "Пауза"
+            crate::tr!("Пауза")
         });
         self.pause
             .set_visible(self.copying.get() || paused && self.has_waiting_copy());
@@ -190,10 +201,13 @@ impl Commander {
             return;
         }
         self.queue_button
-            .set_label(&format!("В очереди: {}", queue.len()));
+            .set_label(&crate::trf!("В очереди: {}", queue.len()));
         let transient = self.transient_queued();
         if transient != 0 {
-            let note = gtk::Label::new(Some(&format!("Только до закрытия окна: {transient}")));
+            let note = gtk::Label::new(Some(&crate::trf!(
+                "Только до закрытия окна: {transient}",
+                transient = transient
+            )));
             note.set_xalign(0.0);
             note.add_css_class("dim-label");
             self.queue_rows.append(&note);
@@ -210,8 +224,10 @@ impl Commander {
                 .build();
             row.append(&label);
             let first = gtk::Button::from_icon_name("go-top-symbolic");
-            first.set_tooltip_text(Some("В начало очереди"));
-            first.update_property(&[gtk::accessible::Property::Label("В начало очереди")]);
+            first.set_tooltip_text(Some(crate::tr!("В начало очереди")));
+            first.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+                "В начало очереди"
+            ))]);
             first.set_sensitive(index > 0);
             let weak = Rc::downgrade(self);
             let target = Arc::downgrade(copy);
@@ -228,7 +244,11 @@ impl Commander {
                     waiting.remove(pos);
                     waiting.push_front(copy);
                     if let Err(error) = task.persist_queue(&waiting).await {
-                        task.show_error("Не удалось изменить очередь", &error.to_string(), true);
+                        task.show_error(
+                            crate::tr!("Не удалось изменить очередь"),
+                            &error.to_string(),
+                            true,
+                        );
                         return;
                     }
                     task.copy_queue.replace(waiting);
@@ -237,10 +257,10 @@ impl Commander {
             });
             row.append(&first);
             let remove = gtk::Button::from_icon_name("list-remove-symbolic");
-            remove.set_tooltip_text(Some("Убрать задание из очереди"));
-            remove.update_property(&[gtk::accessible::Property::Label(
-                "Убрать задание из очереди",
-            )]);
+            remove.set_tooltip_text(Some(crate::tr!("Убрать задание из очереди")));
+            remove.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+                "Убрать задание из очереди"
+            ))]);
             let weak = Rc::downgrade(self);
             let copy = Arc::downgrade(copy);
             remove.connect_clicked(move |_| {
@@ -264,7 +284,11 @@ impl Commander {
         };
         waiting.remove(index);
         if let Err(error) = self.persist_queue(&waiting).await {
-            self.show_error("Не удалось убрать задание", &error.to_string(), true);
+            self.show_error(
+                crate::tr!("Не удалось убрать задание"),
+                &error.to_string(),
+                true,
+            );
             return;
         }
         self.copy_queue.replace(waiting);
@@ -279,7 +303,7 @@ impl Commander {
             return;
         };
         let dialog = gtk::Dialog::builder()
-            .title("Журнал операций")
+            .title(crate::tr!("Журнал операций"))
             .transient_for(&window)
             .modal(true)
             .default_width(720)
@@ -292,14 +316,15 @@ impl Commander {
         rows.set_margin_end(12);
         if self.copying.get() || self.has_waiting_copy() {
             let status = if self.paused.get() {
-                "Пауза"
+                crate::tr!("Пауза")
             } else {
-                "Копирование"
+                crate::tr!("Копирование")
             };
             let summary = gtk::Label::builder()
-                .label(format!(
+                .label(crate::trf!(
                     "{status} · Ожидают: {}",
-                    self.copy_queue.borrow().len()
+                    self.copy_queue.borrow().len(),
+                    status = status
                 ))
                 .xalign(0.0)
                 .build();
@@ -342,9 +367,9 @@ impl Commander {
                     )
                 });
                 let retry = gtk::Button::with_label(if resumes {
-                    "Докачать"
+                    crate::tr!("Докачать")
                 } else {
-                    "Повторить"
+                    crate::tr!("Повторить")
                 });
                 retry.set_valign(gtk::Align::Center);
                 retry.set_sensitive(task.borrow().is_some());
@@ -382,7 +407,7 @@ impl Commander {
             rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
         if rows.first_child().is_none() {
-            let empty = gtk::Label::new(Some("Записей пока нет."));
+            let empty = gtk::Label::new(Some(crate::tr!("Записей пока нет.")));
             empty.set_xalign(0.0);
             empty.add_css_class("dim-label");
             rows.append(&empty);
@@ -394,7 +419,7 @@ impl Commander {
                 .child(&rows)
                 .build(),
         );
-        dialog.add_button("Закрыть", gtk::ResponseType::Close);
+        dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
         dialog.connect_response(|dialog, _| dialog.close());
         dialog.present();
     }
@@ -430,7 +455,11 @@ impl Commander {
                 }
                 Err(error) => {
                     self.set_pause(true);
-                    self.show_error("Не удалось восстановить очередь", &error.to_string(), true);
+                    self.show_error(
+                        crate::tr!("Не удалось восстановить очередь"),
+                        &error.to_string(),
+                        true,
+                    );
                     return false;
                 }
             }
@@ -455,7 +484,11 @@ impl Commander {
                 Err(error) => {
                     self.set_pause(true);
                     self.update_buttons();
-                    self.show_error("Не удалось сохранить очередь", &error.to_string(), true);
+                    self.show_error(
+                        crate::tr!("Не удалось сохранить очередь"),
+                        &error.to_string(),
+                        true,
+                    );
                     return false;
                 }
             };
@@ -500,15 +533,18 @@ impl Commander {
             .collect::<Vec<_>>()
             .join("\n");
         let operation = match &job {
-            Job::Copy { target, .. } => format!("Копирование в {}", path_label(target)),
-            Job::NetworkCopy { target, .. } => format!("Копирование в {}", target.label()),
-            Job::ArchiveCopy { target, .. } => format!("Извлечение в {}", path_label(target)),
+            Job::Copy { target, .. } => crate::trf!("Копирование в {}", path_label(target)),
+            Job::NetworkCopy { target, .. } => crate::trf!("Копирование в {}", target.label()),
+            Job::ArchiveCopy { target, .. } => crate::trf!("Извлечение в {}", path_label(target)),
             Job::Remote(action) => action.description(),
-            Job::Move { target, .. } => format!("Перемещение в {}", path_label(target)),
-            Job::Trash => "В корзину".into(),
-            Job::NewFolder { .. } => "Создание папки".into(),
+            Job::Move { target, .. } => crate::trf!("Перемещение в {}", path_label(target)),
+            Job::Trash => crate::tr!("В корзину").into(),
+            Job::NewFolder { .. } => crate::tr!("Создание папки").into(),
         };
-        self.set_status(&format!("Выполняю операцию, объектов: {count}…"));
+        self.set_status(&crate::trf!(
+            "Выполняю операцию, объектов: {count}…",
+            count = count
+        ));
         self.update_buttons();
         let durable = active.is_some();
         let progress = Arc::new(JobProgress {
@@ -534,13 +570,17 @@ impl Commander {
         }
         self.update_pause();
         self.progress.set_fraction(0.0);
-        self.progress
-            .set_text(Some(&format!("Задание: 0 / {count} объектов")));
+        self.progress.set_text(Some(&crate::trf!(
+            "Задание: 0 / {count} объектов",
+            count = count
+        )));
         self.progress.set_visible(true);
-        self.current_copy.set_text("Подготовка операции…");
+        self.current_copy
+            .set_text(crate::tr!("Подготовка операции…"));
         self.current_copy.set_visible(transferring);
         self.file_progress.set_fraction(0.0);
-        self.file_progress.set_text(Some("Текущий файл: 0%"));
+        self.file_progress
+            .set_text(Some(crate::tr!("Текущий файл: 0%")));
         self.file_progress.set_visible(transferring);
         self.cancel.set_sensitive(true);
         self.cancel.set_visible(true);
@@ -551,9 +591,9 @@ impl Commander {
             button.set_sensitive(false);
             if let Some(state) = weak.upgrade() {
                 state.set_status(if transferring {
-                    "Останавливаю операцию…"
+                    crate::tr!("Останавливаю операцию…")
                 } else {
-                    "Отмена после завершения текущего объекта…"
+                    crate::tr!("Отмена после завершения текущего объекта…")
                 });
             }
         });
@@ -573,9 +613,16 @@ impl Commander {
             state
                 .progress
                 .set_fraction(finished as f64 / count.max(1) as f64);
-            let mut summary = format!("Задание: {finished} / {count} объектов");
+            let mut summary = crate::trf!(
+                "Задание: {finished} / {count} объектов",
+                finished = finished,
+                count = count
+            );
             if staged_files > 0 {
-                summary.push_str(&format!(" · Файлов в текущем объекте: {staged_files}"));
+                summary.push_str(&crate::trf!(
+                    " · Файлов в текущем объекте: {staged_files}",
+                    staged_files = staged_files
+                ));
             }
             state.progress.set_text(Some(&summary));
             let elapsed = sample.0.elapsed().as_secs_f64();
@@ -648,26 +695,31 @@ impl Commander {
                     Ok(report) => {
                         let failed = report.failures.len();
                         let mut text = if report.cancelled {
-                            format!(
+                            crate::trf!(
                                 "Отменено. Завершено: {}. Ошибок: {}. Пропущено: {}.",
-                                report.done, failed, report.skipped
+                                report.done,
+                                failed,
+                                report.skipped
                             )
                         } else if failed == 0 && report.skipped == 0 {
-                            format!("Готово. Обработано объектов: {}.", report.done)
+                            crate::trf!("Готово. Обработано объектов: {}.", report.done)
                         } else {
-                            format!(
+                            crate::trf!(
                                 "Завершено: {}. Ошибок: {}. Пропущено: {}.",
-                                report.done, failed, report.skipped
+                                report.done,
+                                failed,
+                                report.skipped
                             )
                         };
                         if report.journal_error.is_some() {
-                            text.push_str(" Не удалось сохранить журнал операций.");
+                            text.push_str(crate::tr!(" Не удалось сохранить журнал операций."));
                         }
                         state.set_status(&text);
                         if let Some(window) = state.window.upgrade().filter(|w| !w.is_active()) {
                             if let Some(app) = window.application() {
-                                let note =
-                                    gio::Notification::new("ar4yCommander — файловая операция");
+                                let note = gio::Notification::new(crate::tr!(
+                                    "ar4yCommander — файловая операция"
+                                ));
                                 note.set_body(Some(&text));
                                 app.send_notification(Some("operations"), &note);
                             }
@@ -687,7 +739,10 @@ impl Commander {
                                 if !errors.is_empty() {
                                     errors.push_str("\n\n");
                                 }
-                                errors.push_str(&format!("Журнал операций: {error}"));
+                                errors.push_str(&crate::trf!(
+                                    "Журнал операций: {error}",
+                                    error = error
+                                ));
                             }
                             let mut description = format!("{time} {operation}\n{text}\n{files}");
                             if (retry_job.is_none() || report.journal_error.is_some())
@@ -699,7 +754,7 @@ impl Commander {
                             if failed > 0 || report.journal_error.is_some() {
                                 let mut detail = errors;
                                 if failed > 5 {
-                                    detail.push_str("\n\nПоказаны первые пять ошибок.");
+                                    detail.push_str(crate::tr!("\n\nПоказаны первые пять ошибок."));
                                 }
                                 state.show_error(&text, &detail, !copying);
                             }
@@ -744,12 +799,12 @@ impl Commander {
                         }
                     }
                     Err(_) => {
-                        state.set_status(
-                            "Фоновая операция прервалась. Проверьте содержимое панелей.",
-                        );
+                        state.set_status(crate::tr!(
+                            "Фоновая операция прервалась. Проверьте содержимое панелей."
+                        ));
                         state.show_error(
-                            "Операция прервалась",
-                            "Проверьте исходный каталог и каталог назначения.",
+                            crate::tr!("Операция прервалась"),
+                            crate::tr!("Проверьте исходный каталог и каталог назначения."),
                             !copying,
                         );
                     }
@@ -797,22 +852,23 @@ impl Commander {
         let dialog = gtk::MessageDialog::builder()
             .transient_for(&window)
             .modal(true)
-            .title("Конфликт копирования")
-            .text("Объект с таким именем уже существует")
+            .title(crate::tr!("Конфликт копирования"))
+            .text(crate::tr!("Объект с таким именем уже существует"))
             .secondary_text(path_label(&conflict.destination))
             .build();
-        let all = gtk::CheckButton::with_label("Применить к остальным конфликтам очереди");
+        let all =
+            gtk::CheckButton::with_label(crate::tr!("Применить к остальным конфликтам очереди"));
         all.set_visible(conflict.remember);
         all.set_margin_start(16);
         all.set_margin_end(16);
         all.set_margin_bottom(12);
         dialog.content_area().append(&all);
-        dialog.add_button("Отменить задание", gtk::ResponseType::Cancel);
-        dialog.add_button("Пропустить", gtk::ResponseType::Reject);
-        dialog.add_button("Сохранить обе копии", gtk::ResponseType::Accept);
+        dialog.add_button(crate::tr!("Отменить задание"), gtk::ResponseType::Cancel);
+        dialog.add_button(crate::tr!("Пропустить"), gtk::ResponseType::Reject);
+        dialog.add_button(crate::tr!("Сохранить обе копии"), gtk::ResponseType::Accept);
         if conflict.can_replace {
             dialog
-                .add_button("Заменить", gtk::ResponseType::Other(1))
+                .add_button(crate::tr!("Заменить"), gtk::ResponseType::Other(1))
                 .add_css_class("destructive-action");
         }
         dialog.set_default_response(gtk::ResponseType::Reject);

@@ -1,6 +1,6 @@
 [package]
 name = "ar4ycommander"
-version = "0.2.19"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Native two-panel file manager for Linux"
@@ -10,6 +10,7 @@ license = "MIT"
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 chacha20poly1305 = "0.10"
 flate2 = "1"
+formatx = "0.4"
 gtk = { package = "gtk4", version = "0.10", features = ["v4_8"] }
 image = { version = "0.25.9", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 libloading = "0.8"
@@ -19,7 +20,9 @@ regex = "1"
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tempfile = "3"
+vte4 = "0.9"
 zeroize = { version = "1", features = ["serde"] }
 
 [profile.release]

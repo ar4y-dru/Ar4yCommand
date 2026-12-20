@@ -126,7 +126,7 @@ pub(super) fn refresh(state: &Commander) {
     for (index, button) in state.actions.iter().enumerate() {
         let (key, modifiers) = bindings[index];
         let label = gtk::accelerator_get_label(key, modifiers);
-        let caption = COMMANDS[index].1;
+        let caption = crate::tr!(COMMANDS[index].1);
         if let Some(keycap) = button
             .child()
             .and_then(|row| row.first_child())
@@ -154,14 +154,14 @@ pub(super) fn dialog(state: &Rc<Commander>) {
         return;
     };
     let dialog = gtk::Dialog::builder()
-        .title("Сочетания клавиш")
+        .title(crate::tr!("Сочетания клавиш"))
         .transient_for(&window)
         .modal(true)
         .default_width(510)
         .build();
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
     dialog
-        .add_button("Применить", gtk::ResponseType::Accept)
+        .add_button(crate::tr!("Применить"), gtk::ResponseType::Accept)
         .add_css_class("suggested-action");
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     content.set_margin_top(16);
@@ -169,7 +169,9 @@ pub(super) fn dialog(state: &Rc<Commander>) {
     content.set_margin_start(16);
     content.set_margin_end(16);
     let hint = gtk::Label::builder()
-        .label("Выберите поле и нажмите сочетание. Backspace возвращает значение по умолчанию.")
+        .label(crate::tr!(
+            "Выберите поле и нажмите сочетание. Backspace возвращает значение по умолчанию."
+        ))
         .wrap(true)
         .xalign(0.0)
         .build();
@@ -180,7 +182,7 @@ pub(super) fn dialog(state: &Rc<Commander>) {
     for (i, (_, title, default, _)) in COMMANDS.iter().copied().enumerate() {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let label = gtk::Label::builder()
-            .label(title)
+            .label(crate::tr!(title))
             .xalign(0.0)
             .hexpand(true)
             .build();
@@ -188,7 +190,7 @@ pub(super) fn dialog(state: &Rc<Commander>) {
             .editable(false)
             .width_chars(17)
             .build();
-        entry.update_property(&[gtk::accessible::Property::Label(title)]);
+        entry.update_property(&[gtk::accessible::Property::Label(crate::tr!(title))]);
         let (key, modifiers) = draft.borrow()[i];
         entry.set_text(&gtk::accelerator_get_label(key, modifiers));
         label.set_mnemonic_widget(Some(&entry));
@@ -210,7 +212,7 @@ pub(super) fn dialog(state: &Rc<Commander>) {
             let modifiers = modifiers & (M::CONTROL_MASK | M::SHIFT_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK);
             let binding = if key == K::BackSpace && modifiers.is_empty() { default } else { normalized((key, modifiers)) };
             if !available(binding) {
-                feedback.set_text("Сочетание занято или недоступно. Выберите функциональную клавишу или букву с модификатором.");
+                feedback.set_text(crate::tr!("Сочетание занято или недоступно. Выберите функциональную клавишу или букву с модификатором."));
                 return glib::Propagation::Stop;
             }
             selection.borrow_mut()[i] = binding;
@@ -243,7 +245,10 @@ pub(super) fn dialog(state: &Rc<Commander>) {
                     for ((id, _, _, _), (key, modifiers)) in COMMANDS.iter().zip(previous) {
                         settings.set_shortcut(id, &gtk::accelerator_name(key, modifiers));
                     }
-                    feedback.set_text(&format!("Не удалось сохранить сочетания: {error}"));
+                    feedback.set_text(&crate::trf!(
+                        "Не удалось сохранить сочетания: {error}",
+                        error = error
+                    ));
                     return;
                 }
                 refresh(&state);
@@ -256,9 +261,10 @@ pub(super) fn dialog(state: &Rc<Commander>) {
 
 fn show_conflict(label: &gtk::Label, bindings: &[Binding]) -> bool {
     if let Some((a, b)) = duplicate(bindings) {
-        label.set_text(&format!(
+        label.set_text(&crate::trf!(
             "Одинаковые сочетания у команд «{}» и «{}».",
-            COMMANDS[a].1, COMMANDS[b].1
+            crate::tr!(COMMANDS[a].1),
+            crate::tr!(COMMANDS[b].1)
         ));
         true
     } else {

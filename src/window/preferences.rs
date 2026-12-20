@@ -92,21 +92,27 @@ impl Preferences {
         let drive_header = row();
         drive_header.add_css_class("drive-bar");
         let shared_drives = row();
-        let drive_menu = gtk::MenuButton::builder().label("Диски").build();
+        let drive_menu = gtk::MenuButton::builder()
+            .label(crate::tr!("Диски"))
+            .build();
         drive_header.append(&drive_menu);
         drive_header.append(&shared_drives);
         content.prepend(&drive_header);
         let pane = std::array::from_fn(|i| {
             let tabs = gtk::MenuButton::builder()
-                .label("Вкладки")
-                .tooltip_text("Вкладки папок (Ctrl+T — новая, Ctrl+W — закрыть)")
+                .label(crate::tr!("Вкладки"))
+                .tooltip_text(crate::tr!(
+                    "Вкладки папок (Ctrl+T — новая, Ctrl+W — закрыть)"
+                ))
                 .css_classes(["flat", "pane-tab-menu"])
                 .visible(false)
                 .build();
             let shortcuts = gtk::MenuButton::builder()
-                .label("История и избранное")
+                .label(crate::tr!("История и избранное"))
                 .build();
-            let crumbs = gtk::MenuButton::builder().label("Цепочка пути").build();
+            let crumbs = gtk::MenuButton::builder()
+                .label(crate::tr!("Цепочка пути"))
+                .build();
             panes[i].title_bar.append(&tabs);
             panes[i].options_nav.append(&shortcuts);
             panes[i].options_nav.append(&crumbs);
@@ -149,8 +155,10 @@ impl Preferences {
         }
         content.insert_child_after(&command, Some(strip));
         if let Some(entry) = command.child().and_downcast::<gtk::Entry>() {
-            entry.set_placeholder_text(Some("Команда в активном каталоге"));
-            entry.update_property(&[gtk::accessible::Property::Label("Командная строка")]);
+            entry.set_placeholder_text(Some(crate::tr!("Команда в активном каталоге")));
+            entry.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+                "Командная строка"
+            ))]);
         }
         Self {
             settings,
@@ -263,29 +271,54 @@ impl Preferences {
             self.settings.set_commands(&self.commands.borrow());
         }
         if let Err(error) = self.settings.save() {
-            state.set_status(&format!("Не удалось сохранить настройки: {error}"));
+            state.set_status(&crate::trf!(
+                "Не удалось сохранить настройки: {error}",
+                error = error
+            ));
         }
     }
 }
 
+pub(super) fn appearance_button(
+    state: &Rc<Commander>,
+    window: &gtk::ApplicationWindow,
+) -> gtk::Button {
+    let action = gio::SimpleAction::new("appearance-settings", None);
+    let weak = Rc::downgrade(state);
+    action.connect_activate(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            dialog(&state, 0);
+        }
+    });
+    window.add_action(&action);
+    let button = gtk::Button::builder()
+        .label(crate::tr!("Внешний вид"))
+        .action_name("win.appearance-settings")
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label(crate::tr!("Внешний вид"))]);
+    button
+}
+
 pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    for (page, id, label) in [
-        (0, "view-settings", settings::VIEW),
-        (1, "behavior-settings", settings::BEHAVIOR),
-    ] {
-        let action = gio::SimpleAction::new(id, None);
-        let weak = Rc::downgrade(state);
-        action.connect_activate(move |_, _| {
-            if let Some(state) = weak.upgrade() {
-                dialog(&state, page);
-            }
-        });
-        window.add_action(&action);
-        menu.append(Some(label), Some(&format!("win.{id}")));
-    }
+    let action = gio::SimpleAction::new("behavior-settings", None);
+    let weak = Rc::downgrade(state);
+    action.connect_activate(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            dialog(&state, 1);
+        }
+    });
+    window.add_action(&action);
+    menu.append(
+        Some(crate::tr!(settings::BEHAVIOR)),
+        Some("win.behavior-settings"),
+    );
+    menu.append_submenu(
+        Some(crate::tr!("Рабочие наборы")),
+        &super::workspaces::menu_model(state),
+    );
     let update = gio::Menu::new();
-    menu.append(Some("Сочетания клавиш…"), Some("win.shortcuts"));
+    menu.append(Some(crate::tr!("Сочетания клавиш…")), Some("win.shortcuts"));
     let action = gio::SimpleAction::new("shortcuts", None);
     let weak = Rc::downgrade(state);
     action.connect_activate(move |_, _| {
@@ -297,15 +330,24 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
     for (id, label, open) in [
         (
             "network-favorites",
-            "Сетевые подключения (SMB, SFTP, Synology NAS)…",
+            crate::tr!("Сетевые подключения и NAS…"),
             super::network_favorites::open as fn(&Rc<Commander>),
         ),
         (
+            "plugin-manager",
+            crate::tr!("Менеджер плагинов…"),
+            super::plugins::open as fn(&Rc<Commander>),
+        ),
+        (
             "job-history",
-            "Журнал операций…",
+            crate::tr!("Журнал операций…"),
             Commander::show_job_history,
         ),
-        ("about", "О программе…", super::diagnostics::open),
+        (
+            "about",
+            crate::tr!("О программе…"),
+            super::diagnostics::open,
+        ),
     ] {
         let action = gio::SimpleAction::new(id, None);
         let weak = Rc::downgrade(state);
@@ -318,7 +360,7 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
         menu.append(Some(label), Some(&format!("win.{id}")));
     }
     update.append(
-        Some("Загрузить и применить обновление…"),
+        Some(crate::tr!("Загрузить и применить обновление…")),
         Some("win.install-update"),
     );
     menu.append_section(None, &update);
@@ -332,7 +374,10 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
     window.add_action(&action);
     backup::add_menu(state, window, &menu);
     let maintenance = gio::Menu::new();
-    maintenance.append(Some("Сбросить настройки…"), Some("win.reset-settings"));
+    maintenance.append(
+        Some(crate::tr!("Сбросить настройки…")),
+        Some("win.reset-settings"),
+    );
     menu.append_section(None, &maintenance);
     let action = gio::SimpleAction::new("reset-settings", None);
     let weak = Rc::downgrade(state);
@@ -343,7 +388,7 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
     });
     window.add_action(&action);
     gtk::MenuButton::builder()
-        .label("Настройки")
+        .label(crate::tr!("Настройки"))
         .menu_model(&menu)
         .build()
 }
@@ -353,15 +398,15 @@ fn confirm_reset(state: &Rc<Commander>) {
         return;
     };
     let dialog = gtk::MessageDialog::builder()
-        .title("Сброс настроек")
+        .title(crate::tr!("Сброс настроек"))
         .transient_for(&window)
         .modal(true)
-        .text("Вернуть настройки по умолчанию?")
-        .secondary_text("Оформление, вид панелей, сочетания клавиш и параметры поведения будут сброшены. Избранное, закреплённые команды, сохранённая история и шаблоны поиска сохранятся.")
+        .text(crate::tr!("Вернуть настройки по умолчанию?"))
+        .secondary_text(crate::tr!("Оформление, вид панелей, сочетания клавиш и параметры поведения будут сброшены. Избранное, закреплённые команды, сохранённая история и шаблоны поиска сохранятся."))
         .build();
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
     dialog
-        .add_button("Сбросить", gtk::ResponseType::Accept)
+        .add_button(crate::tr!("Сбросить"), gtk::ResponseType::Accept)
         .add_css_class("destructive-action");
     dialog.set_default_response(gtk::ResponseType::Cancel);
     let weak = Rc::downgrade(state);
@@ -381,9 +426,9 @@ fn confirm_reset(state: &Rc<Commander>) {
         }
         apply(&state);
         match settings.save() {
-            Ok(()) => state.set_status("Настройки сброшены."),
+            Ok(()) => state.set_status(crate::tr!("Настройки сброшены.")),
             Err(error) => state.show_error(
-                "Не удалось сохранить сброс настроек",
+                crate::tr!("Не удалось сохранить сброс настроек"),
                 &error.to_string(),
                 true,
             ),
@@ -394,21 +439,21 @@ fn confirm_reset(state: &Rc<Commander>) {
 
 fn option_section(
     state: &Commander,
-    heading: &str,
+    heading: &'static str,
     definitions: &[settings::Item],
     controls: &mut Vec<(settings::OptionId, gtk::CheckButton)>,
 ) -> gtk::Box {
     let section = gtk::Box::new(gtk::Orientation::Vertical, 3);
     section.append(
         &gtk::Label::builder()
-            .label(heading)
+            .label(crate::tr!(heading))
             .xalign(0.0)
             .css_classes(["heading"])
             .build(),
     );
     section.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     for &(id, label, _, parent) in definitions {
-        let check = gtk::CheckButton::with_label(label);
+        let check = gtk::CheckButton::with_label(crate::tr!(label));
         check.set_active(state.preferences.settings.get(id));
         if let Some((_, parent)) =
             parent.and_then(|parent| controls.iter().find(|(candidate, _)| *candidate == parent))
@@ -430,27 +475,56 @@ fn dialog(state: &Rc<Commander>, page: u32) {
     let Some(window) = state.window.upgrade() else {
         return;
     };
+    let dialog_title = if page == 0 {
+        crate::tr!("Внешний вид — ar4yCommander")
+    } else {
+        crate::tr!("Настройки — ar4yCommander")
+    };
     let dialog = gtk::Dialog::builder()
-        .title("Настройки ar4yCommander")
+        .title(dialog_title)
         .transient_for(&window)
         .modal(true)
         .default_width(620)
         .default_height(610)
         .build();
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
     dialog
-        .add_button("Применить", gtk::ResponseType::Accept)
+        .add_button(crate::tr!("Применить"), gtk::ResponseType::Accept)
         .add_css_class("suggested-action");
     let notebook = gtk::Notebook::new();
     notebook.set_vexpand(true);
+    notebook.set_show_tabs(false);
     let history_limit = gtk::SpinButton::with_range(1.0, 100.0, 1.0);
-    let appearance = gtk::DropDown::from_strings(&theme::APPEARANCES);
+    let language_names: Vec<_> = crate::i18n::Language::ALL
+        .iter()
+        .map(|language| language.native_name())
+        .collect();
+    let language = gtk::DropDown::from_strings(&language_names);
+    let saved_language = crate::i18n::Language::from_code(&state.preferences.settings.language());
+    language.set_selected(
+        crate::i18n::Language::ALL
+            .iter()
+            .position(|candidate| *candidate == saved_language)
+            .unwrap_or(0) as u32,
+    );
+    language.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Язык интерфейса"
+    ))]);
+    let appearance_names: Vec<_> = theme::APPEARANCES
+        .into_iter()
+        .map(|name| crate::tr!(name))
+        .collect();
+    let appearance = gtk::DropDown::from_strings(&appearance_names);
     appearance.add_css_class("appearance-picker");
     appearance.set_selected(state.preferences.settings.appearance());
-    appearance.update_property(&[gtk::accessible::Property::Label("Тема оформления")]);
+    appearance.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Тема оформления"
+    ))]);
     let font_scale = gtk::SpinButton::with_range(80.0, 150.0, 5.0);
     font_scale.set_value(f64::from(state.preferences.font_scale()));
-    font_scale.update_property(&[gtk::accessible::Property::Label("Размер шрифта, проценты")]);
+    font_scale.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Размер шрифта, проценты"
+    ))]);
     let (text_color_row, text_color) = text_color_control(
         &window,
         &appearance,
@@ -464,9 +538,9 @@ fn dialog(state: &Rc<Commander>, page: u32) {
         1.0,
     );
     rail_width.set_value(f64::from(state.preferences.settings.rail_width()));
-    rail_width.update_property(&[gtk::accessible::Property::Label(
-        "Ширина центральной панели, пиксели",
-    )]);
+    rail_width.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Ширина центральной панели, пиксели"
+    ))]);
     let mut families: Vec<_> = window
         .pango_context()
         .list_families()
@@ -476,13 +550,15 @@ fn dialog(state: &Rc<Commander>, page: u32) {
         .collect();
     families.sort_unstable_by_key(|name| name.to_lowercase());
     families.dedup();
-    let names: Vec<_> = std::iter::once("Системный шрифт")
+    let names: Vec<_> = std::iter::once(crate::tr!("Системный шрифт"))
         .chain(families.iter().map(|name| name.as_str()))
         .collect();
     let font_family = gtk::DropDown::from_strings(&names);
     font_family.add_css_class("appearance-picker");
     font_family.set_enable_search(true);
-    font_family.update_property(&[gtk::accessible::Property::Label("Семейство шрифта")]);
+    font_family.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Семейство шрифта"
+    ))]);
     if let Some(selected) = state
         .preferences
         .settings
@@ -492,14 +568,20 @@ fn dialog(state: &Rc<Commander>, page: u32) {
         font_family.set_selected(selected as u32 + 1);
     }
     history_limit.set_value(state.preferences.settings.history_limit() as f64);
-    history_limit.update_property(&[gtk::accessible::Property::Label(
-        "Записей в истории каталогов",
-    )]);
+    history_limit.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Записей в истории каталогов"
+    ))]);
     let mut controls: Vec<(crate::settings::OptionId, gtk::CheckButton)> = Vec::new();
-    for (title, groups) in [
+    for (index, (title, groups)) in [
         (settings::VIEW, settings::VIEW_OPTIONS),
         (settings::BEHAVIOR, settings::BEHAVIOR_OPTIONS),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index as u32 != page {
+            continue;
+        }
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.set_margin_top(16);
         content.set_margin_bottom(16);
@@ -508,12 +590,12 @@ fn dialog(state: &Rc<Commander>, page: u32) {
         if title == settings::VIEW {
             let workspace = option_section(
                 state,
-                "Рабочая область",
+                crate::tr!("Рабочая область"),
                 settings::WORK_AREA_OPTIONS,
                 &mut controls,
             );
             let rail_row = row();
-            let label = gtk::Label::new(Some("Ширина центральной панели, пкс"));
+            let label = gtk::Label::new(Some(crate::tr!("Ширина центральной панели, пкс")));
             label.set_xalign(0.0);
             label.set_hexpand(true);
             rail_row.append(&label);
@@ -522,21 +604,21 @@ fn dialog(state: &Rc<Commander>, page: u32) {
             content.append(&workspace);
 
             let appearance_row = row();
-            let label = gtk::Label::new(Some("Тема оформления"));
+            let label = gtk::Label::new(Some(crate::tr!("Тема оформления")));
             label.set_xalign(0.0);
             label.set_hexpand(true);
             appearance_row.append(&label);
             appearance_row.append(&appearance);
             content.append(&appearance_row);
             let family_row = row();
-            let label = gtk::Label::new(Some("Шрифт интерфейса"));
+            let label = gtk::Label::new(Some(crate::tr!("Шрифт интерфейса")));
             label.set_xalign(0.0);
             label.set_hexpand(true);
             family_row.append(&label);
             family_row.append(&font_family);
             content.append(&family_row);
             let font_row = row();
-            let label = gtk::Label::new(Some("Размер шрифта, %"));
+            let label = gtk::Label::new(Some(crate::tr!("Размер шрифта, %")));
             label.set_xalign(0.0);
             label.set_hexpand(true);
             font_row.append(&label);
@@ -544,7 +626,7 @@ fn dialog(state: &Rc<Commander>, page: u32) {
             content.append(&font_row);
             content.append(&text_color_row);
             let transparency_row = row();
-            let label = gtk::Label::new(Some("Прозрачность окна"));
+            let label = gtk::Label::new(Some(crate::tr!("Прозрачность окна")));
             label.set_xalign(0.0);
             label.set_hexpand(true);
             transparency_row.append(&label);
@@ -553,7 +635,7 @@ fn dialog(state: &Rc<Commander>, page: u32) {
             if !transparency_available(&window) {
                 let note = gtk::Label::builder()
                     .label(
-                        "Прозрачность недоступна в этой графической сессии. Значение можно сохранить.",
+                        crate::tr!("Прозрачность недоступна в этой графической сессии. Значение можно сохранить."),
                     )
                     .wrap(true)
                     .xalign(0.0)
@@ -566,8 +648,15 @@ fn dialog(state: &Rc<Commander>, page: u32) {
             content.append(&option_section(state, heading, definitions, &mut controls));
         }
         if title == settings::BEHAVIOR {
+            let language_row = row();
+            let label = gtk::Label::new(Some(crate::tr!("Язык интерфейса")));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            language_row.append(&label);
+            language_row.append(&language);
+            content.append(&language_row);
             let history_row = row();
-            let label = gtk::Label::new(Some("Записей в истории каталогов"));
+            let label = gtk::Label::new(Some(crate::tr!("Записей в истории каталогов")));
             label.set_xalign(0.0);
             label.set_hexpand(true);
             history_row.append(&label);
@@ -578,10 +667,10 @@ fn dialog(state: &Rc<Commander>, page: u32) {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&content)
             .build();
-        notebook.append_page(&scroller, Some(&gtk::Label::new(Some(title))));
+        notebook.append_page(&scroller, Some(&gtk::Label::new(Some(crate::tr!(title)))));
     }
     dialog.content_area().append(&notebook);
-    notebook.set_current_page(Some(page));
+    notebook.set_current_page(Some(0));
     let weak = Rc::downgrade(state);
     dialog.connect_unmap(move |_| {
         // Discard previews on Cancel, Escape or window-manager close. On
@@ -631,9 +720,26 @@ fn dialog(state: &Rc<Commander>, page: u32) {
                     .preferences
                     .settings
                     .set_rail_width(rail_width.value_as_int());
+                let selected_language = crate::i18n::Language::ALL
+                    .get(language.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
+                let language_changed =
+                    crate::i18n::Language::from_code(&state.preferences.settings.language())
+                        != selected_language;
+                state
+                    .preferences
+                    .settings
+                    .set_language(selected_language.code());
                 apply(&state);
                 if let Some(window) = state.window.upgrade() {
-                    state.set_status("Настройки применены.");
+                    if language_changed {
+                        state.set_status(crate::tr!(
+                            "Язык интерфейса изменится после перезапуска приложения."
+                        ));
+                    } else {
+                        state.set_status(crate::tr!("Настройки применены."));
+                    }
                     state.preferences.save_session(&state, &window);
                 }
             }
@@ -650,13 +756,13 @@ fn text_color_control(
 ) -> (gtk::Box, Rc<Cell<Option<TextColor>>>) {
     // Unlike GtkColorDialogButton, GtkColorButton is available on GTK 4.6.
     let picker = gtk::ColorButton::builder()
-        .title("Цвет текста")
-        .tooltip_text("Выбрать цвет текста")
+        .title(crate::tr!("Цвет текста"))
+        .tooltip_text(crate::tr!("Выбрать цвет текста"))
         .use_alpha(false)
         .build();
     let reset = gtk::Button::builder()
-        .label("Цвет темы")
-        .tooltip_text("Вернуть цвет текста текущей темы")
+        .label(crate::tr!("Цвет темы"))
+        .tooltip_text(crate::tr!("Вернуть цвет текста текущей темы"))
         .sensitive(saved.is_some())
         .css_classes(["theme-text-reset"])
         .build();
@@ -672,7 +778,9 @@ fn text_color_control(
     picker.set_rgba(&saved.map_or_else(|| theme_color(appearance.selected()), TextColor::rgba));
     // GtkColorButton delegates focus and accessibility to its internal button.
     if let Some(button) = picker.first_child().and_downcast::<gtk::Button>() {
-        button.update_property(&[gtk::accessible::Property::Label("Выбрать цвет текста")]);
+        button.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+            "Выбрать цвет текста"
+        ))]);
         let button = button.downgrade();
         let describe = move |picker: &gtk::ColorButton| {
             if let Some(button) = button.upgrade() {
@@ -716,7 +824,7 @@ fn text_color_control(
     });
 
     let settings_row = row();
-    let label = gtk::Label::new(Some("Цвет текста"));
+    let label = gtk::Label::new(Some(crate::tr!("Цвет текста")));
     label.set_xalign(0.0);
     label.set_hexpand(true);
     settings_row.append(&label);
@@ -738,8 +846,10 @@ fn transparency_control(window: &gtk::ApplicationWindow, percent: i32) -> gtk::S
     scale.set_value_pos(gtk::PositionType::Right);
     scale.set_format_value_func(|_, value| format!("{value:.0}%"));
     scale.set_value(f64::from(percent));
-    scale.set_tooltip_text(Some("0% — непрозрачное окно"));
-    scale.update_property(&[gtk::accessible::Property::Label("Прозрачность окна")]);
+    scale.set_tooltip_text(Some(crate::tr!("0% — непрозрачное окно")));
+    scale.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Прозрачность окна"
+    ))]);
     let weak = window.downgrade();
     scale.connect_value_changed(move |scale| {
         if let Some(window) = weak.upgrade() {
@@ -970,7 +1080,7 @@ fn measure_selected(state: &Rc<Commander>, i: usize) {
         return;
     }
     let ticket = pane.request.get();
-    pane.report_info("Подсчитываю размер…");
+    pane.report_info(crate::tr!("Подсчитываю размер…"));
     let weak = Rc::downgrade(state);
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(move || files::tree_size(&paths)).await;
@@ -981,9 +1091,9 @@ fn measure_selected(state: &Rc<Commander>, i: usize) {
             }
             match result {
                 Ok(Ok(bytes)) => {
-                    pane.report_info(&format!("Размер: {}", crate::panel::size_text(bytes)))
+                    pane.report_info(&crate::trf!("Размер: {}", crate::panel::size_text(bytes)))
                 }
-                _ => pane.report_info("Не удалось подсчитать размер."),
+                _ => pane.report_info(crate::tr!("Не удалось подсчитать размер.")),
             }
         }
     });
@@ -991,7 +1101,7 @@ fn measure_selected(state: &Rc<Commander>, i: usize) {
 
 fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
     let Some(directory) = state.panes[state.active.get()].local_dir() else {
-        state.set_status("Командная строка доступна в локальной папке.");
+        state.set_status(crate::tr!("Командная строка доступна в локальной папке."));
         return;
     };
     let text = entry.text().trim().to_owned();
@@ -999,7 +1109,7 @@ fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
         return;
     }
     let Ok(args) = glib::shell_parse_argv(&text) else {
-        state.set_status("Проверьте кавычки и аргументы команды.");
+        state.set_status(crate::tr!("Проверьте кавычки и аргументы команды."));
         return;
     };
     let Some((program, args)) = args.split_first() else {
@@ -1020,7 +1130,7 @@ fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
     }
     entry.set_text("");
     state.update_buttons();
-    state.set_status("Выполняется команда…");
+    state.set_status(crate::tr!("Выполняется команда…"));
     let weak = Rc::downgrade(state);
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(
@@ -1049,16 +1159,18 @@ fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
         match result {
             Ok(Ok((status, output))) => {
                 state.set_status(if status.success() {
-                    "Команда выполнена."
+                    crate::tr!("Команда выполнена.")
                 } else {
-                    "Команда завершилась с ошибкой."
+                    crate::tr!("Команда завершилась с ошибкой.")
                 });
                 if !output.is_empty() {
                     super::file_menu::show_report(&state, &text, &output);
                 }
             }
-            Ok(Err(error)) => state.show_error("Командная строка", &error.to_string(), true),
-            Err(_) => state.set_status("Команда прервалась."),
+            Ok(Err(error)) => {
+                state.show_error(crate::tr!("Командная строка"), &error.to_string(), true)
+            }
+            Err(_) => state.set_status(crate::tr!("Команда прервалась.")),
         }
         state.schedule_next_copy();
     });

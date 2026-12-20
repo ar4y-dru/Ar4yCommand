@@ -26,13 +26,15 @@ struct Row {
 
 pub(super) fn open(state: &Rc<Commander>) {
     if state.panes.iter().any(|pane| pane.loading.get()) {
-        state.set_status("Дождитесь загрузки обеих папок.");
+        state.set_status(crate::tr!("Дождитесь загрузки обеих папок."));
         return;
     }
     let pane_index = state.active.get();
     let pane = &state.panes[pane_index];
     let Some(folder) = pane.local_dir() else {
-        state.set_status("Откройте локальную папку для анализа дискового пространства.");
+        state.set_status(crate::tr!(
+            "Откройте локальную папку для анализа дискового пространства."
+        ));
         return;
     };
     let Some(parent) = state.window.upgrade() else {
@@ -40,17 +42,17 @@ pub(super) fn open(state: &Rc<Commander>) {
     };
 
     let dialog = gtk::Dialog::builder()
-        .title("Анализ дискового пространства")
+        .title(crate::tr!("Анализ дискового пространства"))
         .transient_for(&parent)
         .modal(true)
         .default_width(820)
         .default_height(620)
         .build();
-    let start = dialog.add_button("Сканировать", gtk::ResponseType::Accept);
+    let start = dialog.add_button(crate::tr!("Сканировать"), gtk::ResponseType::Accept);
     start.add_css_class("suggested-action");
-    let stop = dialog.add_button("Остановить", gtk::ResponseType::Other(1));
+    let stop = dialog.add_button(crate::tr!("Остановить"), gtk::ResponseType::Other(1));
     stop.set_sensitive(false);
-    dialog.add_button("Закрыть", gtk::ResponseType::Close);
+    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
     dialog.set_default_response(gtk::ResponseType::Accept);
 
     let content = dialog.content_area();
@@ -61,24 +63,26 @@ pub(super) fn open(state: &Rc<Commander>) {
     content.set_margin_end(16);
 
     let chooser_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let folder_caption = gtk::Label::new(Some("Папка"));
+    let folder_caption = gtk::Label::new(Some(crate::tr!("Папка")));
     let entry = gtk::Entry::builder()
         .text(path_label(&folder))
         .hexpand(true)
         .activates_default(true)
         .build();
-    entry.update_property(&[gtk::accessible::Property::Label("Папка для анализа")]);
-    let choose = gtk::Button::with_label("Выбрать…");
+    entry.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Папка для анализа"
+    ))]);
+    let choose = gtk::Button::with_label(crate::tr!("Выбрать…"));
     chooser_row.append(&folder_caption);
     chooser_row.append(&entry);
     chooser_row.append(&choose);
     content.append(&chooser_row);
 
     let hint = gtk::Label::builder()
-        .label(
+        .label(crate::tr!(
             "Показаны непосредственные объекты выбранной папки. Размеры считаются по файлам, \
-             без перехода по символическим ссылкам; файлы на диске не изменяются.",
-        )
+             без перехода по символическим ссылкам; файлы на диске не изменяются."
+        ))
         .xalign(0.0)
         .wrap(true)
         .build();
@@ -86,7 +90,7 @@ pub(super) fn open(state: &Rc<Commander>) {
     content.append(&hint);
 
     let status = gtk::Label::builder()
-        .label("Выберите папку и начните сканирование.")
+        .label(crate::tr!("Выберите папку и начните сканирование."))
         .xalign(0.0)
         .wrap(true)
         .build();
@@ -109,22 +113,22 @@ pub(super) fn open(state: &Rc<Commander>) {
     header.set_margin_top(2);
     header.set_margin_bottom(2);
     let size_head = gtk::Label::builder()
-        .label("Размер")
+        .label(crate::tr!("Размер"))
         .xalign(1.0)
         .width_chars(13)
         .build();
     let share_head = gtk::Label::builder()
-        .label("Доля")
+        .label(crate::tr!("Доля"))
         .xalign(1.0)
         .width_chars(7)
         .build();
     let name_head = gtk::Label::builder()
-        .label("Объект")
+        .label(crate::tr!("Объект"))
         .xalign(0.0)
         .hexpand(true)
         .build();
     let detail_head = gtk::Label::builder()
-        .label("Состав")
+        .label(crate::tr!("Состав"))
         .xalign(0.0)
         .width_chars(25)
         .build();
@@ -145,7 +149,9 @@ pub(super) fn open(state: &Rc<Commander>) {
     list.set_single_click_activate(false);
     list.set_show_separators(true);
     list.add_css_class("boxed-list");
-    list.update_property(&[gtk::accessible::Property::Label("Крупнейшие объекты")]);
+    list.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Крупнейшие объекты"
+    ))]);
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -153,7 +159,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         .child(&list)
         .build();
     let empty = gtk::Label::builder()
-        .label("Результатов пока нет.")
+        .label(crate::tr!("Результатов пока нет."))
         .wrap(true)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
@@ -168,13 +174,15 @@ pub(super) fn open(state: &Rc<Commander>) {
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let footer_hint = gtk::Label::builder()
-        .label("Двойной щелчок покажет объект в активной панели.")
+        .label(crate::tr!(
+            "Двойной щелчок покажет объект в активной панели."
+        ))
         .xalign(0.0)
         .hexpand(true)
         .wrap(true)
         .build();
     footer_hint.add_css_class("dim-label");
-    let reveal = gtk::Button::with_label("Показать в панели");
+    let reveal = gtk::Button::with_label(crate::tr!("Показать в панели"));
     reveal.set_sensitive(false);
     footer.append(&footer_hint);
     footer.append(&reveal);
@@ -222,7 +230,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                 return;
             };
             if !state.can_navigate() {
-                status.set_text("Дождитесь завершения файловой операции.");
+                status.set_text(crate::tr!("Дождитесь завершения файловой операции."));
                 return;
             }
             state.reveal[pane_index].replace(Some(item.path));
@@ -267,7 +275,7 @@ pub(super) fn open(state: &Rc<Commander>) {
             }
             let root = entered_path(&entry.text());
             if !root.is_absolute() {
-                status.set_text("Укажите абсолютный путь к локальной папке.");
+                status.set_text(crate::tr!("Укажите абсолютный путь к локальной папке."));
                 return;
             }
             let Some(dialog) = weak_dialog.upgrade() else {
@@ -280,9 +288,9 @@ pub(super) fn open(state: &Rc<Commander>) {
             stop.set_sensitive(true);
             progress.set_visible(true);
             progress.pulse();
-            status.set_text("Сканирую папку…");
-            summary.set_text("Идёт подсчёт размеров…");
-            empty.set_text("Сканирование ещё не завершено.");
+            status.set_text(crate::tr!("Сканирую папку…"));
+            summary.set_text(crate::tr!("Идёт подсчёт размеров…"));
+            empty.set_text(crate::tr!("Сканирование ещё не завершено."));
             stack.set_visible_child_name("empty");
             shown.borrow_mut().clear();
             report_root.take();
@@ -311,7 +319,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                 }
                 if let Some((path, bytes)) = updates.lock().ok().and_then(|latest| latest.clone()) {
                     if let Some(status) = weak_status.upgrade() {
-                        status.set_text(&format!(
+                        status.set_text(&crate::trf!(
                             "Сканирую: {} · уже просмотрено {}",
                             path_label(&path),
                             size_text(bytes)
@@ -388,9 +396,9 @@ pub(super) fn open(state: &Rc<Commander>) {
                         selection.set_selected(gtk::INVALID_LIST_POSITION);
                         if report.items.is_empty() {
                             empty.set_text(if report.cancelled {
-                                "Сканирование остановлено до получения результатов."
+                                crate::tr!("Сканирование остановлено до получения результатов.")
                             } else {
-                                "В выбранной папке нет дочерних объектов."
+                                crate::tr!("В выбранной папке нет дочерних объектов.")
                             });
                             stack.set_visible_child_name("empty");
                         } else {
@@ -398,15 +406,19 @@ pub(super) fn open(state: &Rc<Commander>) {
                         }
                     }
                     Ok(Err(error)) => {
-                        summary.set_text("Папка не проанализирована. Файлы на диске не изменены.");
+                        summary.set_text(crate::tr!(
+                            "Папка не проанализирована. Файлы на диске не изменены."
+                        ));
                         status.set_text(&error);
                         empty.set_text(&error);
                         stack.set_visible_child_name("empty");
                     }
                     Err(_) => {
-                        summary.set_text("Папка не проанализирована. Файлы на диске не изменены.");
-                        status.set_text("Фоновая задача сканирования прервалась.");
-                        empty.set_text("Сканирование прервалось.");
+                        summary.set_text(crate::tr!(
+                            "Папка не проанализирована. Файлы на диске не изменены."
+                        ));
+                        status.set_text(crate::tr!("Фоновая задача сканирования прервалась."));
+                        empty.set_text(crate::tr!("Сканирование прервалось."));
                         stack.set_visible_child_name("empty");
                     }
                 }
@@ -424,7 +436,7 @@ pub(super) fn open(state: &Rc<Commander>) {
             if let Some(cancel) = running_on_response.borrow().as_ref() {
                 cancel.store(true, Ordering::Relaxed);
                 stop_on_response.set_sensitive(false);
-                status_on_response.set_text("Останавливаю сканирование…");
+                status_on_response.set_text(crate::tr!("Останавливаю сканирование…"));
             }
         }
         _ => {
@@ -460,12 +472,12 @@ fn entered_path(text: &str) -> PathBuf {
 
 async fn choose_folder(parent: &gtk::ApplicationWindow, current: &Path) -> Option<PathBuf> {
     let dialog = gtk::FileChooserDialog::new(
-        Some("Выберите папку для анализа"),
+        Some(crate::tr!("Выберите папку для анализа")),
         Some(parent),
         gtk::FileChooserAction::SelectFolder,
         &[
-            ("Отмена", gtk::ResponseType::Cancel),
-            ("Выбрать", gtk::ResponseType::Accept),
+            (crate::tr!("Отмена"), gtk::ResponseType::Cancel),
+            (crate::tr!("Выбрать"), gtk::ResponseType::Accept),
         ],
     );
     dialog.set_modal(true);
@@ -531,9 +543,9 @@ fn row_factory() -> gtk::SignalListItemFactory {
 
 fn detail_text(item: &Item) -> String {
     if item.is_dir {
-        format!("файлов: {} · папок: {}", item.files, item.dirs)
+        crate::trf!("файлов: {} · папок: {}", item.files, item.dirs)
     } else {
-        "файл".to_owned()
+        crate::tr!("файл").to_owned()
     }
 }
 
@@ -546,9 +558,9 @@ fn share_text(size: u64, total: u64) -> String {
 
 fn summary_text(report: &Report, space: Option<Space>) -> String {
     let filesystem = space.map_or_else(
-        || "Сведения о файловой системе недоступны.".to_owned(),
+        || crate::tr!("Сведения о файловой системе недоступны.").to_owned(),
         |space| {
-            format!(
+            crate::trf!(
                 "Файловая система: всего {}, свободно {}, занято {}.",
                 size_text(space.total),
                 size_text(space.available),
@@ -556,31 +568,32 @@ fn summary_text(report: &Report, space: Option<Space>) -> String {
             )
         },
     );
-    format!(
+    crate::trf!(
         "{filesystem}\nВ папке: {} · файлов и ссылок: {} · папок: {}.",
         size_text(report.total),
         report.files,
         report.dirs,
+        filesystem = filesystem
     )
 }
 
 fn result_status(report: &Report) -> String {
     let mut text = if report.cancelled {
-        format!(
+        crate::trf!(
             "Сканирование остановлено. Получены данные о {} объектах.",
             report.items.len()
         )
     } else {
-        format!("Показаны крупнейшие объекты: {}.", report.items.len())
+        crate::trf!("Показаны крупнейшие объекты: {}.", report.items.len())
     };
     if report.hidden != 0 {
-        text.push_str(&format!(
+        text.push_str(&crate::trf!(
             " Не показано из-за ограничения списка: {}.",
             report.hidden
         ));
     }
     if report.errors != 0 {
-        text.push_str(&format!(
+        text.push_str(&crate::trf!(
             " Не удалось прочитать или проверить объектов: {}.",
             report.errors
         ));

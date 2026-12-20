@@ -32,7 +32,9 @@ impl Commander {
                 .iter()
                 .any(|entry| !matches!(entry.kind, Kind::File | Kind::Directory))
         {
-            self.set_status("Для сетевого копирования выделите файлы или папки.");
+            self.set_status(crate::tr!(
+                "Для сетевого копирования выделите файлы или папки."
+            ));
             return;
         }
         let directory = match target
@@ -46,7 +48,7 @@ impl Commander {
                 return;
             }
         };
-        let detail = format!(
+        let detail = crate::trf!(
             "Откуда: {}\nКуда: {}\nПри совпадении имён можно пропустить файл или сохранить обе копии.",
             source.label(),
             target.label(),
@@ -54,14 +56,14 @@ impl Commander {
         let name = if entries.len() == 1 {
             entries[0].name.clone()
         } else {
-            format!("объектов: {}", entries.len())
+            crate::trf!("объектов: {}", entries.len())
         };
         let mut items = Vec::with_capacity(entries.len());
         let mut snapshots = HashMap::new();
         for entry in entries {
             if let Location::Remote(uri) = &entry.location {
                 let Some(snapshot) = entry.remote_identity else {
-                    self.set_status("Сервер не сообщил версию выбранного объекта. Обновите панель и выберите его заново.");
+                    self.set_status(crate::tr!("Сервер не сообщил версию выбранного объекта. Обновите панель и выберите его заново."));
                     return;
                 };
                 snapshots.insert(uri.clone(), snapshot);
@@ -76,12 +78,12 @@ impl Commander {
         };
         let weak = Rc::downgrade(self);
         self.confirm(
-            &format!("Копировать по сети — {name}?"),
+            &crate::trf!("Копировать по сети — {name}?", name = name),
             &detail,
             if self.copying.get() {
-                "В очередь"
+                crate::tr!("В очередь")
             } else {
-                "Копировать"
+                crate::tr!("Копировать")
             },
             false,
             true,
@@ -136,7 +138,7 @@ fn upload_local_file(
     let mut source = fs::File::from(fd);
     let metadata = source.metadata().map_err(|error| error.to_string())?;
     if !metadata.is_file() || Some(metadata.len()) != network_download::regular_size(info) {
-        return Err("Исходный файл изменился во время копирования.".into());
+        return Err(crate::tr!("Исходный файл изменился во время копирования.").into());
     }
     let identity = files::FileIdentity::from_metadata(&metadata);
     identity.verify(path).map_err(|error| error.to_string())?;
@@ -153,7 +155,7 @@ fn upload_local_file(
     let mut copied = 0;
     while copied < metadata.len() {
         if progress.interrupted() {
-            return Err("Копирование отменено.".into());
+            return Err(crate::tr!("Копирование отменено.").into());
         }
         progress
             .cancellable
@@ -164,7 +166,7 @@ fn upload_local_file(
             .read(&mut buffer[..remaining])
             .map_err(|error| error.to_string())?;
         if size == 0 {
-            return Err("Исходный файл изменился во время копирования.".into());
+            return Err(crate::tr!("Исходный файл изменился во время копирования.").into());
         }
         let (written, error) = output
             .write_all(&buffer[..size], cancellable)
@@ -173,7 +175,7 @@ fn upload_local_file(
             return Err(error.to_string());
         }
         if written != size {
-            return Err("Сервер не подтвердил запись всего блока.".into());
+            return Err(crate::tr!("Сервер не подтвердил запись всего блока.").into());
         }
         copied += size as u64;
         progress.update_bytes(copied, None);
@@ -194,11 +196,14 @@ fn stage_tree(
     staging: &mut Staging<'_>,
 ) -> Result<(), String> {
     if progress.interrupted() {
-        return Err("Копирование отменено.".into());
+        return Err(crate::tr!("Копирование отменено.").into());
     }
     let cancellable = Some(&progress.cancellable);
     if depth > MAX_TREE_DEPTH {
-        return Err(format!("Глубина вложенности превышает {MAX_TREE_DEPTH}."));
+        return Err(crate::trf!(
+            "Глубина вложенности превышает {MAX_TREE_DEPTH}.",
+            MAX_TREE_DEPTH = MAX_TREE_DEPTH
+        ));
     }
     match remote_file_type(info) {
         gio::FileType::Directory => {
@@ -217,7 +222,9 @@ fn stage_tree(
             if directory.is_none()
                 && source.query_file_type(NO_LINKS, cancellable) != gio::FileType::Directory
             {
-                return Err("Исходная папка больше недоступна или её тип изменился.".into());
+                return Err(
+                    crate::tr!("Исходная папка больше недоступна или её тип изменился.").into(),
+                );
             }
             let pinned = directory
                 .as_ref()
@@ -239,7 +246,7 @@ fn stage_tree(
                     name.components().next(),
                     Some(Component::Normal(component)) if component == name.as_os_str()
                 ) {
-                    return Err("В сетевой папке обнаружено недопустимое имя.".into());
+                    return Err(crate::tr!("В сетевой папке обнаружено недопустимое имя.").into());
                 }
                 stage_tree(
                     &source.child(&name),
@@ -253,7 +260,7 @@ fn stage_tree(
         }
         gio::FileType::Regular => {
             let expected = network_download::regular_size(info)
-                .ok_or("Не удалось определить размер исходного файла.")?;
+                .ok_or(crate::tr!("Не удалось определить размер исходного файла."))?;
             progress.file.lock().unwrap().replace(FileProgress {
                 name: source
                     .basename()
@@ -291,7 +298,7 @@ fn stage_tree(
                 )
                 .map_err(|error| error.to_string())?;
             if network_download::regular_size(&output) != Some(expected) {
-                return Err("Размер записанного файла не совпал с исходным.".into());
+                return Err(crate::tr!("Размер записанного файла не совпал с исходным.").into());
             }
             progress.staged_files.fetch_add(1, Ordering::Relaxed);
         }
@@ -302,8 +309,8 @@ fn stage_tree(
                 .relative_path(target)
                 .or_else(|| source.basename())
                 .unwrap_or_default();
-            return Err(format!(
-                "{} — символические ссылки и специальные файлы нельзя копировать через SMB или SFTP.",
+            return Err(crate::trf!(
+                "{} — символические ссылки и специальные файлы нельзя копировать через сетевое расположение.",
                 files::display(name.as_os_str()),
             ));
         }
@@ -321,9 +328,10 @@ pub(super) fn copy(
     progress: &JobProgress,
 ) -> Result<bool, String> {
     if source.is_transfer_remote() && remote_identity.is_none() {
-        return Err(
-            "Версия сетевого объекта не сохранена. Обновите панель и выберите его заново.".into(),
-        );
+        return Err(crate::tr!(
+            "Версия сетевого объекта не сохранена. Обновите панель и выберите его заново."
+        )
+        .into());
     }
     let verify_target = || {
         if let (Some(path), Some(identity)) = (target.local_path(), directory) {
@@ -334,14 +342,20 @@ pub(super) fn copy(
     verify_target()?;
     let source_file = source.file();
     let target_file = target.file();
-    let name = source_file.basename().ok_or("У файла отсутствует имя.")?;
-    let name = name.file_name().ok_or("У файла недопустимое имя.")?;
+    let name = source_file
+        .basename()
+        .ok_or(crate::tr!("У файла отсутствует имя."))?;
+    let name = name
+        .file_name()
+        .ok_or(crate::tr!("У файла недопустимое имя."))?;
     let mut destination = target_file.child(name);
     if source_file.equal(&destination)
         || target_file.has_prefix(&source_file)
         || target_file.equal(&source_file)
     {
-        return Err("Нельзя скопировать объект в него самого или во вложенную папку.".into());
+        return Err(
+            crate::tr!("Нельзя скопировать объект в него самого или во вложенную папку.").into(),
+        );
     }
     let cancellable = Some(&progress.cancellable);
     if let (Some(path), Some(identity)) = (source.local_path(), source_identity) {
@@ -382,14 +396,14 @@ pub(super) fn copy(
         }
     }
     if resume.is_some() {
-        return Err("Параметры сохранённого сетевого задания изменились.".into());
+        return Err(crate::tr!("Параметры сохранённого сетевого задания изменились.").into());
     }
     let mut staging = None;
     let mut keep_both = false;
     let mut number = 1;
     loop {
         if progress.interrupted() {
-            return Err("Копирование отменено.".into());
+            return Err(crate::tr!("Копирование отменено.").into());
         }
         verify_target()?;
         let exists = match destination.query_info("standard::type", NO_LINKS, cancellable) {
@@ -409,9 +423,9 @@ pub(super) fn copy(
                 match choice {
                     CopyChoice::Skip => return Ok(false),
                     CopyChoice::KeepBoth => keep_both = true,
-                    CopyChoice::Cancel => return Err("Копирование отменено.".into()),
+                    CopyChoice::Cancel => return Err(crate::tr!("Копирование отменено.").into()),
                     CopyChoice::Replace => {
-                        return Err("Замена при сетевом копировании недоступна.".into());
+                        return Err(crate::tr!("Замена при сетевом копировании недоступна.").into());
                     }
                 }
             }
@@ -422,7 +436,7 @@ pub(super) fn copy(
             } else {
                 original.file_stem().unwrap_or(name)
             });
-            alternate.push(format!(" (копия {number})"));
+            alternate.push(crate::trf!(" (копия {number})", number = number));
             if let Some(extension) = original.extension().filter(|_| !folder) {
                 alternate.push(".");
                 alternate.push(extension);
@@ -460,7 +474,7 @@ pub(super) fn copy(
         }
         let staged = staging.as_ref().expect("copy staged");
         if progress.interrupted() {
-            return Err("Копирование отменено.".into());
+            return Err(crate::tr!("Копирование отменено.").into());
         }
         if let (Some(path), Some(identity)) = (source.local_path(), source_identity) {
             identity.verify(path).map_err(|error| error.to_string())?;

@@ -48,6 +48,9 @@ fn source() -> Settings {
         root: super::super::RemoteUri::parse("sftp://login@nas.example/").unwrap(),
         last: super::super::RemoteUri::parse("sftp://login@nas.example/last").unwrap(),
         pinned: true,
+        suppressed: false,
+        resources: Vec::new(),
+        dismissed_resources: Vec::new(),
     }]);
     let local = json!({"tabs": ["file:///tmp/local"], "selected": 0});
     let mixed = json!({

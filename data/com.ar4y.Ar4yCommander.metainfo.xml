@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-20">
+      <description>
+        <p>Open a built-in terminal in the active folder, connect through SMB, SFTP, FTP/FTPS, WebDAV, NFS and AFP, install WDX plugins from HTTPS catalogs, and use the interface in six languages.</p>
+        <p xml:lang="ru">Открывайте встроенный терминал в активной папке, подключайтесь по SMB, SFTP, FTP/FTPS, WebDAV, NFS и AFP, устанавливайте WDX-плагины из HTTPS-каталогов и пользуйтесь интерфейсом на шести языках.</p>
+      </description>
+    </release>
     <release version="0.2.19" date="2026-12-19">
       <description>
         <p>Unlock KeePass databases with a keyfile, a master password, or both. Full KeePass backups now include the selected keyfile and use a separate backup password.</p>

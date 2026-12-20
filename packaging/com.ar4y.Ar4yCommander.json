@@ -3,7 +3,9 @@
   "runtime": "org.gnome.Platform",
   "runtime-version": "51",
   "sdk": "org.gnome.Sdk",
-  "sdk-extensions": ["org.freedesktop.Sdk.Extension.rust-stable"],
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
+  ],
   "command": "ar4ycommander",
   "finish-args": [
     "--share=network",
@@ -18,15 +20,57 @@
   ],
   "modules": [
     {
+      "name": "vte",
+      "buildsystem": "meson",
+      "build-options": {
+        "strip": true,
+        "no-debuginfo": true
+      },
+      "config-opts": [
+        "-Dgtk3=false",
+        "-Dgtk4=true",
+        "-Ddocs=false",
+        "-Dgir=false",
+        "-Dvapi=false",
+        "-Dglade=false",
+        "-Dapp=false",
+        "-Dterminfo=false"
+      ],
+      "post-install": [
+        "install -Dm644 COPYING /app/share/licenses/vte/COPYING"
+      ],
+      "cleanup": [
+        "/include",
+        "/lib/pkgconfig",
+        "/lib/*.a",
+        "/share/gtk-doc",
+        "/share/glade"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://download.gnome.org/sources/vte/0.84/vte-0.84.3.tar.xz",
+          "sha256": "eb3cfccf16d394956ab3f339115aa20b0c736ffbd279daf980a660deb70f985d"
+        }
+      ]
+    },
+    {
       "name": "luajit",
       "buildsystem": "simple",
-      "build-options": {"strip": true, "no-debuginfo": true},
+      "build-options": {
+        "strip": true,
+        "no-debuginfo": true
+      },
       "build-commands": [
         "make -j${FLATPAK_BUILDER_N_JOBS} PREFIX=/app",
         "make PREFIX=/app install",
         "install -Dm644 COPYRIGHT /app/share/licenses/luajit/COPYRIGHT"
       ],
-      "cleanup": ["/include", "/lib/pkgconfig", "/lib/*.a"],
+      "cleanup": [
+        "/include",
+        "/lib/pkgconfig",
+        "/lib/*.a"
+      ],
       "sources": [
         {
           "type": "archive",
@@ -39,10 +83,22 @@
     {
       "name": "libzen",
       "subdir": "Project/GNU/Library",
-      "build-options": {"strip": true, "no-debuginfo": true},
-      "config-opts": ["--enable-shared", "--disable-static"],
-      "post-install": ["install -Dm644 ../../../License.txt /app/share/licenses/libzen/License.txt"],
-      "cleanup": ["/include", "/lib/pkgconfig", "/lib/*.la"],
+      "build-options": {
+        "strip": true,
+        "no-debuginfo": true
+      },
+      "config-opts": [
+        "--enable-shared",
+        "--disable-static"
+      ],
+      "post-install": [
+        "install -Dm644 ../../../License.txt /app/share/licenses/libzen/License.txt"
+      ],
+      "cleanup": [
+        "/include",
+        "/lib/pkgconfig",
+        "/lib/*.la"
+      ],
       "sources": [
         {
           "type": "archive",
@@ -54,10 +110,23 @@
     {
       "name": "libmediainfo",
       "subdir": "Project/GNU/Library",
-      "build-options": {"strip": true, "no-debuginfo": true},
-      "config-opts": ["--enable-shared", "--disable-static", "--without-libcurl"],
-      "post-install": ["install -Dm644 ../../../LICENSE /app/share/licenses/libmediainfo/LICENSE"],
-      "cleanup": ["/include", "/lib/pkgconfig", "/lib/*.la"],
+      "build-options": {
+        "strip": true,
+        "no-debuginfo": true
+      },
+      "config-opts": [
+        "--enable-shared",
+        "--disable-static",
+        "--without-libcurl"
+      ],
+      "post-install": [
+        "install -Dm644 ../../../LICENSE /app/share/licenses/libmediainfo/LICENSE"
+      ],
+      "cleanup": [
+        "/include",
+        "/lib/pkgconfig",
+        "/lib/*.la"
+      ],
       "sources": [
         {
           "type": "archive",
@@ -69,7 +138,10 @@
     {
       "name": "uudeview",
       "buildsystem": "simple",
-      "build-options": {"strip": true, "no-debuginfo": true},
+      "build-options": {
+        "strip": true,
+        "no-debuginfo": true
+      },
       "build-commands": [
         "autoreconf -fi",
         "CFLAGS='-O2 -std=gnu17 -Wno-error=implicit-function-declaration -Wno-error=implicit-int' ./configure --prefix=/app --disable-tcl --disable-tk --disable-minews --disable-inews --disable-sendmail --disable-manuals",
@@ -103,7 +175,12 @@
         "cc -O2 -Wall -Wextra -s print-cups.c -o ar4ycommander-print $(pkg-config --cflags --libs cups)",
         "install -Dm755 ar4ycommander-print /app/bin/ar4ycommander-print"
       ],
-      "sources": [{"type": "dir", "path": "source"}]
+      "sources": [
+        {
+          "type": "dir",
+          "path": "source"
+        }
+      ]
     }
   ]
 }

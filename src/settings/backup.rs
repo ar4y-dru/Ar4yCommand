@@ -97,16 +97,16 @@ impl SettingsBackup {
                 .as_ref()
                 == Some(&parent)
         {
-            return Err(io::Error::other(
-                "Выберите другой файл: нельзя заменить активный файл настроек резервной копией.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Выберите другой файл: нельзя заменить активный файл настроек резервной копией."
+            )));
         }
         let path = parent.join(name);
         match fs::symlink_metadata(&path) {
             Ok(meta) if !meta.is_file() => {
-                return Err(io::Error::other(
-                    "Выберите обычный файл для сохранения резервной копии.",
-                ));
+                return Err(io::Error::other(crate::tr!(
+                    "Выберите обычный файл для сохранения резервной копии."
+                )));
             }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -123,7 +123,9 @@ impl SettingsBackup {
         )?);
         let meta = file.metadata()?;
         if !meta.is_file() {
-            return Err(io::Error::other("Выберите обычный файл резервной копии."));
+            return Err(io::Error::other(crate::tr!(
+                "Выберите обычный файл резервной копии."
+            )));
         }
         let mut file = file;
         let mut bytes = Vec::new();
@@ -152,15 +154,15 @@ impl SettingsBackup {
         let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
         let data = parse(text)?;
         if !data.has_group(HEADER) {
-            return Err(io::Error::other(
-                "Выберите файл, созданный через «Экспорт настроек».",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Выберите файл, созданный через «Экспорт настроек»."
+            )));
         }
         let version = data.integer(HEADER, "version").map_err(|_| invalid())?;
         if version != VERSION {
-            return Err(io::Error::other(
-                "Версия резервной копии не поддерживается.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Версия резервной копии не поддерживается."
+            )));
         }
         let includes_network = data.boolean(HEADER, "network").map_err(|_| invalid())?;
         if !data.has_group("Options")
@@ -218,9 +220,9 @@ fn check_file_size(len: usize, encrypted: bool) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
             if encrypted {
-                "Размер зашифрованной копии должен быть меньше 2 МиБ."
+                crate::tr!("Размер зашифрованной копии должен быть меньше 2 МиБ.")
             } else {
-                "Размер копии настроек должен быть меньше 1 МиБ."
+                crate::tr!("Размер копии настроек должен быть меньше 1 МиБ.")
             },
         ))
     } else {
@@ -231,7 +233,7 @@ fn check_file_size(len: usize, encrypted: bool) -> io::Result<()> {
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Резервная копия повреждена или содержит недопустимые настройки.",
+        crate::tr!("Резервная копия повреждена или содержит недопустимые настройки."),
     )
 }
 

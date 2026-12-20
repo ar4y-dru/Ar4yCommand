@@ -9,11 +9,11 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
         let text = match result {
             Ok(Ok(text)) => text,
             Ok(Err(error)) => {
-                state.show_error("Комментарий", &error.to_string(), true);
+                state.show_error(crate::tr!("Комментарий"), &error.to_string(), true);
                 return;
             }
             Err(_) => {
-                state.set_status("Не удалось прочитать комментарий.");
+                state.set_status(crate::tr!("Не удалось прочитать комментарий."));
                 return;
             }
         };
@@ -21,14 +21,14 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
             return;
         };
         let dialog = gtk::Dialog::builder()
-            .title("Комментарий")
+            .title(crate::tr!("Комментарий"))
             .transient_for(&window)
             .modal(true)
             .default_width(440)
             .default_height(240)
             .build();
-        dialog.add_button("Отмена", gtk::ResponseType::Cancel);
-        let save = dialog.add_button("Сохранить", gtk::ResponseType::Accept);
+        dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
+        let save = dialog.add_button(crate::tr!("Сохранить"), gtk::ResponseType::Accept);
         save.add_css_class("suggested-action");
         let content = dialog.content_area();
         content.set_spacing(8);
@@ -44,7 +44,9 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
         let editor = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .build();
-        editor.update_property(&[gtk::accessible::Property::Label("Текст комментария")]);
+        editor.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+            "Текст комментария"
+        ))]);
         let buffer = editor.buffer();
         buffer.set_text(&text);
         content.append(
@@ -54,7 +56,7 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
                 .build(),
         );
         let hint = gtk::Label::builder()
-            .label("Пустой текст удалит комментарий. До 4096 байт.")
+            .label(crate::tr!("Пустой текст удалит комментарий. До 4096 байт."))
             .xalign(0.0)
             .wrap(true)
             .build();
@@ -76,11 +78,11 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
                 if let Some(state) = weak.upgrade() {
                     file_menu::execute(
                         &state,
-                        "Сохранить комментарий",
+                        crate::tr!("Сохранить комментарий"),
                         vec![(path.clone(), identity)],
                         move |items| {
                             files::write_comment(&items[0].0, items[0].1, &text)?;
-                            Ok("Комментарий сохранён.".into())
+                            Ok(crate::tr!("Комментарий сохранён.").into())
                         },
                     );
                 }

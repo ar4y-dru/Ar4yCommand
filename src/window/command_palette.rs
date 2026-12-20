@@ -253,7 +253,11 @@ fn results(query: &str, pins: &[&str]) -> Vec<&'static Command> {
     let terms: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
     for command in COMMANDS {
-        let title = fold(command.title);
+        let title = format!(
+            "{} {}",
+            fold(command.title),
+            fold(crate::tr!(command.title))
+        );
         let aliases = fold(command.aliases);
         let score = terms.iter().try_fold(0, |score, term| {
             let cost = if title.split_whitespace().any(|word| word.starts_with(term)) {
@@ -290,7 +294,7 @@ pub(super) fn menu_item(state: &Rc<Commander>, window: &gtk::ApplicationWindow) 
     if let Some(app) = window.application() {
         app.set_accels_for_action(NAME, &[accelerator.as_str()]);
     }
-    let item = gio::MenuItem::new(Some("Палитра команд…"), Some(NAME));
+    let item = gio::MenuItem::new(Some(crate::tr!("Палитра команд…")), Some(NAME));
     item.set_attribute_value("accel", Some(&accelerator.to_variant()));
     item
 }
@@ -329,7 +333,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         return;
     };
     let dialog = gtk::Dialog::builder()
-        .title("Палитра команд")
+        .title(crate::tr!("Палитра команд"))
         .transient_for(&window)
         .destroy_with_parent(true)
         .modal(true)
@@ -338,17 +342,21 @@ pub(super) fn open(state: &Rc<Commander>) {
         .build();
     let search = gtk::Entry::builder()
         .max_length(4096)
-        .placeholder_text("Команда, вкладка, имя папки или путь")
+        .placeholder_text(crate::tr!("Команда, вкладка, имя папки или путь"))
         .primary_icon_name("system-search-symbolic")
         .build();
-    search.update_property(&[gtk::accessible::Property::Label("Поиск команд и папок")]);
+    search.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Поиск команд и папок"
+    ))]);
 
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::Single)
         .activate_on_single_click(false)
         .build();
     let placeholder = gtk::Label::builder()
-        .label("Совпадений нет. Попробуйте другое название или часть пути.")
+        .label(crate::tr!(
+            "Совпадений нет. Попробуйте другое название или часть пути."
+        ))
         .wrap(true)
         .margin_start(12)
         .margin_end(12)
@@ -358,16 +366,16 @@ pub(super) fn open(state: &Rc<Commander>) {
     list.set_header_func(|row, previous| {
         let section = |row: &gtk::ListBoxRow| {
             if row.has_css_class("pinned-command") {
-                "Закреплённые"
+                crate::tr!("Закреплённые")
             } else if row.has_css_class("palette-destination") {
-                "Папки и вкладки"
+                crate::tr!("Папки и вкладки")
             } else {
-                "Команды"
+                crate::tr!("Команды")
             }
         };
         let heading = section(row);
-        let show =
-            previous.map(section) != Some(heading) && (previous.is_some() || heading != "Команды");
+        let show = previous.map(section) != Some(heading)
+            && (previous.is_some() || heading != crate::tr!("Команды"));
         let label = show.then(|| {
             gtk::Label::builder()
                 .label(heading)
@@ -395,11 +403,11 @@ pub(super) fn open(state: &Rc<Commander>) {
         .visible(false)
         .css_classes(["error"])
         .build();
-    let pin = gtk::Button::with_label("Закрепить");
-    pin.set_tooltip_text(Some(
-        "Закрепить или открепить выбранную команду (Shift+Enter)",
-    ));
-    let run = gtk::Button::with_label("Выполнить");
+    let pin = gtk::Button::with_label(crate::tr!("Закрепить"));
+    pin.set_tooltip_text(Some(crate::tr!(
+        "Закрепить или открепить выбранную команду (Shift+Enter)"
+    )));
+    let run = gtk::Button::with_label(crate::tr!("Выполнить"));
     run.add_css_class("suggested-action");
     let buttons = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -409,7 +417,9 @@ pub(super) fn open(state: &Rc<Commander>) {
     buttons.append(&pin);
     buttons.append(&run);
     let hint = gtk::Label::builder()
-        .label("↑/↓ — выбрать, Enter — открыть или выполнить, Shift+Enter — закрепить команду")
+        .label(crate::tr!(
+            "↑/↓ — выбрать, Enter — открыть или выполнить, Shift+Enter — закрепить команду"
+        ))
         .xalign(0.0)
         .wrap(true)
         .css_classes(["dim-label", "caption"])
@@ -601,7 +611,7 @@ impl Palette {
         };
         match item {
             Item::Command(command) => {
-                content.append(&title(command.title));
+                content.append(&title(crate::tr!(command.title)));
                 if let Some((key, modifiers)) = command.shortcut(state) {
                     let shortcut =
                         gtk::Label::new(Some(&gtk::accelerator_get_label(key, modifiers)));
@@ -630,10 +640,10 @@ impl Palette {
                 content.append(&labels);
                 let source = match item.source {
                     Source::Tab { pane, index } => {
-                        format!("{}, вкладка {}", state.panes[pane].name, index + 1)
+                        crate::trf!("{}, вкладка {}", state.panes[pane].name, index + 1)
                     }
-                    Source::Favorite => "Избранное".into(),
-                    Source::History => "История".into(),
+                    Source::Favorite => crate::tr!("Избранное").into(),
+                    Source::History => crate::tr!("История").into(),
                 };
                 let label = gtk::Label::new(Some(&source));
                 label.add_css_class("dim-label");
@@ -691,17 +701,17 @@ impl Palette {
         self.run.set_sensitive(selected.is_some());
         self.run
             .set_label(if matches!(selected, Some(Item::Destination(_))) {
-                "Перейти"
+                crate::tr!("Перейти")
             } else {
-                "Выполнить"
+                crate::tr!("Выполнить")
             });
         let command = selected.and_then(Item::command);
         self.pin.set_sensitive(command.is_some());
         let pinned = command.is_some_and(|command| self.pins.borrow().contains(&command.id));
         self.pin.set_label(if pinned {
-            "Открепить"
+            crate::tr!("Открепить")
         } else {
-            "Закрепить"
+            crate::tr!("Закрепить")
         });
     }
 
@@ -729,8 +739,9 @@ impl Palette {
         settings.set_pinned_commands((!value.is_empty()).then_some(&value));
         if let Err(error) = settings.save() {
             settings.set_pinned_commands(previous.as_deref());
-            self.message(Some(&format!(
-                "Не удалось сохранить закреплённые команды: {error}"
+            self.message(Some(&crate::trf!(
+                "Не удалось сохранить закреплённые команды: {error}",
+                error = error
             )));
             return;
         }
@@ -747,7 +758,9 @@ impl Palette {
         match item {
             Item::Command(command) => {
                 if !command.can_run(&state) {
-                    self.message(Some("Команда недоступна для текущей панели или выделения."));
+                    self.message(Some(crate::tr!(
+                        "Команда недоступна для текущей панели или выделения."
+                    )));
                     return;
                 }
                 dialog.close();
@@ -759,19 +772,23 @@ impl Palette {
 
     fn jump(&self, state: &Rc<Commander>, dialog: &gtk::Dialog, item: &Destination) {
         if !state.can_navigate() {
-            self.message(Some(
-                "Дождитесь завершения текущей операции и повторите переход.",
-            ));
+            self.message(Some(crate::tr!(
+                "Дождитесь завершения текущей операции и повторите переход."
+            )));
             return;
         }
         match item.source {
             Source::Tab { pane, index } => {
                 if state.panes[pane].loading.get() {
-                    self.message(Some("Дождитесь загрузки панели и повторите переход."));
+                    self.message(Some(crate::tr!(
+                        "Дождитесь загрузки панели и повторите переход."
+                    )));
                     return;
                 }
                 if state.preferences.tab_locations(pane).get(index) != Some(&item.location) {
-                    self.message(Some("Вкладка изменилась. Откройте палитру заново."));
+                    self.message(Some(crate::tr!(
+                        "Вкладка изменилась. Откройте палитру заново."
+                    )));
                     return;
                 }
                 dialog.close();

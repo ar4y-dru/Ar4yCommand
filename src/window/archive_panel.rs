@@ -23,13 +23,21 @@ pub(super) fn open(state: &Rc<Commander>, i: usize, path: PathBuf, identity: Fil
         state.set_loading(i, false);
         match result {
             Ok(Ok(index)) => {
-                state.set_status("Архив только для чтения. F3 — просмотр, F5 — извлечение.");
+                state.set_status(crate::tr!(
+                    "Архив только для чтения. F3 — просмотр, F5 — извлечение."
+                ));
                 state.navigate(i, Location::Archive(index, PathBuf::new()));
             }
-            Ok(Err(error)) => {
-                state.show_error("Не удалось открыть архив", &error.to_string(), true)
-            }
-            Err(_) => state.show_error("Не удалось открыть архив", "Ошибка фонового чтения.", true),
+            Ok(Err(error)) => state.show_error(
+                crate::tr!("Не удалось открыть архив"),
+                &error.to_string(),
+                true,
+            ),
+            Err(_) => state.show_error(
+                crate::tr!("Не удалось открыть архив"),
+                crate::tr!("Ошибка фонового чтения."),
+                true,
+            ),
         }
         if !pane.loading.get() {
             pane.update_info();
@@ -50,12 +58,14 @@ pub(super) fn preview(state: &Rc<Commander>, index: Arc<Index>, member: PathBuf)
         let Some(state) = weak.upgrade() else { return };
         match result {
             Ok(Ok(data)) => context_menu::preview_data(&state, &title, image, data),
-            Ok(Err(error)) => {
-                state.show_error("Просмотр файла из архива", &error.to_string(), true)
-            }
+            Ok(Err(error)) => state.show_error(
+                crate::tr!("Просмотр файла из архива"),
+                &error.to_string(),
+                true,
+            ),
             Err(_) => state.show_error(
-                "Просмотр файла из архива",
-                "Не удалось прочитать файл.",
+                crate::tr!("Просмотр файла из архива"),
+                crate::tr!("Не удалось прочитать файл."),
                 true,
             ),
         }
@@ -65,7 +75,9 @@ pub(super) fn preview(state: &Rc<Commander>, index: Arc<Index>, member: PathBuf)
 pub(super) fn confirm_copy(state: &Rc<Commander>, i: usize, current: &Location) {
     let peer = &state.panes[1 - i];
     let Some(target) = peer.local_dir().filter(|_| !peer.loading.get()) else {
-        state.set_status("Для извлечения откройте локальную папку в соседней панели.");
+        state.set_status(crate::tr!(
+            "Для извлечения откройте локальную папку в соседней панели."
+        ));
         return;
     };
     let entries = state.panes[i].selected_entries();
@@ -74,7 +86,9 @@ pub(super) fn confirm_copy(state: &Rc<Commander>, i: usize, current: &Location) 
             .iter()
             .any(|e| !matches!(e.kind, Kind::File | Kind::Directory))
     {
-        state.set_status("Выделите файлы или папки. Ссылки и специальные файлы не извлекаются.");
+        state.set_status(crate::tr!(
+            "Выделите файлы или папки. Ссылки и специальные файлы не извлекаются."
+        ));
         return;
     }
     let directory = match DirectoryIdentity::from_path(&target) {
@@ -87,9 +101,9 @@ pub(super) fn confirm_copy(state: &Rc<Commander>, i: usize, current: &Location) 
     let name = if entries.len() == 1 {
         entries[0].name.clone()
     } else {
-        format!("объектов: {}", entries.len())
+        crate::trf!("объектов: {}", entries.len())
     };
-    let detail = format!(
+    let detail = crate::trf!(
         "Из архива: {}\nКуда: {}\nПрограмма не заменит совпадающие файлы.",
         current.label(),
         path_label(&target)
@@ -101,9 +115,9 @@ pub(super) fn confirm_copy(state: &Rc<Commander>, i: usize, current: &Location) 
         .collect();
     let weak = Rc::downgrade(state);
     state.confirm(
-        &format!("Извлечь — {name}?"),
+        &crate::trf!("Извлечь — {name}?", name = name),
         &detail,
-        "Извлечь",
+        crate::tr!("Извлечь"),
         false,
         true,
         move || {
@@ -147,7 +161,9 @@ pub(super) fn copy(
                         CopyChoice::Skip => return Ok(false),
                         CopyChoice::Cancel => return Err(ErrorKind::Interrupted.into()),
                         CopyChoice::Replace => {
-                            return Err(Error::other("При извлечении нельзя заменить файл."));
+                            return Err(Error::other(crate::tr!(
+                                "При извлечении нельзя заменить файл."
+                            )));
                         }
                     }
                 }

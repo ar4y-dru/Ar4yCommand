@@ -2,7 +2,7 @@ use super::*;
 
 fn roots(state: &Commander) -> Option<[Location; 2]> {
     if !state.can_navigate() || state.panes.iter().any(|pane| pane.loading.get()) {
-        state.set_status("Дождитесь загрузки обеих папок.");
+        state.set_status(crate::tr!("Дождитесь загрузки обеих папок."));
         return None;
     }
     let [Some(a), Some(b)] = state
@@ -10,7 +10,7 @@ fn roots(state: &Commander) -> Option<[Location; 2]> {
         .each_ref()
         .map(|pane| pane.location.borrow().clone().filter(eligible))
     else {
-        state.set_status("Откройте две папки на диске, SMB или SFTP.");
+        state.set_status(crate::tr!("Откройте две локальные или сетевые папки."));
         return None;
     };
     Some([a, b])
@@ -28,7 +28,9 @@ fn validate(roots: &[Location; 2]) -> Result<(), String> {
         a.equal(&b) || a.has_prefix(&b) || b.has_prefix(&a)
     };
     if overlap {
-        return Err("Папки должны быть разными и не находиться одна внутри другой.".into());
+        return Err(
+            crate::tr!("Папки должны быть разными и не находиться одна внутри другой.").into(),
+        );
     }
     Ok(())
 }
@@ -63,18 +65,19 @@ fn prepare(
         compare_remote(roots, hash, cancel)
     };
     if diffs.len() > LIMIT {
-        return Err(format!(
-            "Более {LIMIT} различий. Выберите меньшую подпапку для полного предпросмотра."
+        return Err(crate::trf!(
+            "Более {LIMIT} различий. Выберите меньшую подпапку для полного предпросмотра.",
+            LIMIT = LIMIT
         ));
     }
     let mut rows = Vec::new();
     for (name, diff) in diffs {
         if stop.load(Ordering::Relaxed) || cancel.is_cancelled() {
-            return Err("Сравнение отменено.".into());
+            return Err(crate::tr!("Сравнение отменено.").into());
         }
         let mut row = Row {
             name: name.clone(),
-            action: "Пропуск",
+            action: crate::tr!("Пропуск"),
             task: None,
             replaces: false,
         };
@@ -82,18 +85,18 @@ fn prepare(
             name.iter()
                 .any(|part| pattern.is_match(&part.to_string_lossy()))
         }) {
-            row.action = "Исключено";
+            row.action = crate::tr!("Исключено");
         } else if diff == Difference::Unreadable {
-            row.action = "Ошибка чтения";
+            row.action = crate::tr!("Ошибка чтения");
         } else if diff == Difference::Changed && roots.iter().any(Location::is_transfer_remote) {
-            row.action = "Конфликт в сети";
+            row.action = crate::tr!("Конфликт в сети");
         } else {
             let side = match (diff, mode) {
                 (Difference::Left, Mode::Left) | (Difference::Right, Mode::Right) => None,
                 (Difference::Left, _) | (_, Mode::Right) => Some(0),
                 (Difference::Right, _) | (_, Mode::Left) => Some(1),
                 (Difference::Changed, Mode::Both) => {
-                    row.action = "Конфликт";
+                    row.action = crate::tr!("Конфликт");
                     let [a, b] = roots.each_ref().map(|r| {
                         fs::symlink_metadata(r.local_path()?.join(&name))
                             .ok()?
@@ -109,7 +112,7 @@ fn prepare(
                 _ => None,
             };
             if let Some(from) = side {
-                row.action = "Недоступно";
+                row.action = crate::tr!("Недоступно");
                 if let Some(mut item) = plan(roots, &name, diff, from, cancel) {
                     row.replaces = diff == Difference::Changed;
                     if let Job::Copy { intent, .. } = &mut item.job {
@@ -118,10 +121,10 @@ fn prepare(
                         }
                     }
                     row.action = match (from, row.replaces) {
-                        (0, true) => "→ Заменить справа",
-                        (0, false) => "→ Добавить справа",
-                        (_, true) => "← Заменить слева",
-                        _ => "← Добавить слева",
+                        (0, true) => crate::tr!("→ Заменить справа"),
+                        (0, false) => crate::tr!("→ Добавить справа"),
+                        (_, true) => crate::tr!("← Заменить слева"),
+                        _ => crate::tr!("← Добавить слева"),
                     };
                     row.task = Some(QueuedCopy {
                         label: format!("{} → {}", item.source.0.label(), item.target),
@@ -149,7 +152,7 @@ fn batch(tasks: Vec<QueuedCopy>) -> Vec<QueuedCopy> {
                 if matches!(&last.job,Job::Copy{target:t,directory:d,intent:files::CopyIntent::Compared(None)} if t==target&&d==directory)
                 {
                     last.items.extend(task.items);
-                    last.label = format!(
+                    last.label = crate::trf!(
                         "Синхронизация: {} → {}",
                         last.items.len(),
                         path_label(target)
@@ -170,22 +173,25 @@ pub(in crate::window) fn synchronize(state: &Rc<Commander>) {
     let weak = Rc::downgrade(state);
     glib::spawn_future_local(async move {
         let dialog = gtk::Dialog::builder()
-            .title("Синхронизация папок")
+            .title(crate::tr!("Синхронизация папок"))
             .transient_for(&parent)
             .modal(true)
             .default_width(760)
             .default_height(510)
             .build();
-        dialog.add_button("Закрыть", gtk::ResponseType::Close);
-        let refresh = dialog.add_button("Сравнить", gtk::ResponseType::Apply);
-        let apply = dialog.add_button("Синхронизировать", gtk::ResponseType::Accept);
+        dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
+        let refresh = dialog.add_button(crate::tr!("Сравнить"), gtk::ResponseType::Apply);
+        let apply = dialog.add_button(crate::tr!("Синхронизировать"), gtk::ResponseType::Accept);
         apply.add_css_class("suggested-action");
         let body = dialog.content_area();
         body.set_spacing(8);
         body.set_margin_start(14);
         body.set_margin_end(14);
         body.set_margin_top(12);
-        for (caption, folder) in ["Слева", "Справа"].iter().zip(&roots) {
+        for (caption, folder) in [crate::tr!("Слева"), crate::tr!("Справа")]
+            .iter()
+            .zip(&roots)
+        {
             body.append(
                 &gtk::Label::builder()
                     .xalign(0.0)
@@ -197,18 +203,22 @@ pub(in crate::window) fn synchronize(state: &Rc<Commander>) {
         }
         let tools = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let mode = gtk::DropDown::from_strings(&[
-            "↔ В обе стороны, новые версии",
-            "→ Слева направо",
-            "← Справа налево",
+            crate::tr!("↔ В обе стороны, новые версии"),
+            crate::tr!("→ Слева направо"),
+            crate::tr!("← Справа налево"),
         ]);
-        let sha = gtk::CheckButton::with_label("Сравнить по SHA-256");
+        let sha = gtk::CheckButton::with_label(crate::tr!("Сравнить по SHA-256"));
         sha.set_active(true);
         tools.append(&mode);
         tools.append(&sha);
         body.append(&tools);
         let exclude = gtk::Entry::builder()
-            .placeholder_text("Исключить строки по имени, например *.tmp; .git")
-            .tooltip_text("Маски действуют на строки плана. Новая папка копируется целиком.")
+            .placeholder_text(crate::tr!(
+                "Исключить строки по имени, например *.tmp; .git"
+            ))
+            .tooltip_text(crate::tr!(
+                "Маски действуют на строки плана. Новая папка копируется целиком."
+            ))
             .build();
         body.append(&exclude);
         let status = gtk::Label::builder().xalign(0.0).wrap(true).build();
@@ -224,7 +234,9 @@ pub(in crate::window) fn synchronize(state: &Rc<Commander>) {
             &gtk::Label::builder()
                 .xalign(0.0)
                 .wrap(true)
-                .label("Удаления нет. Новые папки копируются целиком. Конфликты пропускаются.")
+                .label(crate::tr!(
+                    "Удаления нет. Новые папки копируются целиком. Конфликты пропускаются."
+                ))
                 .build(),
         );
         let stop = Arc::new(AtomicBool::new(false));
@@ -246,7 +258,7 @@ pub(in crate::window) fn synchronize(state: &Rc<Commander>) {
             let status = status.clone();
             move || {
                 apply.set_sensitive(false);
-                status.set_text("Параметры изменились. Нажмите «Сравнить».");
+                status.set_text(crate::tr!("Параметры изменились. Нажмите «Сравнить»."));
             }
         };
         let changed = invalidate.clone();
@@ -263,7 +275,7 @@ pub(in crate::window) fn synchronize(state: &Rc<Commander>) {
             refresh.set_sensitive(false);
             tools.set_sensitive(false);
             exclude.set_sensitive(false);
-            status.set_text("Сравнение папок…");
+            status.set_text(crate::tr!("Сравнение папок…"));
             let (paths, halt, token) = (roots.clone(), stop.clone(), cancel.clone());
             let direction = match mode.selected() {
                 1 => Mode::Right,
@@ -315,15 +327,16 @@ pub(in crate::window) fn synchronize(state: &Rc<Commander>) {
                             selected.push((check, task, row.replaces));
                         }
                     }
-                    status.set_text(&format!(
+                    status.set_text(&crate::trf!(
                         "Различий: {total}. Доступно для копирования: {}. Пропущено: {}.",
                         selected.len(),
-                        total - selected.len()
+                        total - selected.len(),
+                        total = total
                     ));
                     apply.set_sensitive(!selected.is_empty());
                 }
                 Ok(Err(message)) => status.set_text(&message),
-                Err(_) => status.set_text("Сравнение прервалось."),
+                Err(_) => status.set_text(crate::tr!("Сравнение прервалось.")),
             }
             loop {
                 match dialog.run_future().await {
@@ -343,26 +356,28 @@ pub(in crate::window) fn synchronize(state: &Rc<Commander>) {
                             })
                             .collect();
                         if tasks.is_empty() {
-                            status.set_text("Отметьте хотя бы одну строку.");
+                            status.set_text(crate::tr!("Отметьте хотя бы одну строку."));
                             continue;
                         }
                         let count = tasks.len();
                         let tasks = batch(tasks);
                         if tasks.len() + state.copy_queue.borrow().len() > copy_queue::MAX_PENDING {
-                            status.set_text("Слишком много заданий. Снимите часть отметок или освободите очередь.");
+                            status.set_text(crate::tr!("Слишком много заданий. Снимите часть отметок или освободите очередь."));
                             continue;
                         }
                         let confirm = gtk::MessageDialog::builder()
-                            .title("Подтверждение синхронизации")
+                            .title(crate::tr!("Подтверждение синхронизации"))
                             .transient_for(&dialog)
                             .modal(true)
-                            .text("Применить отмеченные изменения?")
-                            .secondary_text(format!(
-                                "Объектов: {count}. Из них с заменой: {changes}. Удаления нет."
+                            .text(crate::tr!("Применить отмеченные изменения?"))
+                            .secondary_text(crate::trf!(
+                                "Объектов: {count}. Из них с заменой: {changes}. Удаления нет.",
+                                count = count,
+                                changes = changes
                             ))
                             .build();
-                        confirm.add_button("Отмена", gtk::ResponseType::Cancel);
-                        confirm.add_button("В очередь", gtk::ResponseType::Accept);
+                        confirm.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
+                        confirm.add_button(crate::tr!("В очередь"), gtk::ResponseType::Accept);
                         confirm.set_default_response(gtk::ResponseType::Cancel);
                         let answer = confirm.run_future().await;
                         confirm.close();
@@ -386,18 +401,21 @@ pub(in crate::window) fn synchronize(state: &Rc<Commander>) {
 fn snapshot(roots: [Location; 2], name: &str) -> Result<QueuedCopy, String> {
     validate(&roots)?;
     let [source, target] = roots;
-    let parent = source
-        .parent()
-        .ok_or("Для копии выберите отдельную папку, не корень диска.")?;
-    let basename = source.file().basename().ok_or("У папки нет имени.")?;
+    let parent = source.parent().ok_or(crate::tr!(
+        "Для копии выберите отдельную папку, не корень диска."
+    ))?;
+    let basename = source
+        .file()
+        .basename()
+        .ok_or(crate::tr!("У папки нет имени."))?;
     if source
         .file()
         .query_file_type(NO_LINKS, gio::Cancellable::NONE)
         != gio::FileType::Directory
     {
-        return Err("Источник должен быть папкой.".into());
+        return Err(crate::tr!("Источник должен быть папкой.").into());
     }
-    let folder = child(&target, Path::new(name)).ok_or("Недопустимый путь.")?;
+    let folder = child(&target, Path::new(name)).ok_or(crate::tr!("Недопустимый путь."))?;
     folder
         .file()
         .make_directory(gio::Cancellable::NONE)
@@ -410,9 +428,11 @@ fn snapshot(roots: [Location; 2], name: &str) -> Result<QueuedCopy, String> {
         &gio::Cancellable::new(),
     )
     .filter(|item| item.source.0.file().equal(&source.file()))
-    .ok_or("Не удалось подготовить копию. Проверьте доступ к обеим папкам.")?;
+    .ok_or(crate::tr!(
+        "Не удалось подготовить копию. Проверьте доступ к обеим папкам."
+    ))?;
     Ok(QueuedCopy {
-        label: format!("Резервная копия {} → {}", source.label(), folder.label()),
+        label: crate::trf!("Резервная копия {} → {}", source.label(), folder.label()),
         job: item.job,
         items: vec![item.source],
     })
@@ -427,7 +447,7 @@ pub(in crate::window) fn backup(state: &Rc<Commander>) {
         return;
     };
     let name = format!("Backup-{time}-{}", &glib::uuid_string_random()[..8]);
-    let detail = format!(
+    let detail = crate::trf!(
         "Источник: {}\nНазначение: {}/{}\nКопируется вся активная папка. Предыдущие копии сохранятся.",
         roots[0].label(),
         roots[1].label(),
@@ -435,9 +455,9 @@ pub(in crate::window) fn backup(state: &Rc<Commander>) {
     );
     let weak = Rc::downgrade(state);
     state.confirm(
-        "Создать резервную копию папки?",
+        crate::tr!("Создать резервную копию папки?"),
         &detail,
-        "Создать",
+        crate::tr!("Создать"),
         false,
         true,
         move || {
@@ -448,7 +468,7 @@ pub(in crate::window) fn backup(state: &Rc<Commander>) {
             let task = state.clone();
             state.queue_task(async move {
                 if task.copy_queue.borrow().len() >= copy_queue::MAX_PENDING {
-                    task.set_status("Очередь заполнена.");
+                    task.set_status(crate::tr!("Очередь заполнена."));
                     return;
                 }
                 match gio::spawn_blocking(move || snapshot(paths, &folder)).await {
@@ -457,10 +477,14 @@ pub(in crate::window) fn backup(state: &Rc<Commander>) {
                             task.start_next_copy().await;
                         }
                     }
-                    Ok(Err(error)) => {
-                        task.show_error("Не удалось создать резервную копию", &error, true)
+                    Ok(Err(error)) => task.show_error(
+                        crate::tr!("Не удалось создать резервную копию"),
+                        &error,
+                        true,
+                    ),
+                    Err(_) => {
+                        task.set_status(crate::tr!("Не удалось подготовить резервную копию."))
                     }
-                    Err(_) => task.set_status("Не удалось подготовить резервную копию."),
                 }
             });
         },

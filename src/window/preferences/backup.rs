@@ -26,8 +26,8 @@ pub(super) fn add_menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow, m
     let section = gio::Menu::new();
     let busy = Rc::new(Cell::new(false));
     for (id, label, saving) in [
-        ("export-settings", EXPORT, true),
-        ("import-settings", IMPORT, false),
+        ("export-settings", crate::tr!(EXPORT), true),
+        ("import-settings", crate::tr!(IMPORT), false),
     ] {
         let action = gio::SimpleAction::new(id, None);
         let weak = Rc::downgrade(state);
@@ -58,15 +58,17 @@ pub(super) fn add_menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow, m
 async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     let prompt = prompt(
         window,
-        EXPORT,
-        "Сохранить копию настроек",
-        "Копия сохранит оформление, раскладку окна, поведение, сочетания клавиш, избранное, рабочие наборы, закреплённые команды и шаблоны поиска. История не сохраняется.",
+        crate::tr!(EXPORT),
+        crate::tr!("Сохранить копию настроек"),
+        crate::tr!(
+            "Копия сохранит оформление, раскладку окна, поведение, сочетания клавиш, избранное, рабочие наборы, закреплённые команды и шаблоны поиска. История не сохраняется."
+        ),
     );
     let options = options_box(&prompt);
-    let network = choice(&options, "Включить сетевые адреса", None);
+    let network = choice(&options, crate::tr!("Включить сетевые адреса"), None);
     let passwords = choice(
         &options,
-        "Включить пароли избранных подключений",
+        crate::tr!("Включить пароли избранных подключений"),
         Some(&network),
     );
     let vault_path = weak.upgrade().and_then(|state| {
@@ -77,12 +79,12 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     });
     let vault = choice(
         &options,
-        "Включить всю базу KeePass, включая записи других приложений",
+        crate::tr!("Включить всю базу KeePass, включая записи других приложений"),
         Some(&network),
     );
     vault.set_visible(vault_path.is_some());
     if vault_path.is_some() {
-        passwords.set_label(Some("Включить пароли из Secret Service"));
+        passwords.set_label(Some(crate::tr!("Включить пароли из Secret Service")));
         let other = passwords.clone();
         vault.connect_toggled(move |vault| {
             if vault.is_active() {
@@ -96,9 +98,11 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
             }
         });
     }
-    passwords.set_tooltip_text(Some("Копия будет зашифрована отдельным паролем."));
+    passwords.set_tooltip_text(Some(crate::tr!(
+        "Копия будет зашифрована отдельным паролем."
+    )));
     prompt
-        .add_button("Выбрать файл…", gtk::ResponseType::Accept)
+        .add_button(crate::tr!("Выбрать файл…"), gtk::ResponseType::Accept)
         .add_css_class("suggested-action");
     prompt.set_default_response(gtk::ResponseType::Accept);
     let response = prompt.run_future().await;
@@ -111,14 +115,28 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     let path = match choose_file(window, gtk::FileChooserAction::Save, include_passwords).await {
         Ok(Some(path)) => path,
         Ok(None) => return,
-        Err(error) => return failure(window, EXPORT, "Не удалось сохранить копию", &error),
+        Err(error) => {
+            return failure(
+                window,
+                crate::tr!(EXPORT),
+                crate::tr!("Не удалось сохранить копию"),
+                &error,
+            );
+        }
     };
     let Some(state) = weak.upgrade() else { return };
     let preferences = &state.preferences;
     let layout = preferences.window_layout(window, &state.panes);
     let data = match preferences.settings.export_backup(layout, include_network) {
         Ok(data) => data,
-        Err(error) => return failure(window, EXPORT, "Не удалось сохранить копию", &error),
+        Err(error) => {
+            return failure(
+                window,
+                crate::tr!(EXPORT),
+                crate::tr!("Не удалось сохранить копию"),
+                &error,
+            );
+        }
     };
     if vault.is_active() {
         let Some(source) = vault_path else {
@@ -132,7 +150,14 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         {
             Ok(Some(access)) => access,
             Ok(None) => return,
-            Err(e) => return failure(window, EXPORT, "Не удалось открыть базу", &e),
+            Err(e) => {
+                return failure(
+                    window,
+                    crate::tr!(EXPORT),
+                    crate::tr!("Не удалось открыть базу"),
+                    &e,
+                );
+            }
         };
         let Some(passphrase) = ask_passphrase(window, true).await else {
             return;
@@ -142,16 +167,23 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
             SettingsBackup::write(&path, &bytes)
         })
         .await
-        .unwrap_or_else(|_| Err(io::Error::other("Сбой экспорта.")));
+        .unwrap_or_else(|_| Err(io::Error::other(crate::tr!("Сбой экспорта."))));
         match result {
             Ok(()) => message(
                 window,
-                EXPORT,
-                "Зашифрованная копия сохранена",
-                "Настройки, сетевые адреса, база KeePass и выбранный keyfile защищены отдельным паролем резервной копии.",
+                crate::tr!(EXPORT),
+                crate::tr!("Зашифрованная копия сохранена"),
+                crate::tr!(
+                    "Настройки, сетевые адреса, база KeePass и выбранный keyfile защищены отдельным паролем резервной копии."
+                ),
                 gtk::MessageType::Info,
             ),
-            Err(error) => failure(window, EXPORT, "Не удалось сохранить копию", &error),
+            Err(error) => failure(
+                window,
+                crate::tr!(EXPORT),
+                crate::tr!("Не удалось сохранить копию"),
+                &error,
+            ),
         }
         return;
     }
@@ -161,7 +193,14 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     let encryption = if include_passwords {
         let scope = match SettingsBackup::from_bytes(data.as_bytes()) {
             Ok(backup) => backup.password_scope(),
-            Err(error) => return failure(window, EXPORT, "Не удалось сохранить копию", &error),
+            Err(error) => {
+                return failure(
+                    window,
+                    crate::tr!(EXPORT),
+                    crate::tr!("Не удалось сохранить копию"),
+                    &error,
+                );
+            }
         };
         let Some(passphrase) = ask_passphrase(window, true).await else {
             return;
@@ -171,13 +210,22 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
             Ok(_) => {
                 return message(
                     window,
-                    EXPORT,
-                    "Сохранённые пароли не найдены",
-                    "Для избранных серверов нет постоянно сохранённых паролей. Можно создать копию без паролей.",
+                    crate::tr!(EXPORT),
+                    crate::tr!("Сохранённые пароли не найдены"),
+                    crate::tr!(
+                        "Для избранных серверов нет постоянно сохранённых паролей. Можно создать копию без паролей."
+                    ),
                     gtk::MessageType::Warning,
                 );
             }
-            Err(error) => return failure(window, EXPORT, "Не удалось сохранить копию", &error),
+            Err(error) => {
+                return failure(
+                    window,
+                    crate::tr!(EXPORT),
+                    crate::tr!("Не удалось сохранить копию"),
+                    &error,
+                );
+            }
         };
         count = records.len();
         Some((passphrase, records))
@@ -196,27 +244,36 @@ async fn export(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         }
     })
     .await
-    .unwrap_or_else(|_| Err(io::Error::other("Не удалось записать файл.")));
+    .unwrap_or_else(|_| Err(io::Error::other(crate::tr!("Не удалось записать файл."))));
     if weak.upgrade().is_none() {
         return;
     }
     match result {
         Ok(()) => message(
             window,
-            EXPORT,
+            crate::tr!(EXPORT),
             if include_passwords {
-                "Зашифрованная копия сохранена"
+                crate::tr!("Зашифрованная копия сохранена")
             } else {
-                "Копия настроек сохранена"
+                crate::tr!("Копия настроек сохранена")
             },
             &if include_passwords {
-                format!("Паролей в копии: {count}.\n{label}")
+                crate::trf!(
+                    "Паролей в копии: {count}.\n{label}",
+                    count = count,
+                    label = label
+                )
             } else {
                 label
             },
             gtk::MessageType::Info,
         ),
-        Err(error) => failure(window, EXPORT, "Не удалось сохранить копию", &error),
+        Err(error) => failure(
+            window,
+            crate::tr!(EXPORT),
+            crate::tr!("Не удалось сохранить копию"),
+            &error,
+        ),
     }
 }
 
@@ -224,17 +281,31 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     let path = match choose_file(window, gtk::FileChooserAction::Open, false).await {
         Ok(Some(path)) => path,
         Ok(None) => return,
-        Err(error) => return failure(window, IMPORT, "Не удалось прочитать копию", &error),
+        Err(error) => {
+            return failure(
+                window,
+                crate::tr!(IMPORT),
+                crate::tr!("Не удалось прочитать копию"),
+                &error,
+            );
+        }
     };
     let result = gio::spawn_blocking(move || SettingsBackup::read_bytes(&path))
         .await
-        .unwrap_or_else(|_| Err(io::Error::other("Не удалось открыть файл.")));
+        .unwrap_or_else(|_| Err(io::Error::other(crate::tr!("Не удалось открыть файл."))));
     if weak.upgrade().is_none() {
         return;
     }
     let data = match result {
         Ok(data) => data,
-        Err(error) => return failure(window, IMPORT, "Не удалось прочитать копию", &error),
+        Err(error) => {
+            return failure(
+                window,
+                crate::tr!(IMPORT),
+                crate::tr!("Не удалось прочитать копию"),
+                &error,
+            );
+        }
     };
     let mut vault = None;
     let (backup, passwords) = if EncryptedBackup::has_vault(&data) {
@@ -243,14 +314,19 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         };
         let result = gio::spawn_blocking(move || EncryptedBackup::open_vault(&data, &passphrase))
             .await
-            .unwrap_or_else(|_| Err(io::Error::other("Сбой чтения копии.")));
+            .unwrap_or_else(|_| Err(io::Error::other(crate::tr!("Сбой чтения копии."))));
         if weak.upgrade().is_none() {
             return;
         }
         let opened = match result {
             Ok(opened) => opened,
             Err(error) => {
-                return failure(window, IMPORT, "Не удалось открыть копию KeePass", &error);
+                return failure(
+                    window,
+                    crate::tr!(IMPORT),
+                    crate::tr!("Не удалось открыть копию KeePass"),
+                    &error,
+                );
             }
         };
         let (profile, master, keyfile, bytes) = opened.into_parts();
@@ -262,8 +338,8 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
             Err(error) => {
                 return failure(
                     window,
-                    IMPORT,
-                    "Не удалось прочитать настройки копии",
+                    crate::tr!(IMPORT),
+                    crate::tr!("Не удалось прочитать настройки копии"),
                     &error,
                 );
             }
@@ -274,43 +350,59 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         };
         let result = gio::spawn_blocking(move || EncryptedBackup::open(&data, &passphrase))
             .await
-            .unwrap_or_else(|_| Err(io::Error::other("Не удалось открыть копию.")));
+            .unwrap_or_else(|_| Err(io::Error::other(crate::tr!("Не удалось открыть копию."))));
         if weak.upgrade().is_none() {
             return;
         }
         let result = result.and_then(|(settings, passwords)| {
             let backup = SettingsBackup::from_bytes(settings.as_bytes())?;
             if !backup.password_scope().validates(&passwords) {
-                return Err(io::Error::other(
-                    "В копии есть недопустимые записи паролей.",
-                ));
+                return Err(io::Error::other(crate::tr!(
+                    "В копии есть недопустимые записи паролей."
+                )));
             }
             Ok((backup, passwords))
         });
         match result {
             Ok(value) => value,
-            Err(error) => return failure(window, IMPORT, "Не удалось прочитать копию", &error),
+            Err(error) => {
+                return failure(
+                    window,
+                    crate::tr!(IMPORT),
+                    crate::tr!("Не удалось прочитать копию"),
+                    &error,
+                );
+            }
         }
     } else {
         match SettingsBackup::from_bytes(&data) {
             Ok(backup) => (backup, Vec::new()),
-            Err(error) => return failure(window, IMPORT, "Не удалось прочитать копию", &error),
+            Err(error) => {
+                return failure(
+                    window,
+                    crate::tr!(IMPORT),
+                    crate::tr!("Не удалось прочитать копию"),
+                    &error,
+                );
+            }
         }
     };
     let prompt = prompt(
         window,
-        IMPORT,
-        "Восстановить настройки из копии?",
-        "Копия заменит оформление, раскладку окна, поведение, сочетания клавиш, избранное, рабочие наборы, закреплённые команды и шаблоны поиска. Текущие вкладки, история и очередь не изменятся.",
+        crate::tr!(IMPORT),
+        crate::tr!("Восстановить настройки из копии?"),
+        crate::tr!(
+            "Копия заменит оформление, раскладку окна, поведение, сочетания клавиш, избранное, рабочие наборы, закреплённые команды и шаблоны поиска. Текущие вкладки, история и очередь не изменятся."
+        ),
     );
     let (network, restore) = if backup.includes_network() {
         let options = options_box(&prompt);
         let network = choice(
             &options,
             if vault.is_some() {
-                "Восстановить сетевые адреса и базу KeePass в новый файл"
+                crate::tr!("Восстановить сетевые адреса и базу KeePass в новый файл")
             } else {
-                "Восстановить сетевые адреса"
+                crate::tr!("Восстановить сетевые адреса")
             },
             None,
         );
@@ -318,21 +410,21 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
         let restore = (!passwords.is_empty()).then(|| {
             choice(
                 &options,
-                &format!("Восстановить пароли ({})", passwords.len()),
+                &crate::trf!("Восстановить пароли ({})", passwords.len()),
                 Some(&network),
             )
         });
         if let Some(choice) = &restore {
-            choice.set_tooltip_text(Some(
-                "Пароли, уже сохранённые на этом компьютере, не заменяются.",
-            ));
+            choice.set_tooltip_text(Some(crate::tr!(
+                "Пароли, уже сохранённые на этом компьютере, не заменяются."
+            )));
         }
         (Some(network), restore)
     } else {
         (None, None)
     };
     prompt
-        .add_button("Импортировать", gtk::ResponseType::Accept)
+        .add_button(crate::tr!("Импортировать"), gtk::ResponseType::Accept)
         .add_css_class("destructive-action");
     prompt.set_default_response(gtk::ResponseType::Cancel);
     let response = prompt.run_future().await;
@@ -357,23 +449,47 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
             )
         })
         .await
-        .unwrap_or_else(|_| Err(io::Error::other("Сбой записи базы.")));
+        .unwrap_or_else(|_| Err(io::Error::other(crate::tr!("Сбой записи базы."))));
         let (path, restored_keyfile) = match result {
             Ok(paths) => paths,
-            Err(error) => return failure(window, IMPORT, "Не удалось восстановить базу", &error),
+            Err(error) => {
+                return failure(
+                    window,
+                    crate::tr!(IMPORT),
+                    crate::tr!("Не удалось восстановить базу"),
+                    &error,
+                );
+            }
         };
         if let Err(error) = backup.attach_vault(&path, restored_keyfile.as_deref()) {
-            return failure(window, IMPORT, "Не удалось подключить базу", &error);
+            return failure(
+                window,
+                crate::tr!(IMPORT),
+                crate::tr!("Не удалось подключить базу"),
+                &error,
+            );
         }
         let access = match DatabaseAccess::new(master, restored_keyfile) {
             Ok(access) => access,
-            Err(error) => return failure(window, IMPORT, "Не удалось открыть базу", &error),
+            Err(error) => {
+                return failure(
+                    window,
+                    crate::tr!(IMPORT),
+                    crate::tr!("Не удалось открыть базу"),
+                    &error,
+                );
+            }
         };
         restored = Some((path, access));
     }
     let unique = settings.get(OptionId::Unique);
     if let Err(error) = settings.import_backup(&backup, include_network) {
-        return failure(window, IMPORT, "Не удалось восстановить настройки", &error);
+        return failure(
+            window,
+            crate::tr!(IMPORT),
+            crate::tr!("Не удалось восстановить настройки"),
+            &error,
+        );
     }
     if include_network {
         state.network_credentials.forget_master();
@@ -385,15 +501,18 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     shortcuts::refresh(&state);
     apply(&state);
     preferences.apply_window_layout(window, &state.panes);
-    state.set_status("Настройки восстановлены.");
+    state.set_status(crate::tr!("Настройки восстановлены."));
     let mut detail = if settings.get(OptionId::Unique) == unique {
-        "Настройки уже применены. Перезапуск не нужен."
+        crate::tr!("Настройки уже применены. Перезапуск не нужен.")
     } else {
-        "Настройки применены. Режим одного экземпляра изменится при следующем запуске."
+        crate::tr!("Настройки применены. Режим одного экземпляра изменится при следующем запуске.")
     }
     .to_owned();
     if let Some((path, access)) = &restored {
-        detail.push_str(&format!("\nБаза KeePass подключена: {}", path.display()));
+        detail.push_str(&crate::trf!(
+            "\nБаза KeePass подключена: {}",
+            path.display()
+        ));
         if let Some(keyfile) = access.keyfile() {
             detail.push_str(&format!("\nKeyfile: {}", keyfile.display()));
         }
@@ -403,25 +522,35 @@ async fn import(window: &gtk::ApplicationWindow, weak: &Weak<Commander>) {
     if restore.is_some_and(|choice| choice.is_active()) {
         match restore_passwords(passwords).await {
             Ok(report) => {
-                detail.push_str(&format!(
+                detail.push_str(&crate::trf!(
                     "\nПаролей добавлено: {}. Уже было в хранилище: {}.",
-                    report.added, report.existing
+                    report.added,
+                    report.existing
                 ));
                 if report.failed > 0 {
                     kind = gtk::MessageType::Warning;
-                    detail.push_str(&format!(" Не удалось добавить: {}.", report.failed));
+                    detail.push_str(&crate::trf!(" Не удалось добавить: {}.", report.failed));
                 }
             }
             Err(error) => {
                 kind = gtk::MessageType::Warning;
-                detail.push_str(&format!("\nПароли не восстановлены. {error}"));
+                detail.push_str(&crate::trf!(
+                    "\nПароли не восстановлены. {error}",
+                    error = error
+                ));
             }
         }
     }
     if weak.upgrade().is_none() {
         return;
     }
-    message(window, IMPORT, "Настройки восстановлены", &detail, kind);
+    message(
+        window,
+        crate::tr!(IMPORT),
+        crate::tr!("Настройки восстановлены"),
+        &detail,
+        kind,
+    );
 }
 
 async fn choose_file(
@@ -431,16 +560,19 @@ async fn choose_file(
 ) -> io::Result<Option<PathBuf>> {
     let save = action == gtk::FileChooserAction::Save;
     let (title, accept) = if save {
-        ("Сохранить копию настроек", "Сохранить")
+        (
+            crate::tr!("Сохранить копию настроек"),
+            crate::tr!("Сохранить"),
+        )
     } else {
-        ("Выбрать копию настроек", "Открыть")
+        (crate::tr!("Выбрать копию настроек"), crate::tr!("Открыть"))
     };
     let dialog = gtk::FileChooserDialog::new(
         Some(title),
         Some(parent),
         action,
         &[
-            ("Отмена", gtk::ResponseType::Cancel),
+            (crate::tr!("Отмена"), gtk::ResponseType::Cancel),
             (accept, gtk::ResponseType::Accept),
         ],
     );
@@ -448,7 +580,7 @@ async fn choose_file(
     dialog.set_destroy_with_parent(true);
     dialog.set_default_response(gtk::ResponseType::Accept);
     let backups = gtk::FileFilter::new();
-    backups.set_name(Some("Копии настроек"));
+    backups.set_name(Some(crate::tr!("Копии настроек")));
     if !save || !encrypted {
         backups.add_pattern("*.ini");
     }
@@ -457,7 +589,7 @@ async fn choose_file(
     }
     dialog.add_filter(&backups);
     let all = gtk::FileFilter::new();
-    all.set_name(Some("Все файлы"));
+    all.set_name(Some(crate::tr!("Все файлы")));
     all.add_pattern("*");
     dialog.add_filter(&all);
     if save {
@@ -475,7 +607,7 @@ async fn choose_file(
     }
     file.and_then(|file| file.path())
         .map(Some)
-        .ok_or_else(|| io::Error::other("Выберите файл на локальном диске."))
+        .ok_or_else(|| io::Error::other(crate::tr!("Выберите файл на локальном диске.")))
 }
 
 fn prompt(
@@ -492,7 +624,7 @@ fn prompt(
         .text(text)
         .secondary_text(detail)
         .build();
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
     dialog
 }
 
@@ -531,15 +663,17 @@ async fn ask_passphrase(
 ) -> Option<Zeroizing<String>> {
     let (title, detail, accept) = if saving {
         (
-            "Защитить копию паролем",
-            "Придумайте отдельный пароль из 12 или более символов. Без него копию нельзя открыть.",
-            "Зашифровать",
+            crate::tr!("Защитить копию паролем"),
+            crate::tr!(
+                "Придумайте отдельный пароль из 12 или более символов. Без него копию нельзя открыть."
+            ),
+            crate::tr!("Зашифровать"),
         )
     } else {
         (
-            "Открыть зашифрованную копию",
-            "Введите пароль, который задали при экспорте.",
-            "Расшифровать",
+            crate::tr!("Открыть зашифрованную копию"),
+            crate::tr!("Введите пароль, который задали при экспорте."),
+            crate::tr!("Расшифровать"),
         )
     };
     let dialog = prompt(window, title, title, detail);
@@ -553,8 +687,8 @@ async fn ask_passphrase(
         content.append(&entry);
         entry
     };
-    let first = field("Пароль копии");
-    let confirmation = saving.then(|| field("Повторите пароль копии"));
+    let first = field(crate::tr!("Пароль копии"));
+    let confirmation = saving.then(|| field(crate::tr!("Повторите пароль копии")));
     let feedback = gtk::Label::builder().wrap(true).xalign(0.0).build();
     feedback.add_css_class("error");
     feedback.set_visible(false);
@@ -570,14 +704,14 @@ async fn ask_passphrase(
         }
         let password = first.text();
         let problem = if password.is_empty() || password.len() > 1024 {
-            "Введите пароль длиной до 1024 байтов."
+            crate::tr!("Введите пароль длиной до 1024 байтов.")
         } else if saving && password.chars().count() < 12 {
-            "Введите не менее 12 символов."
+            crate::tr!("Введите не менее 12 символов.")
         } else if confirmation
             .as_ref()
             .is_some_and(|entry| entry.text() != password)
         {
-            "Пароли не совпадают."
+            crate::tr!("Пароли не совпадают.")
         } else {
             break Some(Zeroizing::new(password.to_string()));
         };
@@ -618,7 +752,7 @@ fn message(
         .secondary_text(detail)
         .message_type(kind)
         .build();
-    dialog.add_button("Готово", gtk::ResponseType::Close);
+    dialog.add_button(crate::tr!("Готово"), gtk::ResponseType::Close);
     dialog.set_default_response(gtk::ResponseType::Close);
     dialog.connect_response(|dialog, _| dialog.close());
     dialog.present();

@@ -373,7 +373,7 @@ fn compare(roots: [PathBuf; 2], contents: bool, cancel: &AtomicBool) -> Vec<(Pat
 
 pub(super) fn open(state: &Rc<Commander>) {
     if state.panes.iter().any(|pane| pane.loading.get()) {
-        state.set_status("Дождитесь загрузки обеих папок.");
+        state.set_status(crate::tr!("Дождитесь загрузки обеих папок."));
         return;
     }
     let [Some(left), Some(right)] = state
@@ -381,23 +381,23 @@ pub(super) fn open(state: &Rc<Commander>) {
         .each_ref()
         .map(|pane| pane.location.borrow().clone().filter(eligible))
     else {
-        state.set_status(
-            "Для сравнения откройте локальные папки или папки SMB/SFTP в обеих панелях.",
-        );
+        state.set_status(crate::tr!(
+            "Для сравнения откройте локальные папки или сетевые расположения в обеих панелях."
+        ));
         return;
     };
     let Some(window) = state.window.upgrade() else {
         return;
     };
     let dialog = gtk::Dialog::builder()
-        .title("Сравнение папок")
+        .title(crate::tr!("Сравнение папок"))
         .transient_for(&window)
         .default_width(680)
         .default_height(440)
         .build();
-    dialog.add_button("Закрыть", gtk::ResponseType::Close);
-    let check = gtk::CheckButton::with_label("Сравнивать содержимое по SHA-256");
-    let run = gtk::Button::with_label("Сравнить");
+    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
+    let check = gtk::CheckButton::with_label(crate::tr!("Сравнивать содержимое по SHA-256"));
+    let run = gtk::Button::with_label(crate::tr!("Сравнить"));
     run.add_css_class("suggested-action");
     let status = gtk::Label::builder().xalign(0.0).wrap(true).build();
     let list = gtk::ListBox::new();
@@ -407,7 +407,7 @@ pub(super) fn open(state: &Rc<Commander>) {
     content.set_margin_top(12);
     content.set_margin_start(12);
     content.set_margin_end(12);
-    for (side, path) in [("Слева", &left), ("Справа", &right)] {
+    for (side, path) in [(crate::tr!("Слева"), &left), (crate::tr!("Справа"), &right)] {
         content.append(
             &gtk::Label::builder()
                 .label(format!("{side} — {}", path.label()))
@@ -430,7 +430,9 @@ pub(super) fn open(state: &Rc<Commander>) {
     );
     let action_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let hint = gtk::Label::builder()
-        .label("Выберите строки для копирования. Удаления не будет.")
+        .label(crate::tr!(
+            "Выберите строки для копирования. Удаления не будет."
+        ))
         .xalign(0.0)
         .wrap(true)
         .hexpand(true)
@@ -438,7 +440,11 @@ pub(super) fn open(state: &Rc<Commander>) {
     hint.add_css_class("dim-label");
     action_bar.append(&hint);
     let plans: Rc<RefCell<Vec<[Option<Transfer>; 2]>>> = Default::default();
-    let buttons = ["Копировать вправо →", "← Копировать влево"].map(gtk::Button::with_label);
+    let buttons = [
+        crate::tr!("Копировать вправо →"),
+        crate::tr!("← Копировать влево"),
+    ]
+    .map(gtk::Button::with_label);
     for (side, button) in buttons.iter().enumerate() {
         button.set_sensitive(false);
         action_bar.append(button);
@@ -466,7 +472,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                 .collect::<Vec<_>>()
                 .join("\n");
             let extra = if copies.len() < rows.len() {
-                format!(
+                crate::trf!(
                     "\nСтроки, недоступные в этом направлении: {}.",
                     rows.len() - copies.len()
                 )
@@ -475,14 +481,16 @@ pub(super) fn open(state: &Rc<Commander>) {
             };
             let weak = Rc::downgrade(&state);
             let dialog = weak_dialog.clone();
-            let detail = format!(
+            let detail = crate::trf!(
                 "Объектов: {}. Ничего не будет удалено.{extra}\n{summary}",
-                copies.len()
+                copies.len(),
+                extra = extra,
+                summary = summary
             );
             if let Some(confirm) = state.confirm(
-                "Скопировать выбранные различия?",
+                crate::tr!("Скопировать выбранные различия?"),
                 &detail,
-                "Копировать",
+                crate::tr!("Копировать"),
                 false,
                 true,
                 move || {
@@ -549,7 +557,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         while let Some(child) = list.first_child() {
             list.remove(&child);
         }
-        status.set_text("Сравниваю папки…");
+        status.set_text(crate::tr!("Сравниваю папки…"));
         let roots = [left.clone(), right.clone()];
         let (button, check, status, list) =
             (button.clone(), check.clone(), status.clone(), list.clone());
@@ -583,20 +591,22 @@ pub(super) fn open(state: &Rc<Commander>) {
             button.set_sensitive(true);
             check.set_sensitive(true);
             let Ok((result, limited)) = result else {
-                status.set_text("Сравнение прервалось.");
+                status.set_text(crate::tr!("Сравнение прервалось."));
                 return;
             };
             status.set_text(&match result.len() {
-                0 => "Различий нет.".into(),
-                _ if limited => format!("Показаны первые {LIMIT} различий."),
-                n => format!("Различий: {n}"),
+                0 => crate::tr!("Различий нет.").into(),
+                _ if limited => crate::trf!("Показаны первые {LIMIT} различий.", LIMIT = LIMIT),
+                n => crate::trf!("Различий: {n}", n = n),
             });
             for (relative, difference, transfers) in result {
                 let (caption, class) = match difference {
-                    Difference::Left => ("Только слева", "diff-left"),
-                    Difference::Right => ("Только справа", "diff-right"),
-                    Difference::Changed => ("Отличается", "diff-changed"),
-                    Difference::Unreadable => ("Не удалось прочитать", "diff-unreadable"),
+                    Difference::Left => (crate::tr!("Только слева"), "diff-left"),
+                    Difference::Right => (crate::tr!("Только справа"), "diff-right"),
+                    Difference::Changed => (crate::tr!("Отличается"), "diff-changed"),
+                    Difference::Unreadable => {
+                        (crate::tr!("Не удалось прочитать"), "diff-unreadable")
+                    }
                 };
                 let row = gtk::ListBoxRow::new();
                 row.set_selectable(transfers.iter().any(Option::is_some));

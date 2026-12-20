@@ -8,10 +8,12 @@ Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  cargo
 BuildRequires:  gcc
 BuildRequires:  gtk4-devel
+BuildRequires:  vte291-gtk4-devel
 BuildRequires:  libsecret-devel
 BuildRequires:  make
 BuildRequires:  pkgconf-pkg-config
 Requires:       libarchive
+Requires:       vte291-gtk4
 Recommends:     gvfs
 Recommends:     curl
 Recommends:     bsdtar

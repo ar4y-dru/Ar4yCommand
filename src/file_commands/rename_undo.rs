@@ -64,15 +64,16 @@ impl Change {
     fn directory_error(&self, error: io::Error) -> io::Error {
         io::Error::new(
             error.kind(),
-            format!(
+            crate::trf!(
                 "Не удалось проверить папку «{}»: {error}",
-                display(self.parent().as_os_str())
+                display(self.parent().as_os_str()),
+                error = error
             ),
         )
     }
 
     fn changed_error(&self) -> io::Error {
-        io::Error::other(format!(
+        io::Error::other(crate::trf!(
             "Объект «{}» изменился или больше недоступен.",
             display(self.from.as_os_str())
         ))
@@ -81,7 +82,7 @@ impl Change {
     fn occupied_error(&self) -> io::Error {
         io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("Имя уже занято: {}", display(self.to.as_os_str())),
+            crate::trf!("Имя уже занято: {}", display(self.to.as_os_str())),
         )
     }
 
@@ -144,9 +145,10 @@ impl Change {
             } else {
                 io::Error::new(
                     io::Error::from(error).kind(),
-                    format!(
+                    crate::trf!(
                         "Не удалось изменить имя «{}»: {error}",
-                        display(self.from.as_os_str())
+                        display(self.from.as_os_str()),
+                        error = error
                     ),
                 )
             }
@@ -159,7 +161,7 @@ impl Change {
         // A rename itself changes ctime. Check the name against the pinned
         // object before recording its post-rename identity for undo.
         if !FileIdentity::at(dir, self.target_name()).is_ok_and(|actual| actual == after) {
-            return Err(io::Error::other(format!(
+            return Err(io::Error::other(crate::trf!(
                 "Не удалось подтвердить новое имя «{}». Отмена для этого объекта недоступна.",
                 display(self.to.as_os_str())
             )));
@@ -208,7 +210,12 @@ impl RenameUndo {
                 let done = total - self.len();
                 return Err(io::Error::new(
                     error.kind(),
-                    format!("Возвращено имён: {done} из {total}. {error}"),
+                    crate::trf!(
+                        "Возвращено имён: {done} из {total}. {error}",
+                        done = done,
+                        total = total,
+                        error = error
+                    ),
                 ));
             }
             self.0.pop();

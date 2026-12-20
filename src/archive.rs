@@ -51,7 +51,7 @@ fn safe_path(path: &Path) -> io::Result<PathBuf> {
         || bytes.contains(&b'\\')
         || bytes.get(1) == Some(&b':')
     {
-        return Err(invalid("Недопустимое имя внутри архива."));
+        return Err(invalid(crate::tr!("Недопустимое имя внутри архива.")));
     }
     let mut result = PathBuf::new();
     for (depth, component) in path.components().enumerate() {
@@ -64,7 +64,7 @@ fn safe_path(path: &Path) -> io::Result<PathBuf> {
             {
                 result.push(name);
             }
-            _ => return Err(invalid("Недопустимый путь внутри архива.")),
+            _ => return Err(invalid(crate::tr!("Недопустимый путь внутри архива."))),
         }
     }
     Ok(result)
@@ -97,9 +97,9 @@ fn same_file(file: &File, expected: FileIdentity) -> io::Result<()> {
     if FileIdentity::from_metadata(&file.metadata()?) == expected {
         Ok(())
     } else {
-        Err(invalid(
-            "Архив или исходный файл изменился. Откройте его заново.",
-        ))
+        Err(invalid(crate::tr!(
+            "Архив или исходный файл изменился. Откройте его заново."
+        )))
     }
 }
 
@@ -123,12 +123,12 @@ impl Index {
         while let Some(Header { name, kind, size }) = reader.next_header()? {
             count += 1;
             if count > MAX_ENTRIES {
-                return Err(invalid("В архиве слишком много объектов."));
+                return Err(invalid(crate::tr!("В архиве слишком много объектов.")));
             }
             let name = safe_path(&name)?;
             if name.as_os_str().is_empty() {
                 if kind != Kind::Directory {
-                    return Err(invalid("Недопустимая запись корня архива."));
+                    return Err(invalid(crate::tr!("Недопустимая запись корня архива.")));
                 }
                 continue;
             }
@@ -139,9 +139,9 @@ impl Index {
             };
             if let Some(old) = entries.insert(name.clone(), entry) {
                 if old.explicit || kind != Kind::Directory {
-                    return Err(invalid(
-                        "В архиве повторяется путь или конфликтуют типы объектов.",
-                    ));
+                    return Err(invalid(crate::tr!(
+                        "В архиве повторяется путь или конфликтуют типы объектов."
+                    )));
                 }
             } else {
                 bytes += name.as_os_str().len();
@@ -153,7 +153,7 @@ impl Index {
             {
                 if let Some(old) = entries.get(parent) {
                     if old.kind != Kind::Directory {
-                        return Err(invalid("В архиве конфликтуют типы объектов."));
+                        return Err(invalid(crate::tr!("В архиве конфликтуют типы объектов.")));
                     }
                     break;
                 }
@@ -168,7 +168,7 @@ impl Index {
                 bytes += parent.as_os_str().len();
             }
             if entries.len() > MAX_ENTRIES || bytes > MAX_NAME_BYTES {
-                return Err(invalid("Список объектов архива слишком велик."));
+                return Err(invalid(crate::tr!("Список объектов архива слишком велик.")));
             }
         }
         same_file(&reader.file, identity)?;
@@ -193,7 +193,7 @@ impl Index {
                 .get(&folder)
                 .is_some_and(|v| v.kind == Kind::Directory)
         {
-            return Err(invalid("Папка не найдена в архиве."));
+            return Err(invalid(crate::tr!("Папка не найдена в архиве.")));
         }
         let mut entries = Vec::new();
         for (path, member) in &self.entries {
@@ -240,7 +240,9 @@ impl Index {
             .get(path)
             .is_some_and(|member| member.kind == Kind::Regular)
         {
-            return Err(invalid("Для просмотра выберите обычный файл в архиве."));
+            return Err(invalid(crate::tr!(
+                "Для просмотра выберите обычный файл в архиве."
+            )));
         }
         let api = Library::open()?;
         let mut reader = open_reader(&api, &self.path, self.identity)?;
@@ -253,7 +255,7 @@ impl Index {
                 return Ok(buffer);
             }
         }
-        Err(invalid("Файл не найден в архиве."))
+        Err(invalid(crate::tr!("Файл не найден в архиве.")))
     }
 
     /// Stage one member (or the whole archive when `member` is empty) next to
@@ -272,9 +274,9 @@ impl Index {
                 Some(Kind::Directory) => true,
                 Some(Kind::Regular) => false,
                 _ => {
-                    return Err(invalid(
-                        "Ссылки и специальные файлы из архивов не извлекаются.",
-                    ));
+                    return Err(invalid(crate::tr!(
+                        "Ссылки и специальные файлы из архивов не извлекаются."
+                    )));
                 }
             };
         if self.gzip_checked.get().is_none() {
@@ -292,9 +294,9 @@ impl Index {
             };
             match entry.kind {
                 Kind::Unsupported => {
-                    return Err(invalid(
-                        "Ссылки и специальные файлы из архивов не извлекаются.",
-                    ));
+                    return Err(invalid(crate::tr!(
+                        "Ссылки и специальные файлы из архивов не извлекаются."
+                    )));
                 }
                 Kind::Directory if !relative.as_os_str().is_empty() => {
                     make_private_dir(&item.join(relative))?
@@ -313,7 +315,9 @@ impl Index {
         while remaining != 0 {
             interrupt(cancel)?;
             let Some(header) = reader.next_header()? else {
-                return Err(invalid("В архиве не найдены все выбранные файлы."));
+                return Err(invalid(crate::tr!(
+                    "В архиве не найдены все выбранные файлы."
+                )));
             };
             let name = safe_path(&header.name)?;
             let Ok(relative) = name.strip_prefix(member) else {
@@ -334,7 +338,7 @@ impl Index {
                 .open(path)?;
             let name = name
                 .file_name()
-                .ok_or_else(|| invalid("У файла нет имени."))?;
+                .ok_or_else(|| invalid(crate::tr!("У файла нет имени.")))?;
             progress(name, 0, header.size.unwrap_or(0));
             let size = transfer(
                 &mut reader,
@@ -388,15 +392,17 @@ fn transfer(
         }
         total += n as u64;
         if total > max {
-            return Err(invalid(
-                "Данные превышают заявленный размер или лимит распаковки.",
-            ));
+            return Err(invalid(crate::tr!(
+                "Данные превышают заявленный размер или лимит распаковки."
+            )));
         }
         output.write_all(&buffer[..n])?;
         update(total);
     }
     if expected.is_some_and(|size| size != total) {
-        return Err(invalid("Данные неполные: размер не совпал с заголовком."));
+        return Err(invalid(crate::tr!(
+            "Данные неполные: размер не совпал с заголовком."
+        )));
     }
     Ok(total)
 }
@@ -420,7 +426,10 @@ fn verify_gzip(path: &Path, identity: FileIdentity, cancel: &dyn Fn() -> bool) -
             if error.kind() == io::ErrorKind::Interrupted {
                 error
             } else {
-                invalid(&format!("Проверка целостности GZIP не пройдена: {error}"))
+                invalid(&crate::trf!(
+                    "Проверка целостности GZIP не пройдена: {error}",
+                    error = error
+                ))
             }
         })?;
     }
@@ -438,7 +447,7 @@ pub fn verify(path: &Path, identity: FileIdentity) -> io::Result<()> {
         safe_path(&header.name)?;
         count += 1;
         if count > MAX_ENTRIES {
-            return Err(invalid("В архиве слишком много объектов."));
+            return Err(invalid(crate::tr!("В архиве слишком много объектов.")));
         }
         if header.kind == Kind::Regular {
             total += transfer(
@@ -476,7 +485,9 @@ pub fn pack_zip(selected: &[Selected], target: &Path) -> io::Result<()> {
     for (path, identity) in selected {
         identity.verify(path)?;
         if fs::symlink_metadata(path)?.is_dir() && canonical.starts_with(path.canonicalize()?) {
-            return Err(invalid("Нельзя создать архив внутри выбранной папки."));
+            return Err(invalid(crate::tr!(
+                "Нельзя создать архив внутри выбранной папки."
+            )));
         }
     }
     let mut names = HashSet::new();
@@ -490,7 +501,7 @@ pub fn pack_zip(selected: &[Selected], target: &Path) -> io::Result<()> {
     for (path, expected) in selected {
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         if !names.insert(name) {
-            return Err(invalid("У выбранных объектов совпадают имена."));
+            return Err(invalid(crate::tr!("У выбранных объектов совпадают имена.")));
         }
         let fd = rx::open(
             path.parent().ok_or(io::ErrorKind::InvalidInput)?,
@@ -525,16 +536,18 @@ fn add_zip(
     safe_path(path)?;
     *count += 1;
     if *count > MAX_ENTRIES {
-        return Err(invalid("Слишком много объектов для одного ZIP-архива."));
+        return Err(invalid(crate::tr!(
+            "Слишком много объектов для одного ZIP-архива."
+        )));
     }
     let stat = rx::statat(parent, name, rx::AtFlags::SYMLINK_NOFOLLOW)?;
     if !matches!(
         rx::FileType::from_raw_mode(stat.st_mode),
         rx::FileType::RegularFile | rx::FileType::Directory
     ) {
-        return Err(invalid(
-            "В ZIP можно упаковать только обычные файлы и папки.",
-        ));
+        return Err(invalid(crate::tr!(
+            "В ZIP можно упаковать только обычные файлы и папки."
+        )));
     }
     let fd = rx::openat(
         parent,
@@ -547,12 +560,12 @@ fn add_zip(
     let identity = FileIdentity::from_metadata(&metadata);
     let id = (metadata.dev(), metadata.ino());
     if ancestors.contains(&id) {
-        return Err(invalid(
-            "Нельзя упаковать циклическое дерево каталогов или сам архив.",
-        ));
+        return Err(invalid(crate::tr!(
+            "Нельзя упаковать циклическое дерево каталогов или сам архив."
+        )));
     }
     if expected.is_some_and(|expected| expected != identity) {
-        return Err(invalid("Исходный объект изменился."));
+        return Err(invalid(crate::tr!("Исходный объект изменился.")));
     }
     if metadata.is_dir() {
         zip.entry(path, None)?;
@@ -580,7 +593,7 @@ fn add_zip(
         )?;
         zip.end_entry()?;
     } else {
-        return Err(invalid("Тип исходного объекта изменился."));
+        return Err(invalid(crate::tr!("Тип исходного объекта изменился.")));
     }
     same_file(&input, identity)
 }

@@ -142,9 +142,9 @@ pub(crate) fn create_database(path: &Path, access: &DatabaseAccess) -> io::Resul
     if !access.master.is_empty()
         && (access.master.chars().count() < 12 || access.master.len() > 1024)
     {
-        return Err(io::Error::other(
-            "Мастер-пароль базы должен содержать не менее 12 символов.",
-        ));
+        return Err(io::Error::other(crate::tr!(
+            "Мастер-пароль базы должен содержать не менее 12 символов."
+        )));
     }
     fs::create_dir_all(path.parent().ok_or_else(open_error)?)?;
     let db = new_database(path)?;
@@ -246,7 +246,7 @@ pub(crate) fn store_password(
     let mut output = Vec::new();
     db.save(&mut output, key).map_err(|_| {
         io::Error::other(
-            "Не удалось сохранить базу KeePass. Убедитесь, что это KDBX4 и файл не занят другим приложением.",
+            crate::tr!("Не удалось сохранить базу KeePass. Убедитесь, что это KDBX4 и файл не занят другим приложением."),
         )
     })?;
     if output.len() as u64 > MAX_KDBX_BYTES {
@@ -263,9 +263,9 @@ fn commit_database(path: &Path, original: Option<&[u8]>, output: &[u8]) -> io::R
     if let Some(bytes) = original {
         let check = || {
             if snapshot(path)?.as_deref() != Some(bytes) {
-                return Err(io::Error::other(
-                    "База изменена другим приложением. Повторите сохранение.",
-                ));
+                return Err(io::Error::other(crate::tr!(
+                    "База изменена другим приложением. Повторите сохранение."
+                )));
             }
             Ok(())
         };
@@ -339,12 +339,12 @@ fn read_regular_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     )?);
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
-        return Err(io::Error::other("Недопустимый файл."));
+        return Err(io::Error::other(crate::tr!("Недопустимый файл.")));
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(io::Error::other("Файл слишком большой."));
+        return Err(io::Error::other(crate::tr!("Файл слишком большой.")));
     }
     Ok(bytes)
 }
@@ -465,7 +465,7 @@ fn add_entry(db: &mut Database, root_url: &str, credential: &NetworkCredential) 
     });
     let title = endpoint
         .map(|(scheme, host)| format!("{}: {host}", scheme.to_uppercase()))
-        .unwrap_or_else(|| "Сетевое подключение".into());
+        .unwrap_or_else(|| crate::tr!("Сетевое подключение").into());
     let mut entry = Entry::new();
     entry.fields.insert(TITLE.into(), Value::Unprotected(title));
     entry
@@ -548,21 +548,27 @@ fn valid_password(password: &str) -> bool {
 }
 
 fn open_error() -> io::Error {
-    io::Error::other(
-        "Не удалось открыть базу KeePass. Проверьте путь, мастер-пароль, keyfile и формат KDBX.",
-    )
+    io::Error::other(crate::tr!(
+        "Не удалось открыть базу KeePass. Проверьте путь, мастер-пароль, keyfile и формат KDBX."
+    ))
 }
 
 fn keyfile_error() -> io::Error {
-    io::Error::other("Не удалось прочитать keyfile KeePass. Проверьте путь и права доступа.")
+    io::Error::other(crate::tr!(
+        "Не удалось прочитать keyfile KeePass. Проверьте путь и права доступа."
+    ))
 }
 
 fn invalid_access() -> io::Error {
-    io::Error::other("Укажите мастер-пароль, keyfile или оба компонента.")
+    io::Error::other(crate::tr!(
+        "Укажите мастер-пароль, keyfile или оба компонента."
+    ))
 }
 
 fn invalid() -> io::Error {
-    io::Error::other("В базе KeePass не найдена корректная запись для этого подключения.")
+    io::Error::other(crate::tr!(
+        "В базе KeePass не найдена корректная запись для этого подключения."
+    ))
 }
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ impl Drop for Controls {
     }
 }
 
-pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gtk::MenuButton {
+pub(super) fn connect(state: &Rc<Commander>, window: &gtk::ApplicationWindow) {
     let manager = gio::SimpleAction::new("manage-workspaces", None);
     let weak = Rc::downgrade(state);
     manager.connect_activate(move |_, _| {
@@ -88,11 +88,13 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
                 };
                 state.workspaces.roots.replace(Some([left, right]));
                 state.workspaces.link_action.set_state(&true.to_variant());
-                state.set_status("Навигация связана. Панели открывают одноимённые подпапки.");
+                state.set_status(crate::tr!(
+                    "Навигация связана. Панели открывают одноимённые подпапки."
+                ));
             }
             Some(false) => {
                 unlink(&state);
-                state.set_status("Навигация панелей разъединена.");
+                state.set_status(crate::tr!("Навигация панелей разъединена."));
             }
             _ => {}
         }
@@ -100,17 +102,22 @@ pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gt
     });
     window.add_action(&controls.link_action);
     controls.sync_menu();
+}
 
+pub(super) fn menu_model(state: &Rc<Commander>) -> gio::Menu {
     let menu = gio::Menu::new();
-    menu.append_section(None, &controls.saved_menu);
+    menu.append_section(None, &state.workspaces.saved_menu);
     let actions = gio::Menu::new();
-    actions.append(Some("Рабочие наборы…"), Some("win.manage-workspaces"));
-    actions.append(Some("Связать навигацию панелей"), Some("win.link-panels"));
+    actions.append(
+        Some(crate::tr!("Рабочие наборы…")),
+        Some("win.manage-workspaces"),
+    );
+    actions.append(
+        Some(crate::tr!("Связать навигацию панелей")),
+        Some("win.link-panels"),
+    );
     menu.append_section(None, &actions);
-    gtk::MenuButton::builder()
-        .label("Наборы")
-        .menu_model(&menu)
-        .build()
+    menu
 }
 
 pub(super) fn link_toggle() -> gtk::ToggleButton {
@@ -119,9 +126,11 @@ pub(super) fn link_toggle() -> gtk::ToggleButton {
         .icon_name("insert-link-symbolic")
         .action_name("win.link-panels")
         .focus_on_click(false)
-        .tooltip_text("Связать навигацию панелей: открывать одноимённые подпапки")
+        .tooltip_text(crate::tr!(
+            "Связать навигацию панелей: открывать одноимённые подпапки"
+        ))
         .build();
-    toggle.update_property(&[gtk::accessible::Property::Label(LABEL)]);
+    toggle.update_property(&[gtk::accessible::Property::Label(crate::tr!(LABEL))]);
     toggle
 }
 
@@ -191,7 +200,7 @@ fn unlink(state: &Rc<Commander>) -> bool {
 
 pub(super) fn unlink_for_tab(state: &Rc<Commander>) {
     if unlink(state) {
-        state.set_status("При смене вкладки связь панелей выключена.");
+        state.set_status(crate::tr!("При смене вкладки связь панелей выключена."));
     }
 }
 
@@ -214,7 +223,9 @@ pub(super) fn follow(state: &Rc<Commander>, i: usize, serial: u64) {
     let Some(target) = target else {
         unlink(state);
         update_buttons(state);
-        state.set_status("Связь выключена: открыта папка за пределами связанной пары.");
+        state.set_status(crate::tr!(
+            "Связь выключена: открыта папка за пределами связанной пары."
+        ));
         return;
     };
     if current[peer].as_ref() == Some(&target) && !state.panes[peer].loading.get() {
@@ -245,7 +256,10 @@ fn restore(state: &Rc<Commander>, name: &str) {
         state.set_loading(i, true);
         state.panes[i].update_info();
     }
-    state.set_status(&format!("Открываю набор «{}»… Esc — отменить.", set.name));
+    state.set_status(&crate::trf!(
+        "Открываю набор «{}»… Esc — отменить.",
+        set.name
+    ));
     let weak = Rc::downgrade(state);
     let window = state.window.clone();
     let hidden = state.hidden.is_active();
@@ -263,10 +277,10 @@ fn restore(state: &Rc<Commander>, name: &str) {
                 settings.clone(),
             )
             .await
-            .map_err(|error| format!("Левая панель: {error}"))?;
+            .map_err(|error| crate::trf!("Левая панель: {error}", error = error))?;
             let right = read_location(right, hidden, window, None, credentials, settings)
                 .await
-                .map_err(|error| format!("Правая панель: {error}"))?;
+                .map_err(|error| crate::trf!("Правая панель: {error}", error = error))?;
             Ok::<_, String>([left, right])
         }
         .await;
@@ -282,11 +296,12 @@ fn restore(state: &Rc<Commander>, name: &str) {
                     state.install_listing(i, listing, false);
                 }
                 state.focus_pane(set.active);
-                state.set_status(&format!("Открыт набор «{}».", set.name));
+                state.set_status(&crate::trf!("Открыт набор «{}».", set.name));
             }
-            Err(error) => state.set_status(&format!(
+            Err(error) => state.set_status(&crate::trf!(
                 "Набор «{}» не открыт, панели не изменились. {error}",
-                set.name
+                set.name,
+                error = error
             )),
         }
         finish_restore(&state);
@@ -307,7 +322,9 @@ pub(super) fn cancel_restore(state: &Rc<Commander>) -> bool {
     let task = state.workspaces.restoring.borrow_mut().take();
     let Some(task) = task else { return false };
     task.abort();
-    state.set_status("Открытие набора отменено. Панели не изменились.");
+    state.set_status(crate::tr!(
+        "Открытие набора отменено. Панели не изменились."
+    ));
     finish_restore(state);
     true
 }
@@ -337,12 +354,12 @@ fn open_manager(state: &Rc<Commander>) {
         return;
     };
     let dialog = gtk::Dialog::builder()
-        .title("Рабочие наборы")
+        .title(crate::tr!("Рабочие наборы"))
         .transient_for(&window)
         .modal(true)
         .default_width(520)
         .build();
-    dialog.add_button("Закрыть", gtk::ResponseType::Close);
+    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
     let contents = dialog.content_area();
     contents.set_spacing(8);
     contents.set_margin_top(16);
@@ -350,11 +367,13 @@ fn open_manager(state: &Rc<Commander>) {
     contents.set_margin_start(16);
     contents.set_margin_end(16);
 
-    let heading = label("Сохранённые наборы");
+    let heading = label(crate::tr!("Сохранённые наборы"));
     heading.add_css_class("heading");
     contents.append(&heading);
     let saved = gtk::ComboBoxText::new();
-    saved.update_property(&[gtk::accessible::Property::Label("Сохранённый набор")]);
+    saved.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Сохранённый набор"
+    ))]);
     contents.append(&saved);
     let paths = std::array::from_fn(|_| {
         let path = gtk::Label::builder()
@@ -366,10 +385,10 @@ fn open_manager(state: &Rc<Commander>) {
         path
     });
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let open = gtk::Button::with_label("Открыть набор");
+    let open = gtk::Button::with_label(crate::tr!("Открыть набор"));
     open.add_css_class("suggested-action");
-    let replace = gtk::Button::with_label("Заменить набор…");
-    let delete = gtk::Button::with_label("Удалить набор…");
+    let replace = gtk::Button::with_label(crate::tr!("Заменить набор…"));
+    let delete = gtk::Button::with_label(crate::tr!("Удалить набор…"));
     for button in [&open, &replace, &delete] {
         actions.append(button);
     }
@@ -378,18 +397,22 @@ fn open_manager(state: &Rc<Commander>) {
     rule.set_margin_top(4);
     rule.set_margin_bottom(4);
     contents.append(&rule);
-    let heading = label("Сохранить текущие панели");
+    let heading = label(crate::tr!("Сохранить текущие панели"));
     heading.add_css_class("heading");
     contents.append(&heading);
-    contents.append(&label("Сохраняются вкладки локальных папок, SMB и SFTP."));
+    contents.append(&label(crate::tr!(
+        "Сохраняются вкладки локальных папок и поддерживаемых сетевых расположений."
+    )));
     let create = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let name = gtk::Entry::builder()
-        .placeholder_text("Название нового набора")
+        .placeholder_text(crate::tr!("Название нового набора"))
         .hexpand(true)
         .max_length(MAX_NAME as i32)
         .build();
-    name.update_property(&[gtk::accessible::Property::Label("Название нового набора")]);
-    let save = gtk::Button::with_label("Сохранить");
+    name.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Название нового набора"
+    ))]);
+    let save = gtk::Button::with_label(crate::tr!("Сохранить"));
     create.append(&name);
     create.append(&save);
     contents.append(&create);
@@ -432,7 +455,9 @@ fn open_manager(state: &Rc<Commander>) {
             return;
         };
         if !can_restore(&state) {
-            editor.report("Дождитесь окончания загрузки папок или файловой операции.");
+            editor.report(crate::tr!(
+                "Дождитесь окончания загрузки папок или файловой операции."
+            ));
         } else if let Some(name) = editor.selected_name() {
             if let Some(dialog) = editor.dialog.upgrade() {
                 dialog.close();
@@ -508,7 +533,7 @@ impl Manager {
                 path.set_label(&text);
                 path.set_tooltip_text(Some(&text));
             } else {
-                path.set_label("Нет сохранённых наборов.");
+                path.set_label(crate::tr!("Нет сохранённых наборов."));
                 path.set_tooltip_text(None);
             }
             path.set_visible(i == 0 || selected.is_some());
@@ -517,11 +542,15 @@ impl Manager {
 
     fn capture(&self, state: &Commander, name: String) -> Option<Workspace> {
         if !can_restore(state) {
-            self.report("Дождитесь окончания загрузки папок или файловой операции.");
+            self.report(crate::tr!(
+                "Дождитесь окончания загрузки папок или файловой операции."
+            ));
             return None;
         }
         let [Some(left), Some(right)] = [0, 1].map(|i| preferences::capture_tabs(state, i)) else {
-            self.report("Откройте в каждой панели локальную папку или папку SMB/SFTP.");
+            self.report(crate::tr!(
+                "Откройте в каждой панели локальную папку или поддерживаемое сетевое расположение."
+            ));
             return None;
         };
         Some(Workspace {
@@ -533,7 +562,10 @@ impl Manager {
 
     fn persist(&self, state: &Commander, sets: Vec<Workspace>, selection: Option<&str>) -> bool {
         if let Err(error) = state.preferences.settings.save_workspaces(&sets) {
-            self.report(&format!("Не удалось сохранить наборы: {error}"));
+            self.report(&crate::trf!(
+                "Не удалось сохранить наборы: {error}",
+                error = error
+            ));
             return false;
         }
         state.workspaces.sets.replace(sets);
@@ -548,7 +580,7 @@ impl Manager {
         };
         let name = self.name.text().trim().to_owned();
         if !valid_name(&name) {
-            self.report("Введите название для нового набора.");
+            self.report(crate::tr!("Введите название для нового набора."));
             return;
         }
         let mut sets = state.workspaces.sets.borrow().clone();
@@ -556,14 +588,15 @@ impl Manager {
             .iter()
             .any(|set| set.name.to_lowercase() == name.to_lowercase())
         {
-            self.report(
-                "Набор с таким названием уже есть. Выберите его и нажмите «Заменить набор…».",
-            );
+            self.report(crate::tr!(
+                "Набор с таким названием уже есть. Выберите его и нажмите «Заменить набор…»."
+            ));
             return;
         }
         if sets.len() >= MAX_SETS {
-            self.report(&format!(
-                "Можно сохранить до {MAX_SETS} наборов. Удалите ненужный набор."
+            self.report(&crate::trf!(
+                "Можно сохранить до {MAX_SETS} наборов. Удалите ненужный набор.",
+                MAX_SETS = MAX_SETS
             ));
             return;
         }
@@ -573,7 +606,7 @@ impl Manager {
         sets.push(set);
         if self.persist(&state, sets, Some(&name)) {
             self.name.set_text("");
-            self.report(&format!("Набор «{name}» сохранён."));
+            self.report(&crate::trf!("Набор «{name}» сохранён.", name = name));
         }
     }
 
@@ -582,9 +615,12 @@ impl Manager {
             return;
         };
         let (title, caption) = if replace {
-            ("Заменить сохранённые вкладки текущими?", "Заменить")
+            (
+                crate::tr!("Заменить сохранённые вкладки текущими?"),
+                crate::tr!("Заменить"),
+            )
         } else {
-            ("Удалить рабочий набор?", "Удалить")
+            (crate::tr!("Удалить рабочий набор?"), crate::tr!("Удалить"))
         };
         let confirm = gtk::MessageDialog::builder()
             .transient_for(&parent)
@@ -593,7 +629,7 @@ impl Manager {
             .text(title)
             .secondary_text(&name)
             .build();
-        confirm.add_button("Отмена", gtk::ResponseType::Cancel);
+        confirm.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
         confirm.add_button(caption, gtk::ResponseType::Accept);
         confirm.set_default_response(gtk::ResponseType::Cancel);
         let weak = Rc::downgrade(self);
@@ -626,11 +662,15 @@ impl Manager {
         }
         if self.persist(&state, sets, replace.then_some(name)) {
             let outcome = if replace {
-                "обновлён"
+                crate::tr!("обновлён")
             } else {
-                "удалён"
+                crate::tr!("удалён")
             };
-            self.report(&format!("Набор «{name}» {outcome}."));
+            self.report(&crate::trf!(
+                "Набор «{name}» {outcome}.",
+                name = name,
+                outcome = outcome
+            ));
         }
     }
 }

@@ -106,7 +106,7 @@ fn regex(text: &str, case: bool) -> Result<glib::Regex, String> {
     };
     glib::Regex::new(text, flags, glib::RegexMatchFlags::DEFAULT)
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| "Некорректное регулярное выражение.".into())
+        .ok_or_else(|| crate::tr!("Некорректное регулярное выражение.").into())
 }
 
 fn matches(regex: &glib::Regex, text: &str) -> bool {
@@ -147,16 +147,18 @@ impl Filename {
             NameMode::Regex => Ok(Self::Pattern(regex(name, case)?)),
             NameMode::Masks => {
                 if name.len() > 4096 {
-                    return Err("Список масок слишком длинный.".into());
+                    return Err(crate::tr!("Список масок слишком длинный.").into());
                 }
                 let (include, exclude) = name.split_once('|').unwrap_or((name, ""));
                 if exclude.contains('|') {
-                    return Err("После одного знака | укажите исключения через ;.".into());
+                    return Err(
+                        crate::tr!("После одного знака | укажите исключения через ;.").into(),
+                    );
                 }
                 let include = mask_pattern(include, case)?;
                 let exclude = mask_pattern(exclude, case)?;
                 if include.is_none() && exclude.is_none() && !name.trim().is_empty() {
-                    return Err("Укажите хотя бы одну маску.".into());
+                    return Err(crate::tr!("Укажите хотя бы одну маску.").into());
                 }
                 Ok(Self::Masks { include, exclude })
             }
@@ -208,7 +210,7 @@ pub(crate) fn mask_pattern(masks: &str, case: bool) -> Result<Option<regex::Rege
         .size_limit(1024 * 1024)
         .build()
         .map(Some)
-        .map_err(|_| "Не удалось обработать список масок.".into())
+        .map_err(|_| crate::tr!("Не удалось обработать список масок.").into())
 }
 
 fn hex(text: &str) -> Result<Vec<u8>, String> {
@@ -217,7 +219,7 @@ fn hex(text: &str) -> Result<Vec<u8>, String> {
         .filter(|byte| !byte.is_ascii_whitespace())
         .collect();
     if digits.is_empty() || digits.len() % 2 != 0 {
-        return Err("Для HEX нужны пары шестнадцатеричных цифр.".into());
+        return Err(crate::tr!("Для HEX нужны пары шестнадцатеричных цифр.").into());
     }
     digits
         .chunks_exact(2)
@@ -225,7 +227,7 @@ fn hex(text: &str) -> Result<Vec<u8>, String> {
             std::str::from_utf8(pair)
                 .ok()
                 .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                .ok_or_else(|| "Некорректный HEX-запрос.".into())
+                .ok_or_else(|| crate::tr!("Некорректный HEX-запрос.").into())
         })
         .collect()
 }
@@ -304,7 +306,11 @@ fn read_content(path: &std::path::Path, archive: bool, cancel: &AtomicBool) -> i
         }
         match stream.read(&mut buffer) {
             Ok(0) if result.len() as u64 <= CONTENT_LIMIT => break Ok(result),
-            Ok(0) => break Err(io::Error::other("Превышен лимит чтения содержимого.")),
+            Ok(0) => {
+                break Err(io::Error::other(crate::tr!(
+                    "Превышен лимит чтения содержимого."
+                )));
+            }
             Ok(size) => result.extend_from_slice(&buffer[..size]),
             Err(error) => break Err(error),
         }
@@ -315,7 +321,7 @@ fn read_content(path: &std::path::Path, archive: bool, cancel: &AtomicBool) -> i
             let _ = child.kill();
         }
         if !child.wait()?.success() && result.is_ok() {
-            return Err(io::Error::other("Архив не прочитан."));
+            return Err(io::Error::other(crate::tr!("Архив не прочитан.")));
         }
     }
     result
@@ -546,7 +552,7 @@ pub fn date(text: &str, end: bool) -> Result<Option<SystemTime>, String> {
     }
     let text = format!("{}T00:00:00", text.trim());
     let time = glib::DateTime::from_iso8601(&text, Some(&glib::TimeZone::local()))
-        .map_err(|_| "Укажите дату в формате ГГГГ-ММ-ДД.".to_owned())?;
+        .map_err(|_| crate::tr!("Укажите дату в формате ГГГГ-ММ-ДД.").to_owned())?;
     let time = if end {
         time.add_days(1).map_err(|error| error.to_string())?
     } else {

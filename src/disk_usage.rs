@@ -73,13 +73,23 @@ pub fn scan(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&Path, u64),
 ) -> Result<Report, String> {
-    let meta = fs::metadata(root)
-        .map_err(|error| format!("Не удалось открыть папку {}: {error}", root.display()))?;
+    let meta = fs::metadata(root).map_err(|error| {
+        crate::trf!(
+            "Не удалось открыть папку {}: {error}",
+            root.display(),
+            error = error
+        )
+    })?;
     if !meta.is_dir() {
-        return Err("Анализатор работает только с папками.".to_owned());
+        return Err(crate::tr!("Анализатор работает только с папками.").to_owned());
     }
-    let entries = fs::read_dir(root)
-        .map_err(|error| format!("Не удалось прочитать папку {}: {error}", root.display()))?;
+    let entries = fs::read_dir(root).map_err(|error| {
+        crate::trf!(
+            "Не удалось прочитать папку {}: {error}",
+            root.display(),
+            error = error
+        )
+    })?;
     let mut report = Report {
         root: root.to_path_buf(),
         ..Report::default()

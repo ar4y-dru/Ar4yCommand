@@ -49,7 +49,7 @@ pub(super) fn drop_target(state: &Rc<Commander>, i: usize) {
                 let (mut paths, _) = parse_clipboard(&read_file_list(&stream).await?, false)?;
                 paths.retain(|path| path.parent() != Some(target.as_path()));
                 if paths.is_empty() {
-                    return Err("Файлы уже находятся в этой папке.".into());
+                    return Err(crate::tr!("Файлы уже находятся в этой папке.").into());
                 }
                 identities(paths).await
             }
@@ -62,14 +62,14 @@ pub(super) fn drop_target(state: &Rc<Commander>, i: usize) {
                 Ok(items) if state.can_navigate() && directory.verify(&target).is_ok() => {
                     drop.finish(gdk::DragAction::COPY);
                     state.set_active(i);
-                    submit_paste(&state, target, items, false, "Перетаскивание");
+                    submit_paste(&state, target, items, false, crate::tr!("Перетаскивание"));
                 }
                 result => {
                     drop.finish(gdk::DragAction::empty());
                     state.set_status(
                         &result
                             .err()
-                            .unwrap_or_else(|| "Папка назначения недоступна.".into()),
+                            .unwrap_or_else(|| crate::tr!("Папка назначения недоступна.").into()),
                     );
                 }
             }
@@ -230,9 +230,9 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         let open = gio::Menu::new();
         if !multiple && entry.kind != Kind::Other {
             let label = if entry.kind == Kind::Directory {
-                "Открыть папку"
+                crate::tr!("Открыть папку")
             } else {
-                "Открыть"
+                crate::tr!("Открыть")
             };
             menu.with_state(
                 &open,
@@ -246,7 +246,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
             let location = entry.location.clone();
             menu.with_state(
                 &open,
-                "Открыть в новой вкладке",
+                crate::tr!("Открыть в новой вкладке"),
                 Some("tab-new-symbolic"),
                 state,
                 move |state| {
@@ -262,7 +262,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                 if mime.starts_with("text/") || mime.starts_with("image/") {
                     menu.with_state(
                         &open,
-                        "Быстрый просмотр",
+                        crate::tr!("Быстрый просмотр"),
                         Some("document-preview-symbolic"),
                         state,
                         move |state| preview(state, path.clone(), mime.starts_with("image/"), None),
@@ -278,7 +278,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         if entry.is_none() && !state.file_operations_busy() {
             menu.with_state(
                 &manage,
-                "Новая папка…",
+                crate::tr!("Новая папка…"),
                 Some("folder-new-symbolic"),
                 state,
                 |state| state.action(Action::NewFolder),
@@ -294,9 +294,9 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                     .as_ref()
                     .is_some_and(|entry| entry.kind == Kind::Directory)
                 {
-                    "Вставить в папку"
+                    crate::tr!("Вставить в папку")
                 } else {
-                    "Вставить"
+                    crate::tr!("Вставить")
                 };
                 menu.with_state(
                     &manage,
@@ -311,7 +311,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
             let path = folder.clone();
             menu.with_state(
                 &manage,
-                "Открыть в системном файловом менеджере",
+                crate::tr!("Открыть в системном файловом менеджере"),
                 Some("system-file-manager-symbolic"),
                 state,
                 move |state| state.launch_file(gio::File::for_path(&path), path_label(&path)),
@@ -322,12 +322,12 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         let path_label = entry.location.label();
         menu.with_state(
             &manage,
-            "Копировать путь",
+            crate::tr!("Копировать путь"),
             Some("edit-copy-symbolic"),
             state,
             move |state| {
                 state.panes[i].view.clipboard().set_text(&path_label);
-                state.set_status("Путь скопирован.");
+                state.set_status(crate::tr!("Путь скопирован."));
             },
         );
     }
@@ -342,8 +342,8 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
             selection.clone()
         };
         for (label, icon, cut) in [
-            ("Копировать файлы", "edit-copy-symbolic", false),
-            ("Вырезать файлы", "edit-cut-symbolic", true),
+            (crate::tr!("Копировать файлы"), "edit-copy-symbolic", false),
+            (crate::tr!("Вырезать файлы"), "edit-cut-symbolic", true),
         ] {
             if cut && state.file_operations_busy() {
                 continue;
@@ -357,7 +357,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
     if !single && entry.is_some() && state.actions[2].is_sensitive() {
         menu.with_state(
             &manage,
-            "Копировать в соседнюю панель…",
+            crate::tr!("Копировать в соседнюю панель…"),
             None,
             state,
             |state| state.action(Action::Copy),
@@ -371,7 +371,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
     if shelf_entries.iter().any(file_shelf::supports) {
         menu.with_state(
             &manage,
-            "Добавить на файловую полку",
+            crate::tr!("Добавить на файловую полку"),
             None,
             state,
             move |state| file_shelf::add_entries(state, &shelf_entries),
@@ -390,7 +390,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         if entry.is_none() {
             menu.with_state(
                 &tools,
-                "Новая папка…",
+                crate::tr!("Новая папка…"),
                 Some("folder-new-symbolic"),
                 state,
                 |state| state.action(Action::NewFolder),
@@ -402,7 +402,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                     &mut menu,
                     &tools,
                     state,
-                    "Переименовать…",
+                    crate::tr!("Переименовать…"),
                     file_menu::Command::Rename,
                 );
             }
@@ -410,7 +410,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                 if state.actions[3].is_sensitive() {
                     menu.with_state(
                         &tools,
-                        "Переместить в соседнюю панель…",
+                        crate::tr!("Переместить в соседнюю панель…"),
                         None,
                         state,
                         |state| state.action(Action::Move),
@@ -418,14 +418,14 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                 }
                 menu.with_state(
                     &tools,
-                    "В корзину…",
+                    crate::tr!("В корзину…"),
                     Some("user-trash-symbolic"),
                     state,
                     |state| state.action(Action::Trash),
                 );
                 menu.with_state(
                     &tools,
-                    "Удалить без корзины…",
+                    crate::tr!("Удалить без корзины…"),
                     None,
                     state,
                     move |state| super::remote_actions::remove(state, i),
@@ -450,9 +450,9 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
             .favorites()
             .any(|favorite| favorite == path);
         let label = if exists {
-            "Убрать из избранных папок"
+            crate::tr!("Убрать с центральной панели")
         } else {
-            "Добавить в избранные папки"
+            crate::tr!("Закрепить папку на центральной панели")
         };
         menu.with_state(
             &tools,
@@ -469,7 +469,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                 &mut menu,
                 &archive,
                 state,
-                "Упаковать…",
+                crate::tr!("Упаковать…"),
                 file_menu::Command::Pack,
             );
             if target.as_ref().is_some_and(|path| is_archive(path)) {
@@ -478,7 +478,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                         &mut menu,
                         &archive,
                         state,
-                        "Распаковать…",
+                        crate::tr!("Распаковать…"),
                         file_menu::Command::Extract,
                     );
                 }
@@ -486,17 +486,17 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                     &mut menu,
                     &archive,
                     state,
-                    "Проверить архив",
+                    crate::tr!("Проверить архив"),
                     file_menu::Command::Test,
                 );
             }
-            tools.append_submenu(Some("Архив"), &archive);
+            tools.append_submenu(Some(crate::tr!("Архив")), &archive);
             if !multiple {
                 add_command(
                     &mut menu,
                     &tools,
                     state,
-                    "Создать символическую ссылку…",
+                    crate::tr!("Создать символическую ссылку…"),
                     file_menu::Command::Link,
                 );
                 if entry.as_ref().is_some_and(|entry| entry.kind == Kind::File) {
@@ -504,7 +504,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                         &mut menu,
                         &tools,
                         state,
-                        "Печать…",
+                        crate::tr!("Печать…"),
                         file_menu::Command::Print,
                     );
                 }
@@ -515,7 +515,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                 &mut menu,
                 &tools,
                 state,
-                "Сравнить по содержимому",
+                crate::tr!("Сравнить по содержимому"),
                 file_menu::Command::Compare,
             );
         }
@@ -524,9 +524,9 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
             &tools,
             state,
             if multiple {
-                "Групповое переименование…"
+                crate::tr!("Групповое переименование…")
             } else {
-                "Переименовать…"
+                crate::tr!("Переименовать…")
             },
             if multiple {
                 file_menu::Command::BatchRename
@@ -537,7 +537,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         if !single || selection.len() == 1 {
             menu.with_state(
                 &tools,
-                "В корзину…",
+                crate::tr!("В корзину…"),
                 Some("user-trash-symbolic"),
                 state,
                 |state| state.action(Action::Trash),
@@ -552,7 +552,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         let section = gio::Menu::new();
         menu.with_state(
             &section,
-            "Свойства",
+            crate::tr!("Свойства"),
             Some("document-properties-symbolic"),
             state,
             {
@@ -568,7 +568,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
             {
                 menu.with_state(
                     &section,
-                    "Цветовая метка…",
+                    crate::tr!("Цветовая метка…"),
                     Some("mark-location-symbolic"),
                     state,
                     {
@@ -576,12 +576,18 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                         move |state| super::labels::open(state, path.clone(), identity)
                     },
                 );
-                menu.with_state(&section, "Комментарий…", None, state, {
-                    let path = path.clone();
-                    move |state| {
-                        super::comments::open(state, path.clone(), identity);
-                    }
-                });
+                menu.with_state(
+                    &section,
+                    crate::tr!("Комментарий…"),
+                    None,
+                    state,
+                    {
+                        let path = path.clone();
+                        move |state| {
+                            super::comments::open(state, path.clone(), identity);
+                        }
+                    },
+                );
             }
         }
         if !multiple
@@ -591,7 +597,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         {
             menu.with_state(
                 &section,
-                "Открыть в галерее",
+                crate::tr!("Открыть в галерее"),
                 Some("image-x-generic-symbolic"),
                 state,
                 {
@@ -687,7 +693,7 @@ fn add_associations(menu: &mut Menu, section: &gio::Menu, state: &Rc<Commander>,
                 .upgrade()
                 .map(|window| RootExt::display(&window).app_launch_context());
             if let Err(error) = app.launch(std::slice::from_ref(&file), context.as_ref()) {
-                state.show_error("Открыть с помощью", &error.to_string(), true);
+                state.show_error(crate::tr!("Открыть с помощью"), &error.to_string(), true);
             }
         });
     }
@@ -696,16 +702,16 @@ fn add_associations(menu: &mut Menu, section: &gio::Menu, state: &Rc<Commander>,
             menu,
             &apps,
             state,
-            "Выбрать приложение…",
+            crate::tr!("Выбрать приложение…"),
             file_menu::Command::SystemContext,
         );
     }
     if apps.n_items() > 0 {
-        section.append_submenu(Some("Открыть с помощью"), &apps);
+        section.append_submenu(Some(crate::tr!("Открыть с помощью")), &apps);
     }
 }
 
-fn favorite(state: &Rc<Commander>, path: &Path, remove: bool) {
+pub(super) fn favorite(state: &Rc<Commander>, path: &Path, remove: bool) {
     let settings = &state.preferences.settings;
     let mut paths: Vec<_> = settings
         .favorites()
@@ -758,7 +764,9 @@ pub(super) fn set_clipboard(state: &Commander, items: Vec<Selected>, cut: bool) 
         return;
     }
     if items.len() > FILE_LIMIT {
-        state.set_status("Для буфера обмена выберите не более 1024 объектов.");
+        state.set_status(crate::tr!(
+            "Для буфера обмена выберите не более 1024 объектов."
+        ));
         return;
     }
     let uris: Vec<_> = items
@@ -779,9 +787,12 @@ pub(super) fn set_clipboard(state: &Commander, items: Vec<Selected>, cut: bool) 
             items,
             cut,
         }));
-        state.set_status(&format!("Объектов в буфере обмена: {count}"));
+        state.set_status(&crate::trf!(
+            "Объектов в буфере обмена: {count}",
+            count = count
+        ));
     } else {
-        state.set_status("Не удалось записать в буфер обмена.");
+        state.set_status(crate::tr!("Не удалось записать в буфер обмена."));
     }
 }
 
@@ -797,7 +808,7 @@ pub(super) fn paste(state: &Rc<Commander>, target: PathBuf) {
         .filter(|transfer| clipboard.content().as_ref() == Some(&transfer.provider))
         .map(|transfer| (transfer.items.clone(), transfer.cut));
     if let Some((items, cut)) = local {
-        submit_paste(state, target, items, cut, "Из буфера обмена");
+        submit_paste(state, target, items, cut, crate::tr!("Из буфера обмена"));
         return;
     }
     let weak = Rc::downgrade(state);
@@ -807,7 +818,9 @@ pub(super) fn paste(state: &Rc<Commander>, target: PathBuf) {
             return;
         };
         match result {
-            Ok((items, cut)) => submit_paste(&state, target, items, cut, "Из буфера обмена"),
+            Ok((items, cut)) => {
+                submit_paste(&state, target, items, cut, crate::tr!("Из буфера обмена"))
+            }
             Err(error) => state.set_status(&error),
         }
     });
@@ -817,7 +830,7 @@ async fn read_clipboard(clipboard: &gdk::Clipboard) -> Result<(Vec<Selected>, bo
     let (stream, mime) = clipboard
         .read_future(&[GNOME, URIS], glib::Priority::DEFAULT)
         .await
-        .map_err(|_| "В буфере обмена нет списка файлов.".to_owned())?;
+        .map_err(|_| crate::tr!("В буфере обмена нет списка файлов.").to_owned())?;
     let (paths, cut) = parse_clipboard(&read_file_list(&stream).await?, mime == GNOME)?;
     Ok((identities(paths).await?, cut))
 }
@@ -833,7 +846,7 @@ async fn read_file_list(stream: &gio::InputStream) -> Result<Vec<u8>, String> {
             break;
         }
         if data.len() + bytes.len() > CLIPBOARD_LIMIT {
-            return Err("Список файлов слишком велик.".into());
+            return Err(crate::tr!("Список файлов слишком велик.").into());
         }
         data.extend_from_slice(&bytes);
     }
@@ -848,18 +861,19 @@ async fn identities(paths: Vec<PathBuf>) -> Result<Vec<Selected>, String> {
             .collect::<std::io::Result<Vec<_>>>()
     })
     .await
-    .map_err(|_| "Сбой чтения файлов.".to_owned())?
-    .map_err(|error| format!("Не удалось прочитать файл: {error}"))
+    .map_err(|_| crate::tr!("Сбой чтения файлов.").to_owned())?
+    .map_err(|error| crate::trf!("Не удалось прочитать файл: {error}", error = error))
 }
 
 fn parse_clipboard(data: &[u8], gnome: bool) -> Result<(Vec<PathBuf>, bool), String> {
-    let text = std::str::from_utf8(data).map_err(|_| "Неверный формат списка файлов.")?;
+    let text =
+        std::str::from_utf8(data).map_err(|_| crate::tr!("Неверный формат списка файлов."))?;
     let mut lines = text.lines();
     let cut = if gnome {
         match lines.next() {
             Some("cut") => true,
             Some("copy") => false,
-            _ => return Err("Неверный формат списка файлов.".into()),
+            _ => return Err(crate::tr!("Неверный формат списка файлов.").into()),
         }
     } else {
         false
@@ -871,21 +885,21 @@ fn parse_clipboard(data: &[u8], gnome: bool) -> Result<(Vec<PathBuf>, bool), Str
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
     {
         if !uri.starts_with("file:///") && !uri.starts_with("file://localhost/") {
-            return Err("Вставка поддерживает только локальные файлы.".into());
+            return Err(crate::tr!("Вставка поддерживает только локальные файлы.").into());
         }
         let path = gio::File::for_uri(uri)
             .path()
             .filter(|path| path.is_absolute())
-            .ok_or("Недопустимый путь в буфере обмена.")?;
+            .ok_or(crate::tr!("Недопустимый путь в буфере обмена."))?;
         if seen.insert(path.clone()) {
             paths.push(path);
         }
         if paths.len() > FILE_LIMIT {
-            return Err("В списке больше 1024 объектов.".into());
+            return Err(crate::tr!("В списке больше 1024 объектов.").into());
         }
     }
     if paths.is_empty() {
-        return Err("В буфере обмена нет локальных файлов.".into());
+        return Err(crate::tr!("В буфере обмена нет локальных файлов.").into());
     }
     Ok((paths, cut))
 }
@@ -908,17 +922,18 @@ fn submit_paste(
         }
     };
     let verb = if cut {
-        "Переместить"
+        crate::tr!("Переместить")
     } else {
-        "Скопировать"
+        crate::tr!("Скопировать")
     };
     let weak = Rc::downgrade(state);
     state.confirm(
-        &format!("{verb} файлы?"),
-        &format!(
+        &crate::trf!("{verb} файлы?", verb = verb),
+        &crate::trf!(
             "{via}\nОбъектов: {}\nКуда: {}",
             selected.len(),
-            path_label(&target)
+            path_label(&target),
+            via = via
         ),
         verb,
         false,
@@ -970,13 +985,13 @@ fn properties(state: &Rc<Commander>, path: PathBuf) {
                 use std::os::unix::fs::MetadataExt;
                 let name = files::display(path.file_name().unwrap_or(path.as_os_str()));
                 let kind = if metadata.is_symlink() {
-                    "Символическая ссылка"
+                    crate::tr!("Символическая ссылка")
                 } else if metadata.is_dir() {
-                    "Папка"
+                    crate::tr!("Папка")
                 } else if metadata.is_file() {
-                    "Файл"
+                    crate::tr!("Файл")
                 } else {
-                    "Специальный объект"
+                    crate::tr!("Специальный объект")
                 };
                 let size = if metadata.is_file() {
                     crate::panel::size_text(metadata.len())
@@ -987,17 +1002,30 @@ fn properties(state: &Rc<Commander>, path: PathBuf) {
                     .ok()
                     .and_then(|date| date.format("%d.%m.%Y %H:%M:%S").ok())
                     .unwrap_or_default();
-                let text = format!(
-                    "Имя: {name}\nТип: {kind}\nПуть: {}\nРазмер: {size}\nИзменён: {date}\nПрава: {:04o}\nUID: {}   GID: {}",
+                let permissions = format!("{:04o}", metadata.mode() & 0o7777);
+                let template = crate::tr!(
+                    "Имя: {name}\nТип: {kind}\nПуть: {}\nРазмер: {size}\nИзменён: {date}\nПрава: {:04o}\nUID: {}   GID: {}"
+                )
+                .replace("{:04o}", &permissions);
+                let text = formatx::formatx!(
+                    template,
                     path_label(&path),
-                    metadata.mode() & 0o7777,
                     metadata.uid(),
-                    metadata.gid()
-                );
-                file_menu::show_report(&state, "Свойства", &text);
+                    metadata.gid(),
+                    name = name,
+                    kind = kind,
+                    size = size,
+                    date = date
+                )
+                .unwrap_or(template);
+                file_menu::show_report(&state, crate::tr!("Свойства"), &text);
             }
-            Ok(Err(error)) => state.show_error("Свойства", &error.to_string(), true),
-            Err(_) => state.show_error("Свойства", "Не удалось прочитать свойства файла.", true),
+            Ok(Err(error)) => state.show_error(crate::tr!("Свойства"), &error.to_string(), true),
+            Err(_) => state.show_error(
+                crate::tr!("Свойства"),
+                crate::tr!("Не удалось прочитать свойства файла."),
+                true,
+            ),
         }
     });
 }
@@ -1022,18 +1050,22 @@ pub(super) fn document(
         match result {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                state.show_error("Правка", &error.to_string(), true);
+                state.show_error(crate::tr!("Правка"), &error.to_string(), true);
                 return;
             }
             Err(_) => {
-                state.show_error("Правка", "Не удалось проверить файл.", true);
+                state.show_error(
+                    crate::tr!("Правка"),
+                    crate::tr!("Не удалось проверить файл."),
+                    true,
+                );
                 return;
             }
         }
         let Some(editor) = gio::AppInfo::default_for_type("text/plain", false) else {
             state.show_error(
-                "Правка",
-                "Назначьте текстовый редактор по умолчанию для текстовых файлов.",
+                crate::tr!("Правка"),
+                crate::tr!("Назначьте текстовый редактор по умолчанию для текстовых файлов."),
                 true,
             );
             return;
@@ -1043,7 +1075,7 @@ pub(super) fn document(
             .upgrade()
             .map(|window| RootExt::display(&window).app_launch_context());
         if let Err(error) = editor.launch(&[gio::File::for_path(path)], context.as_ref()) {
-            state.show_error("Правка", &error.to_string(), true);
+            state.show_error(crate::tr!("Правка"), &error.to_string(), true);
         }
     });
 }
@@ -1074,8 +1106,14 @@ fn preview(
         };
         match result {
             Ok(Ok(data)) => preview_data(&state, &title, image, data),
-            Ok(Err(error)) => state.show_error("Быстрый просмотр", &error.to_string(), true),
-            Err(_) => state.show_error("Быстрый просмотр", "Не удалось прочитать файл.", true),
+            Ok(Err(error)) => {
+                state.show_error(crate::tr!("Быстрый просмотр"), &error.to_string(), true)
+            }
+            Err(_) => state.show_error(
+                crate::tr!("Быстрый просмотр"),
+                crate::tr!("Не удалось прочитать файл."),
+                true,
+            ),
         }
     });
 }
@@ -1091,8 +1129,8 @@ pub(super) fn preview_data(state: &Commander, title: &str, image: bool, mut data
             preview_image(state, title, &data);
         } else {
             state.show_error(
-                "Быстрый просмотр",
-                "Для встроенного просмотра выберите изображение до 16 МиБ.",
+                crate::tr!("Быстрый просмотр"),
+                crate::tr!("Для встроенного просмотра выберите изображение до 16 МиБ."),
                 true,
             );
         }
@@ -1101,7 +1139,7 @@ pub(super) fn preview_data(state: &Commander, title: &str, image: bool, mut data
         data.truncate(limit);
         let mut text = String::from_utf8_lossy(&data).replace('\0', "�");
         if truncated {
-            text.push_str("\n… Показаны первые 128 КиБ.\n");
+            text.push_str(crate::tr!("\n… Показаны первые 128 КиБ.\n"));
         }
         file_menu::show_report(state, title, &text);
     }
@@ -1121,7 +1159,7 @@ fn preview_image(state: &Commander, title: &str, data: &[u8]) {
     let loaded = loader.write(data).and_then(|()| loader.close());
     if let Err(error) = loaded {
         let _ = loader.close();
-        state.show_error("Быстрый просмотр", &error.to_string(), true);
+        state.show_error(crate::tr!("Быстрый просмотр"), &error.to_string(), true);
         return;
     }
     let (Some(pixbuf), Some(window)) = (loader.pixbuf(), state.window.upgrade()) else {
@@ -1136,7 +1174,7 @@ fn preview_image(state: &Commander, title: &str, data: &[u8]) {
         .default_height(540)
         .build();
     dialog.content_area().append(&picture);
-    dialog.add_button("Закрыть", gtk::ResponseType::Close);
+    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
     dialog.connect_response(|dialog, _| dialog.close());
     dialog.present();
 }

@@ -25,7 +25,7 @@ macro_rules! api {
             pub fn open() -> io::Result<Self> {
                 let error = |err: libloading::Error| io::Error::new(
                     io::ErrorKind::Unsupported,
-                    format!("Нужна системная библиотека libarchive.so.13: {err}"),
+                    crate::trf!("Нужна системная библиотека libarchive.so.13: {err}", err = err),
                 );
                 // SAFETY: only a fixed system soname is accepted, never a user-supplied library.
                 let lib = unsafe { libloading::Library::new("libarchive.so.13") }.map_err(error)?;
@@ -106,7 +106,7 @@ impl Library {
         io::Error::new(
             io::ErrorKind::InvalidData,
             detail.map_or_else(
-                || "Ошибка чтения или записи архива.".into(),
+                || crate::tr!("Ошибка чтения или записи архива.").into(),
                 |text| crate::files::display(std::ffi::OsStr::from_bytes(text.to_bytes())),
             ),
         )
@@ -253,7 +253,10 @@ impl<'a> Zip<'a> {
 
     pub fn entry(&mut self, name: &std::path::Path, size: Option<u64>) -> io::Result<()> {
         let name = CString::new(name.to_str().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Для ZIP нужны имена в UTF-8.")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::tr!("Для ZIP нужны имена в UTF-8."),
+            )
         })?)?;
         let length = i64::try_from(size.unwrap_or(0)).map_err(|_| io::ErrorKind::InvalidInput)?;
         // SAFETY: the entry is new, libarchive copies the pathname, and write_header

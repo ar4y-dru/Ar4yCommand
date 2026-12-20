@@ -157,9 +157,9 @@ def open_journal():
         assert item.get_action_iface().do_action(0)
     else:
         # Some GTK4 versions expose menu items but not their names.
-        # Navigate from the first item; the journal is the fifth.
+        # Navigate from the first item; the journal is the sixth.
         key("Home")
-        for _ in range(4):
+        for _ in range(5):
             key("Down")
         key("Return")
     focus("Журнал операций")
@@ -980,7 +980,10 @@ def preview_flow(binary, base):
         key("Tab")
         shows_text("left fixture\n")
 
-        click(MAIN, cell("folder"))
+        # The first row can be outside the visible list after preview and
+        # pane-tab navigation. Move the GTK cursor with the keyboard instead
+        # of clicking coordinates that may now belong to the header.
+        key("Home")
         find(MAIN, hint)
         assert not showing(text_name)
         assert not cell(text).get_state_set().contains(Atspi.StateType.SELECTED)
@@ -989,13 +992,14 @@ def preview_flow(binary, base):
         shows_text("left fixture\n")
         assert cell(text).get_state_set().contains(Atspi.StateType.SELECTED)
 
-        click(MAIN, find(MAIN, "Предпросмотр", ready=True))
+        key("Control_L", "p")
         wait_for(lambda: not showing(area), "inline preview hidden")
         click(MAIN, cell("right.txt"))
         assert not showing(text_name)
         key("Control_L", "p")
         shows_text("right fixture\n")
-        click(MAIN, cell("folder"))
+        key("Tab")
+        key("Home")
         key("Return")
         find(MAIN, "В этой папке нет видимых объектов")
         find(MAIN, hint)
@@ -1479,7 +1483,7 @@ def central_panel_flow(binary, base):
 
     places = "Показать файловые команды"
     tools = "Показать быстрые переходы"
-    preferences = "Настройки ar4yCommander"
+    preferences = "Внешний вид — ar4yCommander"
     parent_label = "Показывать «На уровень выше» (..) в списке файлов"
     journal = "Журнал операций"
 
@@ -1521,7 +1525,7 @@ def central_panel_flow(binary, base):
         button(journal, "Закрыть")
         wait_for(lambda: visible_window(journal) is None, "closed empty journal")
 
-        activate_action("view-settings")
+        activate_action("appearance-settings")
         focus(preferences)
         find(preferences, "Рабочая область", Atspi.Role.LABEL)
         parent = backup_option(preferences, parent_label)
@@ -1564,10 +1568,10 @@ def central_panel_flow(binary, base):
         button(MAIN, "Показать контекстное меню")
         assert_context_next_to(cell("chosen.txt"), context_popup())
         key("Escape")
-        button(MAIN, "Копировать в буфер обмена")
+        invoke(MAIN, "Копировать в буфер обмена")
         find(MAIN, "Объектов в буфере обмена: 1", Atspi.Role.LABEL)
         click(MAIN, cell("right-marker.txt"))
-        button(MAIN, "Вставить из буфера обмена")
+        invoke(MAIN, "Вставить из буфера обмена")
         button("Скопировать файлы?", "Скопировать")
         copied = right / "chosen.txt"
         wait_for(copied.exists, "pasted the retained selection")
@@ -1590,15 +1594,18 @@ def central_panel_flow(binary, base):
         wait_for(result.exists, "archive extracted using the central panel")
         assert result.read_bytes() == payload
 
-        button(MAIN, "Файловая полка…")
+        invoke(MAIN, "Файловая полка…")
         button("Файловая полка", "Закрыть")
         click(MAIN, cell(folder.name))
-        button(MAIN, "Создать ярлык папки на рабочем столе")
+        invoke(MAIN, "Создать ярлык папки на рабочем столе")
         find(MAIN, "Ярлык папки создан на рабочем столе.", Atspi.Role.LABEL)
         assert (desktop / folder.name).readlink() == folder
 
         navigate_from(folder.name, "/")
-        cell("etc")
+        address = find(MAIN, "Путь к каталогу (Ctrl+L)", Atspi.Role.TEXT)
+        assert Atspi.Text.get_text(
+            address, 0, Atspi.Text.get_character_count(address)
+        ) == "/"
         assert len(visible_cells("..")) == 1  # Only the right panel has a parent.
         button(MAIN, tools)
         assert width(places) == wide
@@ -2237,13 +2244,13 @@ def settings_backup_flow(binary, base):
         fields = dict(line.split("=", 1) for line in raw.splitlines())
         return int(fields["WIDTH"]), int(fields["HEIGHT"])
 
-    preferences_title = "Настройки ar4yCommander"
+    preferences_title = "Внешний вид — ar4yCommander"
     chooser_title = "Цвет текста"
     custom_color = "#FFD692"
     neon_color = "#DCE8FF"
 
     def open_transparency(expected):
-        activate_action("view-settings")
+        activate_action("appearance-settings")
         slider = find(preferences_title, "Прозрачность окна", Atspi.Role.SLIDER, ready=True)
         value = slider.get_value_iface()
         assert (value.get_minimum_value(), value.get_maximum_value()) == (0, 90)

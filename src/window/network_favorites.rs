@@ -18,11 +18,11 @@ fn parse_favorite(name: &str, address: &str) -> Result<(String, RemoteUri), &'st
         || name.chars().any(char::is_control)
         || address.trim().is_empty()
     {
-        return Err("Укажите название и адрес подключения.");
+        return Err(crate::tr!("Укажите название и адрес подключения."));
     }
     let root = RemoteUri::parse(address.trim())
         .filter(|uri| Location::Remote(uri.clone()).is_bookmarkable_remote())
-        .ok_or("Укажите сервер SMB, ресурс SMB или адрес SFTP без пароля. Для SFTP можно указать имя пользователя.")?;
+        .ok_or(crate::tr!("Укажите сетевой адрес без пароля: SMB, SFTP, FTP, FTPS, WebDAV, NFS или AFP. Для протоколов с логином можно указать имя пользователя."))?;
     Ok((name.into(), root))
 }
 
@@ -33,14 +33,16 @@ fn validate_unique(
     root: &RemoteUri,
 ) -> Result<(), &'static str> {
     if favorites.len() >= MAX_FAVORITES && editing.is_none() {
-        return Err("Можно сохранить не более 40 подключений.");
+        return Err(crate::tr!("Можно сохранить не более 40 подключений."));
     }
     if favorites
         .iter()
         .enumerate()
         .any(|(index, item)| Some(index) != editing && (item.name == name || item.root == *root))
     {
-        return Err("Подключение с таким названием или адресом уже сохранено.");
+        return Err(crate::tr!(
+            "Подключение с таким названием или адресом уже сохранено."
+        ));
     }
     Ok(())
 }
@@ -101,28 +103,31 @@ pub(super) fn open(state: &Rc<Commander>) {
     };
     let i = state.active.get();
     let dialog = gtk::Dialog::builder()
-        .title("Сетевые подключения")
+        .title(crate::tr!("Сетевые подключения"))
         .transient_for(&window)
         .modal(true)
         .default_width(620)
         .build();
-    dialog.add_button("Закрыть", gtk::ResponseType::Close);
+    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
 
     let saved = gtk::ComboBoxText::new();
-    saved.set_tooltip_text(Some("Сохранённые подключения SMB и SFTP"));
+    saved.set_tooltip_text(Some(crate::tr!("Сохранённые сетевые подключения")));
     let name = gtk::Entry::builder()
-        .placeholder_text("Название, например Synology NAS")
+        .placeholder_text(crate::tr!("Название, например Synology NAS"))
         .build();
     let address = gtk::Entry::builder()
-        .placeholder_text("smb://сервер/ или sftp://пользователь@сервер/папка")
+        .placeholder_text(crate::tr!(
+            "smb://сервер/, sftp://пользователь@сервер/папка, dav://…"
+        ))
         .build();
-    let pinned = gtk::CheckButton::with_label("Показывать ярлык на центральной панели");
-    let preset = gtk::Button::with_label("Шаблон Synology NAS");
+    let pinned = gtk::CheckButton::with_label(crate::tr!("Показывать ярлык на центральной панели"));
+    let preset = gtk::Button::with_label(crate::tr!("Шаблон Synology NAS"));
     let feedback = gtk::Label::builder().xalign(0.0).wrap(true).build();
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let keepass = gtk::CheckButton::with_label("Использовать KeePass для паролей SMB и SFTP");
+    let keepass =
+        gtk::CheckButton::with_label(crate::tr!("Использовать KeePass для паролей SMB и SFTP"));
     let keepass_path = gtk::Entry::builder()
-        .placeholder_text("/home/пользователь/Passwords.kdbx")
+        .placeholder_text(crate::tr!("/home/пользователь/Passwords.kdbx"))
         .hexpand(true)
         .build();
     keepass_path.set_text(
@@ -132,7 +137,7 @@ pub(super) fn open(state: &Rc<Commander>) {
     );
     keepass.set_active(state.preferences.settings.keepass_enabled());
     let keepass_keyfile = gtk::Entry::builder()
-        .placeholder_text("/путь/к keyfile (необязательно)")
+        .placeholder_text(crate::tr!("/путь/к keyfile (необязательно)"))
         .hexpand(true)
         .build();
     keepass_keyfile.set_text(
@@ -140,12 +145,12 @@ pub(super) fn open(state: &Rc<Commander>) {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default(),
     );
-    let browse_keepass = gtk::Button::with_label("Выбрать базу…");
-    let browse_keyfile = gtk::Button::with_label("Выбрать keyfile…");
-    let apply_keepass = gtk::Button::with_label("Применить KeePass");
-    let forget_master = gtk::Button::with_label("Забыть мастер-пароль");
+    let browse_keepass = gtk::Button::with_label(crate::tr!("Выбрать базу…"));
+    let browse_keyfile = gtk::Button::with_label(crate::tr!("Выбрать keyfile…"));
+    let apply_keepass = gtk::Button::with_label(crate::tr!("Применить KeePass"));
+    let forget_master = gtk::Button::with_label(crate::tr!("Забыть мастер-пароль"));
     let keepass_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let create = gtk::Button::with_label("Создать базу…");
+    let create = gtk::Button::with_label(crate::tr!("Создать базу…"));
     keepass_buttons.append(&create);
     {
         let credentials = state.network_credentials.clone();
@@ -177,7 +182,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                                 .map(|path| path.to_string_lossy().into_owned())
                                 .unwrap_or_default(),
                         );
-                        feedback.set_text("База создана. Нажмите «Применить KeePass».");
+                        feedback.set_text(crate::tr!("База создана. Нажмите «Применить KeePass»."));
                     }
                     Ok(None) => {}
                     Err(error) => feedback.set_text(&error.to_string()),
@@ -187,11 +192,12 @@ pub(super) fn open(state: &Rc<Commander>) {
     }
     keepass_buttons.append(&apply_keepass);
     keepass_buttons.append(&forget_master);
-    let fallback =
-        gtk::CheckButton::with_label("Разрешить резервное хранилище Secret Service для KeePass");
+    let fallback = gtk::CheckButton::with_label(crate::tr!(
+        "Разрешить резервное хранилище Secret Service для KeePass"
+    ));
     fallback.set_active(state.preferences.settings.keepass_fallback());
     let keepass_hint = gtk::Label::builder()
-        .label("Можно использовать мастер-пароль, keyfile или оба компонента. Данные остаются в памяти 15 минут после разблокировки.")
+        .label(crate::tr!("Можно использовать мастер-пароль, keyfile или оба компонента. Данные остаются в памяти 15 минут после разблокировки."))
         .xalign(0.0)
         .wrap(true)
         .css_classes(["dim-label"])
@@ -234,16 +240,16 @@ pub(super) fn open(state: &Rc<Commander>) {
         address_for_preset.set_text("");
         pinned_for_preset.set_active(true);
         feedback_for_preset.set_text(
-            "Введите адрес NAS, например smb://192.168.1.10/ или smb://nas.local/. Логин и пароль запросит система.",
+            crate::tr!("Введите адрес, например smb://192.168.1.10/ или sftp://пользователь@nas.local/. Логин и пароль запросит система."),
         );
         address_for_preset.grab_focus();
     });
 
     for (caption, action) in [
-        ("Добавить", Action::Add),
-        ("Сохранить", Action::Save),
-        ("Открыть", Action::Open),
-        ("Удалить", Action::Delete),
+        (crate::tr!("Добавить"), Action::Add),
+        (crate::tr!("Сохранить"), Action::Save),
+        (crate::tr!("Открыть"), Action::Open),
+        (crate::tr!("Удалить"), Action::Delete),
     ] {
         let button = gtk::Button::with_label(caption);
         let weak = Rc::downgrade(state);
@@ -266,7 +272,7 @@ pub(super) fn open(state: &Rc<Commander>) {
             let result = match action {
                 Action::Add | Action::Save => {
                     if matches!(action, Action::Save) && selected.is_none() {
-                        feedback.set_text("Выберите подключение для изменения.");
+                        feedback.set_text(crate::tr!("Выберите подключение для изменения."));
                         return;
                     }
                     let parsed = parse_favorite(name.text().as_str(), address.text().as_str());
@@ -284,16 +290,28 @@ pub(super) fn open(state: &Rc<Commander>) {
                             let is_pinned = pinned.is_active();
                             match editing {
                                 Some(index) => {
-                                    let last = if favorites[index].root == root {
+                                    let same_root = favorites[index].root == root;
+                                    let last = if same_root {
                                         favorites[index].last.clone()
                                     } else {
                                         root.clone()
+                                    };
+                                    let (resources, dismissed_resources) = if same_root {
+                                        (
+                                            favorites[index].resources.clone(),
+                                            favorites[index].dismissed_resources.clone(),
+                                        )
+                                    } else {
+                                        (Vec::new(), Vec::new())
                                     };
                                     favorites[index] = NetworkFavorite {
                                         name: entered_name,
                                         root,
                                         last,
                                         pinned: is_pinned,
+                                        suppressed: !is_pinned,
+                                        resources,
+                                        dismissed_resources,
                                     };
                                     index
                                 }
@@ -303,6 +321,9 @@ pub(super) fn open(state: &Rc<Commander>) {
                                         root: root.clone(),
                                         last: root,
                                         pinned: is_pinned,
+                                        suppressed: !is_pinned,
+                                        resources: Vec::new(),
+                                        dismissed_resources: Vec::new(),
                                     });
                                     favorites.len() - 1
                                 }
@@ -316,7 +337,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                 }
                 Action::Open => {
                     let Some(index) = selected else {
-                        feedback.set_text("Выберите сохранённое подключение.");
+                        feedback.set_text(crate::tr!("Выберите сохранённое подключение."));
                         return;
                     };
                     if !state.can_navigate() || state.panes[i].loading.get() {
@@ -331,7 +352,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                 }
                 Action::Delete => {
                     let Some(index) = selected else {
-                        feedback.set_text("Выберите сохранённое подключение.");
+                        feedback.set_text(crate::tr!("Выберите сохранённое подключение."));
                         return;
                     };
                     favorites.remove(index);
@@ -344,7 +365,7 @@ pub(super) fn open(state: &Rc<Commander>) {
             feedback.set_text(
                 &error
                     .map(|error| error.to_string())
-                    .unwrap_or_else(|| "Изменения сохранены.".into()),
+                    .unwrap_or_else(|| crate::tr!("Изменения сохранены.").into()),
             );
             refresh_list(&saved, settings, Some(result));
             super::preferences::refresh_navigation(&state);
@@ -366,9 +387,9 @@ pub(super) fn open(state: &Rc<Commander>) {
                 if let Some(path) = choose_keepass_database(&window, false).await {
                     keepass.set_active(true);
                     keepass_path.set_text(&path.to_string_lossy());
-                    feedback.set_text(
-                        "Нажмите «Применить KeePass», чтобы проверить базу и запомнить доступ.",
-                    );
+                    feedback.set_text(crate::tr!(
+                        "Нажмите «Применить KeePass», чтобы проверить базу и запомнить доступ."
+                    ));
                 }
             });
         });
@@ -385,8 +406,9 @@ pub(super) fn open(state: &Rc<Commander>) {
                 if let Some(path) = choose_keepass_keyfile(&window).await {
                     keepass.set_active(true);
                     keepass_keyfile.set_text(&path.to_string_lossy());
-                    feedback
-                        .set_text("Нажмите «Применить KeePass», чтобы проверить базу и keyfile.");
+                    feedback.set_text(crate::tr!(
+                        "Нажмите «Применить KeePass», чтобы проверить базу и keyfile."
+                    ));
                 }
             });
         });
@@ -410,7 +432,9 @@ pub(super) fn open(state: &Rc<Commander>) {
                     .as_ref()
                     .is_none_or(|path| !path.is_absolute() || !regular_file(path))
             {
-                feedback.set_text("Выберите существующую базу KeePass в формате KDBX4.");
+                feedback.set_text(crate::tr!(
+                    "Выберите существующую базу KeePass в формате KDBX4."
+                ));
                 return;
             }
             let keyfile_text = keepass_keyfile.text().to_string();
@@ -421,7 +445,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                     .is_none()
                     || !regular_file(path)
             }) {
-                feedback.set_text("Выберите существующий локальный keyfile.");
+                feedback.set_text(crate::tr!("Выберите существующий локальный keyfile."));
                 return;
             }
             let settings = &state.preferences.settings;
@@ -435,8 +459,9 @@ pub(super) fn open(state: &Rc<Commander>) {
             }
             if !keepass.is_active() {
                 state.network_credentials.forget_master();
-                feedback
-                    .set_text("KeePass отключён. Пароли будут храниться в системном хранилище.");
+                feedback.set_text(crate::tr!(
+                    "KeePass отключён. Пароли будут храниться в системном хранилище."
+                ));
                 return;
             }
             let window = window.clone();
@@ -444,10 +469,11 @@ pub(super) fn open(state: &Rc<Commander>) {
             let settings = settings.clone();
             let credentials = state.network_credentials.clone();
             gtk::glib::spawn_future_local(async move {
-                feedback.set_text("Проверяю базу KeePass…");
+                feedback.set_text(crate::tr!("Проверяю базу KeePass…"));
                 match credentials.unlock(&settings, &window).await {
-                    Ok(()) => feedback
-                        .set_text("KeePass подключён. Мастер-пароль сохранён только в памяти."),
+                    Ok(()) => feedback.set_text(crate::tr!(
+                        "KeePass подключён. Мастер-пароль сохранён только в памяти."
+                    )),
                     Err(error) => feedback.set_text(&error.to_string()),
                 }
             });
@@ -459,7 +485,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         let feedback = feedback.clone();
         forget_master.connect_clicked(move |_| {
             credentials.forget_master();
-            feedback.set_text("Мастер-пароль KeePass удалён из памяти.");
+            feedback.set_text(crate::tr!("Мастер-пароль KeePass удалён из памяти."));
         });
     }
 
@@ -515,17 +541,17 @@ pub(super) async fn choose_keepass_keyfile(
     window: &gtk::ApplicationWindow,
 ) -> Option<std::path::PathBuf> {
     let dialog = gtk::FileChooserDialog::new(
-        Some("Выберите keyfile"),
+        Some(crate::tr!("Выберите keyfile")),
         Some(window),
         gtk::FileChooserAction::Open,
         &[
-            ("Отмена", gtk::ResponseType::Cancel),
-            ("Выбрать", gtk::ResponseType::Accept),
+            (crate::tr!("Отмена"), gtk::ResponseType::Cancel),
+            (crate::tr!("Выбрать"), gtk::ResponseType::Accept),
         ],
     );
     dialog.set_modal(true);
     let filter = gtk::FileFilter::new();
-    filter.set_name(Some("Файлы keyfile (любое расширение)"));
+    filter.set_name(Some(crate::tr!("Файлы keyfile (любое расширение)")));
     filter.add_pattern("*");
     dialog.add_filter(&filter);
     let result = dialog.run_future().await;
@@ -542,7 +568,7 @@ pub(super) async fn choose_keepass_database(
     save: bool,
 ) -> Option<std::path::PathBuf> {
     let dialog = gtk::FileChooserDialog::new(
-        Some("Выберите базу KeePass"),
+        Some(crate::tr!("Выберите базу KeePass")),
         Some(window),
         if save {
             gtk::FileChooserAction::Save
@@ -550,8 +576,8 @@ pub(super) async fn choose_keepass_database(
             gtk::FileChooserAction::Open
         },
         &[
-            ("Отмена", gtk::ResponseType::Cancel),
-            ("Выбрать", gtk::ResponseType::Accept),
+            (crate::tr!("Отмена"), gtk::ResponseType::Cancel),
+            (crate::tr!("Выбрать"), gtk::ResponseType::Accept),
         ],
     );
     dialog.set_modal(true);
@@ -559,7 +585,7 @@ pub(super) async fn choose_keepass_database(
         dialog.set_current_name("passwords.kdbx");
     }
     let filter = gtk::FileFilter::new();
-    filter.set_name(Some("Базы KeePass (*.kdbx)"));
+    filter.set_name(Some(crate::tr!("Базы KeePass (*.kdbx)")));
     filter.add_pattern("*.kdbx");
     filter.add_pattern("*.KDBX");
     dialog.add_filter(&filter);
@@ -575,6 +601,7 @@ pub(super) async fn choose_keepass_database(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::NetworkResource;
 
     fn favorite(name: &str, address: &str, pinned: bool) -> NetworkFavorite {
         let root = RemoteUri::parse(address).unwrap();
@@ -583,6 +610,9 @@ mod tests {
             last: root.clone(),
             root,
             pinned,
+            suppressed: false,
+            resources: Vec::new(),
+            dismissed_resources: Vec::new(),
         }
     }
 
@@ -597,6 +627,9 @@ mod tests {
             last: root.clone(),
             root,
             pinned: true,
+            suppressed: false,
+            resources: Vec::new(),
+            dismissed_resources: Vec::new(),
         }]);
         assert!(!remember(&settings, &outside));
         assert!(remember(&settings, &child));
@@ -613,8 +646,38 @@ mod tests {
             root: root.clone(),
             last,
             pinned: false,
+            suppressed: false,
+            resources: Vec::new(),
+            dismissed_resources: Vec::new(),
         }]);
         assert_eq!(settings.network_favorites()[0].last, root);
+    }
+
+    #[test]
+    fn remembered_resources_survive_settings_round_trip() {
+        let settings = Settings::load();
+        let root = RemoteUri::parse("smb://example.invalid/").unwrap();
+        let downloads = RemoteUri::parse("smb://example.invalid/Downloads").unwrap();
+        let archive = RemoteUri::parse("smb://example.invalid/Archive").unwrap();
+        settings.set_network_favorites(&[NetworkFavorite {
+            name: "Synology NAS".into(),
+            root: root.clone(),
+            last: root,
+            pinned: true,
+            suppressed: true,
+            resources: vec![NetworkResource {
+                name: "Downloads".into(),
+                uri: downloads,
+            }],
+            dismissed_resources: vec![archive],
+        }]);
+        let restored = settings.network_favorites();
+        assert_eq!(restored[0].resources[0].name, "Downloads");
+        assert!(restored[0].suppressed);
+        assert_eq!(
+            restored[0].dismissed_resources[0].as_str(),
+            "smb://example.invalid/Archive"
+        );
     }
 
     #[test]

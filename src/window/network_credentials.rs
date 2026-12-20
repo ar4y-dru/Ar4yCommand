@@ -64,8 +64,8 @@ impl Manager {
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => return None,
                     Err(error) => warning(
                         window,
-                        "KeePass недоступен",
-                        "Не удалось получить пароль из выбранной базы.",
+                        crate::tr!("KeePass недоступен"),
+                        crate::tr!("Не удалось получить пароль из выбранной базы."),
                         &error.to_string(),
                     ),
                 }
@@ -155,7 +155,9 @@ impl Manager {
                         })
                         .await
                         .unwrap_or_else(|_| {
-                            Err(io::Error::other("Сбой фонового сохранения KeePass."))
+                            Err(io::Error::other(crate::tr!(
+                                "Сбой фонового сохранения KeePass."
+                            )))
                         });
                         if saved.is_ok() {
                             return Ok(());
@@ -163,7 +165,8 @@ impl Manager {
                         keepass_problem = Some(saved.unwrap_err().to_string());
                     }
                     Ok(None) => {
-                        keepass_problem = Some("Мастер-пароль KeePass не введён.".into());
+                        keepass_problem =
+                            Some(crate::tr!("Мастер-пароль KeePass не введён.").into());
                     }
                     Err(error) => keepass_problem = Some(error.to_string()),
                 }
@@ -171,15 +174,15 @@ impl Manager {
         }
         if settings.keepass_enabled() && !settings.keepass_fallback() {
             return Err(io::Error::other(
-                keepass_problem.unwrap_or_else(|| "Не выбрана база KeePass".into()),
+                keepass_problem.unwrap_or_else(|| crate::tr!("Не выбрана база KeePass").into()),
             ));
         }
         store_system_password(address, credential).await?;
         if let Some(problem) = keepass_problem {
             warning(
                 window,
-                "Пароль сохранён в системном хранилище",
-                "KeePass не использован. Пароль сохранён через Secret Service.",
+                crate::tr!("Пароль сохранён в системном хранилище"),
+                crate::tr!("KeePass не использован. Пароль сохранён через Secret Service."),
                 &problem,
             );
         }
@@ -192,9 +195,9 @@ impl Manager {
         path: &Path,
     ) -> io::Result<Option<DatabaseAccess>> {
         if crate::settings::valid_keepass_path(path.to_str().unwrap_or_default()).is_none() {
-            return Err(io::Error::other(
-                "Выберите локальный файл с расширением .kdbx.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Выберите локальный файл с расширением .kdbx."
+            )));
         }
         let Some(access) = ask_keepass_access(window, path, true, None).await? else {
             return Ok(None);
@@ -203,7 +206,7 @@ impl Manager {
         let target = path.to_owned();
         gio::spawn_blocking(move || network_keepass::create_database(&target, &key))
             .await
-            .map_err(|_| io::Error::other("Не удалось создать базу."))??;
+            .map_err(|_| io::Error::other(crate::tr!("Не удалось создать базу.")))??;
         self.remember(path, &access);
         Ok(Some(access))
     }
@@ -213,14 +216,14 @@ impl Manager {
         settings: &Settings,
         window: &gtk::ApplicationWindow,
     ) -> io::Result<()> {
-        let path = settings
-            .keepass_database()
-            .ok_or_else(|| io::Error::other("Выберите существующую базу KeePass .kdbx."))?;
+        let path = settings.keepass_database().ok_or_else(|| {
+            io::Error::other(crate::tr!("Выберите существующую базу KeePass .kdbx."))
+        })?;
         let keyfile = settings.keepass_keyfile();
         self.ensure_access(window, &path, keyfile.as_deref())
             .await?
             .map(drop)
-            .ok_or_else(|| io::Error::other("Доступ к KeePass не подтверждён."))
+            .ok_or_else(|| io::Error::other(crate::tr!("Доступ к KeePass не подтверждён.")))
     }
 
     pub(super) async fn mount(
@@ -309,8 +312,8 @@ impl Manager {
                 if let Err(error) = self.store(settings, window, address, &credential).await {
                     warning(
                         window,
-                        "Пароль не сохранён",
-                        "Подключение установлено. Проверьте настройки хранилища.",
+                        crate::tr!("Пароль не сохранён"),
+                        crate::tr!("Подключение установлено. Проверьте настройки хранилища."),
                         &error.to_string(),
                     );
                 }
@@ -337,18 +340,25 @@ impl Manager {
                 network_keepass::lookup_accounts(&path_for_read, &access, &address_for_read)
             })
             .await
-            .unwrap_or_else(|_| Err(io::Error::other("Сбой фонового чтения KeePass.")));
+            .unwrap_or_else(|_| {
+                Err(io::Error::other(crate::tr!(
+                    "Сбой фонового чтения KeePass."
+                )))
+            });
             match result {
                 Err(_) if cached && attempt == 0 => self.forget_master(),
                 Ok(mut accounts) if accounts.len() > 1 => {
                     let dialog = gtk::Dialog::builder()
-                        .title("Учётная запись KeePass")
+                        .title(crate::tr!("Учётная запись KeePass"))
                         .transient_for(window)
                         .modal(true)
                         .build();
                     let choices = gtk::ComboBoxText::new();
                     for account in &accounts {
-                        let login = account.username.as_deref().unwrap_or("Без логина");
+                        let login = account
+                            .username
+                            .as_deref()
+                            .unwrap_or(crate::tr!("Без логина"));
                         let label = account.domain.as_deref().map_or_else(
                             || login.to_owned(),
                             |domain| format!("{domain} / {login}"),
@@ -357,8 +367,8 @@ impl Manager {
                     }
                     choices.set_active(Some(0));
                     dialog.content_area().append(&choices);
-                    dialog.add_button("Ввести вручную", gtk::ResponseType::Cancel);
-                    dialog.add_button("Выбрать", gtk::ResponseType::Accept);
+                    dialog.add_button(crate::tr!("Ввести вручную"), gtk::ResponseType::Cancel);
+                    dialog.add_button(crate::tr!("Выбрать"), gtk::ResponseType::Accept);
                     let response = dialog.run_future().await;
                     dialog.close();
                     let Some(index) = choices
@@ -373,7 +383,7 @@ impl Manager {
                 Err(error) => return Err(error),
             }
         }
-        Err(io::Error::other("KeePass не разблокирован."))
+        Err(io::Error::other(crate::tr!("KeePass не разблокирован.")))
     }
 
     pub(super) fn remember(self: &Rc<Self>, path: &Path, access: &DatabaseAccess) {
@@ -421,19 +431,25 @@ impl Manager {
                 network_keepass::validate_database(&path_for_validate, &attempt)
             })
             .await
-            .unwrap_or_else(|_| Err(io::Error::other("Сбой фоновой проверки KeePass.")));
+            .unwrap_or_else(|_| {
+                Err(io::Error::other(crate::tr!(
+                    "Сбой фоновой проверки KeePass."
+                )))
+            });
             if valid.is_ok() {
                 self.remember(path, &access);
                 return Ok(Some(access));
             }
             warning(
                 window,
-                "Не удалось открыть KeePass",
-                "Проверьте мастер-пароль, keyfile и формат базы KDBX4. Попробуйте ещё раз.",
+                crate::tr!("Не удалось открыть KeePass"),
+                crate::tr!(
+                    "Проверьте мастер-пароль, keyfile и формат базы KDBX4. Попробуйте ещё раз."
+                ),
                 &valid.unwrap_err().to_string(),
             );
         }
-        Err(io::Error::other("KeePass не разблокирован."))
+        Err(io::Error::other(crate::tr!("KeePass не разблокирован.")))
     }
 }
 
@@ -479,7 +495,7 @@ fn apply_credential(operation: &gio::MountOperation, credential: &NetworkCredent
 
 async fn choose_provider(window: &gtk::ApplicationWindow) -> Option<u32> {
     let dialog = gtk::Dialog::builder()
-        .title("Хранение паролей SMB и SFTP")
+        .title(crate::tr!("Хранение паролей SMB и SFTP"))
         .transient_for(window)
         .modal(true)
         .default_width(460)
@@ -492,24 +508,26 @@ async fn choose_provider(window: &gtk::ApplicationWindow) -> Option<u32> {
     content.set_margin_end(16);
     let list = gtk::ComboBoxText::new();
     for label in [
-        "Встроенная база KeePass",
-        "Создать базу KeePass в другой папке…",
-        "Подключить существующую базу KeePass…",
-        "Системное хранилище Secret Service",
+        crate::tr!("Встроенная база KeePass"),
+        crate::tr!("Создать базу KeePass в другой папке…"),
+        crate::tr!("Подключить существующую базу KeePass…"),
+        crate::tr!("Системное хранилище Secret Service"),
     ] {
         list.append_text(label);
     }
     list.set_active(Some(0));
     content.append(&list);
-    content.append(&gtk::Label::builder().wrap(true).xalign(0.0).label(format!("Выбор сохранится для следующих подключений. KeePassXC устанавливать не требуется.\nВстроенная база — {}",network_keepass::default_path().display())).build());
+    let keepass_path = network_keepass::default_path();
+    let keepass_path = keepass_path.display();
+    content.append(&gtk::Label::builder().wrap(true).xalign(0.0).label(crate::trf!("Выбор сохранится для следующих подключений. KeePassXC устанавливать не требуется.\nВстроенная база — {}", keepass_path)).build());
     if gio::AppInfo::default_for_uri_scheme("appstream").is_some() {
         content.append(&gtk::LinkButton::with_label(
             "appstream://org.keepassxc.KeePassXC",
-            "KeePassXC в магазине приложений",
+            crate::tr!("KeePassXC в магазине приложений"),
         ));
     }
-    dialog.add_button("Не сохранять", gtk::ResponseType::Cancel);
-    dialog.add_button("Продолжить", gtk::ResponseType::Accept);
+    dialog.add_button(crate::tr!("Не сохранять"), gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Продолжить"), gtk::ResponseType::Accept);
     let answer = dialog.run_future().await;
     dialog.close();
     list.active()
@@ -524,21 +542,21 @@ pub(super) async fn ask_keepass_access(
 ) -> io::Result<Option<DatabaseAccess>> {
     let dialog = gtk::Dialog::builder()
         .title(if creating {
-            "Создать базу KeePass"
+            crate::tr!("Создать базу KeePass")
         } else {
-            "Доступ к KeePass"
+            crate::tr!("Доступ к KeePass")
         })
         .transient_for(window)
         .modal(true)
         .default_width(520)
         .build();
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
     dialog
         .add_button(
             if creating {
-                "Создать"
+                crate::tr!("Создать")
             } else {
-                "Разблокировать"
+                crate::tr!("Разблокировать")
             },
             gtk::ResponseType::Accept,
         )
@@ -551,7 +569,7 @@ pub(super) async fn ask_keepass_access(
     content.set_margin_start(12);
     content.set_margin_end(12);
     let detail = gtk::Label::builder()
-        .label(format!(
+        .label(crate::trf!(
             "База: {}",
             path.file_name()
                 .map(|name| name.to_string_lossy())
@@ -561,19 +579,23 @@ pub(super) async fn ask_keepass_access(
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .build();
     let password = gtk::PasswordEntry::builder()
-        .placeholder_text("Мастер-пароль (можно оставить пустым при keyfile)")
+        .placeholder_text(crate::tr!(
+            "Мастер-пароль (можно оставить пустым при keyfile)"
+        ))
         .activates_default(true)
         .show_peek_icon(true)
         .build();
-    password.update_property(&[gtk::accessible::Property::Label("Мастер-пароль KeePass")]);
+    password.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Мастер-пароль KeePass"
+    ))]);
     let keyfile = gtk::Entry::builder()
-        .placeholder_text("/путь/к/keyfile (необязательно)")
+        .placeholder_text(crate::tr!("/путь/к/keyfile (необязательно)"))
         .hexpand(true)
         .build();
     if let Some(path) = default_keyfile {
         keyfile.set_text(&path.to_string_lossy());
     }
-    let browse = gtk::Button::with_label("Выбрать keyfile…");
+    let browse = gtk::Button::with_label(crate::tr!("Выбрать keyfile…"));
     {
         let window = window.clone();
         let keyfile = keyfile.clone();
@@ -593,9 +615,9 @@ pub(super) async fn ask_keepass_access(
     keyfile_row.append(&browse);
     let note = gtk::Label::builder()
         .label(if creating {
-            "Укажите мастер-пароль, существующий keyfile или оба компонента. Пароль — не менее 12 символов; без пароля используется только keyfile."
+            crate::tr!("Укажите мастер-пароль, существующий keyfile или оба компонента. Пароль — не менее 12 символов; без пароля используется только keyfile.")
         } else {
-            "Можно использовать мастер-пароль, keyfile или оба компонента. Данные остаются в памяти до 15 минут."
+            crate::tr!("Можно использовать мастер-пароль, keyfile или оба компонента. Данные остаются в памяти до 15 минут.")
         })
         .xalign(0.0)
         .wrap(true)
@@ -603,7 +625,7 @@ pub(super) async fn ask_keepass_access(
     content.append(&detail);
     content.append(&password);
     let repeat = gtk::PasswordEntry::builder()
-        .placeholder_text("Повторите мастер-пароль")
+        .placeholder_text(crate::tr!("Повторите мастер-пароль"))
         .activates_default(true)
         .build();
     if creating {
@@ -621,18 +643,22 @@ pub(super) async fn ask_keepass_access(
         let keyfile_text = keyfile.text().trim().to_string();
         let keyfile_path = (!keyfile_text.is_empty()).then(|| PathBuf::from(&keyfile_text));
         if password_text.is_empty() && keyfile_path.is_none() {
-            note.set_text("Введите мастер-пароль или выберите keyfile.");
+            note.set_text(crate::tr!("Введите мастер-пароль или выберите keyfile."));
         } else if password_text.len() > 1024 {
-            note.set_text("Мастер-пароль должен быть не длиннее 1024 байтов.");
+            note.set_text(crate::tr!(
+                "Мастер-пароль должен быть не длиннее 1024 байтов."
+            ));
         } else if creating && !password_text.is_empty() && password_text.chars().count() < 12 {
-            note.set_text("Мастер-пароль должен содержать не менее 12 символов.");
+            note.set_text(crate::tr!(
+                "Мастер-пароль должен содержать не менее 12 символов."
+            ));
         } else if creating && password_text != repeat.text() {
-            note.set_text("Пароли не совпадают.");
+            note.set_text(crate::tr!("Пароли не совпадают."));
         } else if keyfile_path.as_ref().is_some_and(|path| {
             crate::settings::valid_keepass_keyfile_path(path.to_str().unwrap_or_default()).is_none()
                 || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
         }) {
-            note.set_text("Выберите существующий локальный keyfile.");
+            note.set_text(crate::tr!("Выберите существующий локальный keyfile."));
         } else {
             break answer;
         }
@@ -648,7 +674,9 @@ pub(super) async fn ask_keepass_access(
         return Ok(None);
     }
     let access = DatabaseAccess::new(password, keyfile).map_err(|_| {
-        io::Error::other("Укажите мастер-пароль, существующий keyfile или оба компонента.")
+        io::Error::other(crate::tr!(
+            "Укажите мастер-пароль, существующий keyfile или оба компонента."
+        ))
     })?;
     Ok(Some(access))
 }
@@ -661,14 +689,14 @@ async fn ask_network_credential(
     flags: gio::AskPasswordFlags,
 ) -> Option<(NetworkCredential, bool)> {
     let dialog = gtk::Dialog::builder()
-        .title("Пароль сетевого подключения")
+        .title(crate::tr!("Пароль сетевого подключения"))
         .transient_for(window)
         .modal(true)
         .default_width(460)
         .build();
-    dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+    dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
     dialog
-        .add_button("Подключиться", gtk::ResponseType::Accept)
+        .add_button(crate::tr!("Подключиться"), gtk::ResponseType::Accept)
         .add_css_class("suggested-action");
     dialog.set_default_response(gtk::ResponseType::Accept);
     let content = dialog.content_area();
@@ -679,7 +707,7 @@ async fn ask_network_credential(
     content.set_margin_end(12);
     let detail = gtk::Label::builder()
         .label(if message.is_empty() {
-            "Введите учетные данные для подключения."
+            crate::tr!("Введите учетные данные для подключения.")
         } else {
             message
         })
@@ -688,27 +716,30 @@ async fn ask_network_credential(
         .build();
     content.append(&detail);
     let username = gtk::Entry::builder()
-        .placeholder_text("Имя пользователя")
+        .placeholder_text(crate::tr!("Имя пользователя"))
         .text(default_user)
         .build();
-    username.update_property(&[gtk::accessible::Property::Label("Имя пользователя")]);
+    username.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Имя пользователя"
+    ))]);
     let domain = gtk::Entry::builder()
-        .placeholder_text("Домен (необязательно)")
+        .placeholder_text(crate::tr!("Домен (необязательно)"))
         .text(default_domain)
         .build();
-    domain.update_property(&[gtk::accessible::Property::Label("Домен")]);
+    domain.update_property(&[gtk::accessible::Property::Label(crate::tr!("Домен"))]);
     let password = gtk::PasswordEntry::builder()
-        .placeholder_text("Пароль")
+        .placeholder_text(crate::tr!("Пароль"))
         .activates_default(true)
         .show_peek_icon(true)
         .build();
-    password.update_property(&[gtk::accessible::Property::Label("Пароль")]);
+    password.update_property(&[gtk::accessible::Property::Label(crate::tr!("Пароль"))]);
     content.append(&username);
     if flags.contains(gio::AskPasswordFlags::NEED_DOMAIN) {
         content.append(&domain);
     }
     content.append(&password);
-    let save = gtk::CheckButton::with_label("Сохранить пароль для следующих подключений");
+    let save =
+        gtk::CheckButton::with_label(crate::tr!("Сохранить пароль для следующих подключений"));
     save.set_active(true);
     content.append(&save);
     username.grab_focus();
@@ -721,8 +752,8 @@ async fn ask_network_credential(
         if password_text.is_empty() || password_text.len() > 4096 {
             warning(
                 window,
-                "Проверьте пароль",
-                "Пароль не должен быть пустым и не может превышать 4096 байтов.",
+                crate::tr!("Проверьте пароль"),
+                crate::tr!("Пароль не должен быть пустым и не может превышать 4096 байтов."),
                 "",
             );
             password.grab_focus();
@@ -748,7 +779,7 @@ fn warning(window: &gtk::ApplicationWindow, title: &str, text: &str, detail: &st
         .secondary_text(detail)
         .message_type(gtk::MessageType::Warning)
         .build();
-    dialog.add_button("Готово", gtk::ResponseType::Close);
+    dialog.add_button(crate::tr!("Готово"), gtk::ResponseType::Close);
     dialog.connect_response(|dialog, _| dialog.close());
     dialog.present();
 }

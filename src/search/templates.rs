@@ -35,8 +35,26 @@ impl Preset {
         }
     }
 
+    #[cfg(test)]
     pub fn description(&self) -> String {
         match (self.masks, self.note) {
+            ("", note) => note.to_owned(),
+            (masks, "") => masks.to_owned(),
+            (masks, note) => format!("{masks} · {note}"),
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        crate::tr!(self.name)
+    }
+
+    pub fn display_category(&self) -> &'static str {
+        crate::tr!(self.category)
+    }
+
+    pub fn display_description(&self) -> String {
+        let note = crate::tr!(self.note);
+        match (self.masks, note) {
             ("", note) => note.to_owned(),
             (masks, "") => masks.to_owned(),
             (masks, note) => format!("{masks} · {note}"),

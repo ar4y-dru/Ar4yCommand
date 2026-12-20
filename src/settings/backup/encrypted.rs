@@ -129,9 +129,9 @@ impl EncryptedBackup {
         } else if data.starts_with(VAULT_V2) {
             Self::open_vault_v2(data, passphrase)
         } else {
-            Err(io::Error::other(
-                "Версия зашифрованной копии не поддерживается.",
-            ))
+            Err(io::Error::other(crate::tr!(
+                "Версия зашифрованной копии не поддерживается."
+            )))
         }
     }
 
@@ -241,9 +241,9 @@ impl EncryptedBackup {
     fn decrypt(data: &[u8], passphrase: &str, magic: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
         Self::check_length(data.len(), magic)?;
         if !data.starts_with(magic) {
-            return Err(io::Error::other(
-                "Версия зашифрованной копии не поддерживается.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Версия зашифрованной копии не поддерживается."
+            )));
         }
         let header_bytes = magic.len() + SALT_BYTES + NONCE_BYTES;
         if data.len() < header_bytes + TAG_BYTES {
@@ -262,7 +262,7 @@ impl EncryptedBackup {
                 ciphertext,
                 tag[..].into(),
             )
-            .map_err(|_| io::Error::other("Неверный пароль или копия повреждена."))?;
+            .map_err(|_| io::Error::other(crate::tr!("Неверный пароль или копия повреждена.")))?;
         payload.truncate(body.len() - TAG_BYTES);
         Ok(payload)
     }
@@ -288,14 +288,18 @@ fn take_slice<'a>(bytes: &'a [u8], offset: &mut usize, len: usize) -> io::Result
 
 fn check_passphrase(passphrase: &str, saving: bool) -> io::Result<()> {
     if (saving && passphrase.chars().take(12).count() < 12) || passphrase.len() > 1024 {
-        return Err(io::Error::other("Недопустимая длина пароля копии."));
+        return Err(io::Error::other(crate::tr!(
+            "Недопустимая длина пароля копии."
+        )));
     }
     Ok(())
 }
 
 fn cipher(passphrase: &str, salt: &[u8]) -> io::Result<XChaCha20Poly1305> {
     if passphrase.is_empty() || passphrase.len() > 1024 {
-        return Err(io::Error::other("Недопустимая длина пароля копии."));
+        return Err(io::Error::other(crate::tr!(
+            "Недопустимая длина пароля копии."
+        )));
     }
     // Argon2id v1.3, 64 MiB, 3 passes and a single lane. Parameters are fixed
     // by the file version, never read from an untrusted file.
@@ -308,7 +312,9 @@ fn cipher(passphrase: &str, salt: &[u8]) -> io::Result<XChaCha20Poly1305> {
 }
 
 fn unavailable() -> io::Error {
-    io::Error::other("Не удалось зашифровать или расшифровать копию настроек.")
+    io::Error::other(crate::tr!(
+        "Не удалось зашифровать или расшифровать копию настроек."
+    ))
 }
 
 #[cfg(test)]

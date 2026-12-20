@@ -87,7 +87,7 @@ impl GalleryUi {
         self.label_marker.set_visible(item.label.is_some());
         crate::window::labels::apply_color(&self.label_marker, item.label.as_deref());
         self.label_value
-            .set_text(item.label.as_deref().unwrap_or("Без метки"));
+            .set_text(item.label.as_deref().unwrap_or(crate::tr!("Без метки")));
         self.previous.set_sensitive(index > 0);
         self.next.set_sensitive(index + 1 < self.items.len());
         self.stack.set_visible_child_name("loading");
@@ -124,7 +124,8 @@ fn load_current(ui: &Rc<GalleryUi>) {
                 ui.stack.set_visible_child_name("image");
             }
             Ok(Ok(_)) => {
-                ui.error.set_text("Файл не является изображением.");
+                ui.error
+                    .set_text(crate::tr!("Файл не является изображением."));
                 ui.stack.set_visible_child_name("error");
             }
             Ok(Err(error)) => {
@@ -133,7 +134,7 @@ fn load_current(ui: &Rc<GalleryUi>) {
             }
             Err(_) => {
                 ui.error
-                    .set_text("Фоновая загрузка изображения прервалась.");
+                    .set_text(crate::tr!("Фоновая загрузка изображения прервалась."));
                 ui.stack.set_visible_child_name("error");
             }
         }
@@ -158,7 +159,7 @@ fn load_thumbnail(picture: gtk::Picture, item: GalleryItem) {
 
 pub(super) fn open(state: &Rc<Commander>, pane: usize, path: PathBuf) {
     let Some(folder) = path.parent().map(Path::to_path_buf) else {
-        state.set_status("Не удалось определить папку изображения.");
+        state.set_status(crate::tr!("Не удалось определить папку изображения."));
         return;
     };
     let show_hidden = state.hidden.is_active();
@@ -172,15 +173,15 @@ pub(super) fn open(state: &Rc<Commander>, pane: usize, path: PathBuf) {
         let items = match result {
             Ok(Ok(items)) if !items.is_empty() => items,
             Ok(Ok(_)) => {
-                state.set_status("В этой папке нет изображений.");
+                state.set_status(crate::tr!("В этой папке нет изображений."));
                 return;
             }
             Ok(Err(error)) => {
-                state.show_error("Галерея", &error.to_string(), true);
+                state.show_error(crate::tr!("Галерея"), &error.to_string(), true);
                 return;
             }
             Err(_) => {
-                state.set_status("Не удалось прочитать список изображений.");
+                state.set_status(crate::tr!("Не удалось прочитать список изображений."));
                 return;
             }
         };
@@ -200,7 +201,7 @@ fn present(
     initial: usize,
 ) {
     let dialog = gtk::Dialog::builder()
-        .title("Галерея")
+        .title(crate::tr!("Галерея"))
         .transient_for(window)
         .modal(true)
         .default_width(1040)
@@ -222,7 +223,10 @@ fn present(
     top.set_margin_bottom(8);
     let icon = gtk::Image::from_icon_name("image-x-generic-symbolic");
     icon.set_pixel_size(18);
-    let heading = gtk::Label::builder().label("Галерея").xalign(0.0).build();
+    let heading = gtk::Label::builder()
+        .label(crate::tr!("Галерея"))
+        .xalign(0.0)
+        .build();
     heading.add_css_class("gallery-heading");
     let selected_name = gtk::Label::builder()
         .label("")
@@ -235,8 +239,10 @@ fn present(
     counter.add_css_class("gallery-counter");
     let close = gtk::Button::from_icon_name("window-close-symbolic");
     close.add_css_class("flat");
-    close.set_tooltip_text(Some("Закрыть галерею (Esc)"));
-    close.update_property(&[gtk::accessible::Property::Label("Закрыть галерею")]);
+    close.set_tooltip_text(Some(crate::tr!("Закрыть галерею (Esc)")));
+    close.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Закрыть галерею"
+    ))]);
     let dialog_for_close = dialog.clone();
     close.connect_clicked(move |_| dialog_for_close.close());
     top.append(&icon);
@@ -258,7 +264,7 @@ fn present(
         .transition_type(gtk::StackTransitionType::Crossfade)
         .build();
     let loading = gtk::Label::builder()
-        .label("Открываю изображение…")
+        .label(crate::tr!("Открываю изображение…"))
         .hexpand(true)
         .vexpand(true)
         .build();
@@ -294,18 +300,18 @@ fn present(
     previous.set_halign(gtk::Align::Start);
     previous.set_valign(gtk::Align::Center);
     previous.set_margin_start(12);
-    previous.set_tooltip_text(Some("Предыдущее изображение (←)"));
+    previous.set_tooltip_text(Some(crate::tr!("Предыдущее изображение (←)")));
     let next = gtk::Button::from_icon_name("go-next-symbolic");
     next.add_css_class("gallery-nav");
     next.set_halign(gtk::Align::End);
     next.set_valign(gtk::Align::Center);
     next.set_margin_end(12);
-    next.set_tooltip_text(Some("Следующее изображение (→)"));
+    next.set_tooltip_text(Some(crate::tr!("Следующее изображение (→)")));
     overlay.add_overlay(&previous);
     overlay.add_overlay(&next);
     viewer.append(&overlay);
     let navigation_hint = gtk::Label::builder()
-        .label("←  →  переключают изображения")
+        .label(crate::tr!("←  →  переключают изображения"))
         .build();
     navigation_hint.add_css_class("dim-label");
     navigation_hint.add_css_class("gallery-hint");
@@ -321,7 +327,7 @@ fn present(
     sidebar.set_margin_start(18);
     sidebar.set_margin_end(16);
     let selected_caption = gtk::Label::builder()
-        .label("ВЫБРАННЫЙ ФАЙЛ")
+        .label(crate::tr!("ВЫБРАННЫЙ ФАЙЛ"))
         .xalign(0.0)
         .build();
     selected_caption.add_css_class("gallery-caption");
@@ -339,12 +345,15 @@ fn present(
         .column_spacing(12)
         .row_spacing(9)
         .build();
-    let size_value = meta_row(&metadata, 0, "Размер", "—");
-    let frame_value = meta_row(&metadata, 1, "Кадр", "—");
-    let type_value = meta_row(&metadata, 2, "Тип", "—");
-    let date_value = meta_row(&metadata, 3, "Дата", "—");
-    let folder_value = meta_row(&metadata, 4, "Папка", "—");
-    let label_caption = gtk::Label::builder().label("Метка").xalign(0.0).build();
+    let size_value = meta_row(&metadata, 0, crate::tr!("Размер"), "—");
+    let frame_value = meta_row(&metadata, 1, crate::tr!("Кадр"), "—");
+    let type_value = meta_row(&metadata, 2, crate::tr!("Тип"), "—");
+    let date_value = meta_row(&metadata, 3, crate::tr!("Дата"), "—");
+    let folder_value = meta_row(&metadata, 4, crate::tr!("Папка"), "—");
+    let label_caption = gtk::Label::builder()
+        .label(crate::tr!("Метка"))
+        .xalign(0.0)
+        .build();
     label_caption.add_css_class("dim-label");
     let label_box = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let label_marker = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -352,7 +361,7 @@ fn present(
     label_marker.set_valign(gtk::Align::Center);
     label_marker.add_css_class("label-color-swatch");
     let label_value = gtk::Label::builder()
-        .label("Без метки")
+        .label(crate::tr!("Без метки"))
         .xalign(0.0)
         .ellipsize(pango::EllipsizeMode::End)
         .build();
@@ -363,13 +372,13 @@ fn present(
     metadata.attach(&label_box, 1, 5, 1, 1);
     sidebar.append(&metadata);
 
-    let reveal = gtk::Button::with_label("Показать в панели");
+    let reveal = gtk::Button::with_label(crate::tr!("Показать в панели"));
     reveal.add_css_class("suggested-action");
     reveal.set_halign(gtk::Align::Fill);
-    reveal.set_tooltip_text(Some("Закрыть галерею и выделить файл в панели"));
+    reveal.set_tooltip_text(Some(crate::tr!("Закрыть галерею и выделить файл в панели")));
     sidebar.append(&reveal);
     let shortcut = gtk::Label::builder()
-        .label("Стрелки ← → листают снимки. Закрытие — Esc.")
+        .label(crate::tr!("Стрелки ← → листают снимки. Закрытие — Esc."))
         .xalign(0.0)
         .wrap(true)
         .build();
@@ -387,13 +396,13 @@ fn present(
     tape_header.set_margin_start(14);
     tape_header.set_margin_end(14);
     let tape_title = gtk::Label::builder()
-        .label("Лента снимков")
+        .label(crate::tr!("Лента снимков"))
         .xalign(0.0)
         .hexpand(true)
         .build();
     tape_title.add_css_class("gallery-caption");
     let tape_hint = gtk::Label::builder()
-        .label("Все изображения этой папки")
+        .label(crate::tr!("Все изображения этой папки"))
         .build();
     tape_hint.add_css_class("dim-label");
     tape_header.append(&tape_title);
@@ -648,7 +657,7 @@ fn image_type(path: &Path) -> String {
         Some("png") => "PNG".into(),
         Some("gif") => "GIF".into(),
         Some("webp") => "WebP".into(),
-        _ => "Изображение".into(),
+        _ => crate::tr!("Изображение").into(),
     }
 }
 

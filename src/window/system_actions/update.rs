@@ -53,15 +53,23 @@ impl Channel {
 
     fn method(self) -> &'static str {
         match self {
-            Self::Deb => "DEB · установка через APT с подтверждением администратора",
-            Self::Rpm => "RPM · установка через DNF с подтверждением администратора",
-            Self::Suse => "RPM · установка через Zypper с подтверждением администратора",
-            Self::Arch => "Пакет Arch · установка через pacman с подтверждением администратора",
-            Self::User => "Обновить ~/.local/bin/ar4ycommander готовой сборкой Linux",
-            Self::AppImage => "Заменить текущий AppImage на месте",
-            Self::Flatpak => "Скачать пакет в «Загрузки» и открыть системный установщик Flatpak",
+            Self::Deb => crate::tr!("DEB · установка через APT с подтверждением администратора"),
+            Self::Rpm => crate::tr!("RPM · установка через DNF с подтверждением администратора"),
+            Self::Suse => {
+                crate::tr!("RPM · установка через Zypper с подтверждением администратора")
+            }
+            Self::Arch => {
+                crate::tr!("Пакет Arch · установка через pacman с подтверждением администратора")
+            }
+            Self::User => crate::tr!("Обновить ~/.local/bin/ar4ycommander готовой сборкой Linux"),
+            Self::AppImage => crate::tr!("Заменить текущий AppImage на месте"),
+            Self::Flatpak => {
+                crate::tr!("Скачать пакет в «Загрузки» и открыть системный установщик Flatpak")
+            }
             Self::Source => {
-                "Для этой установки автоматическая замена недоступна. Открыть страницу релиза"
+                crate::tr!(
+                    "Для этой установки автоматическая замена недоступна. Открыть страницу релиза"
+                )
             }
         }
     }
@@ -93,7 +101,9 @@ fn appimage_path() -> Option<PathBuf> {
 fn run_script(tag: &str, method: &str, dir: Option<&Path>) -> io::Result<Vec<u8>> {
     let url = format!("{REPO}/releases/tag/{tag}");
     if !release_tag(&url).is_some_and(|valid| version(&valid[1..]) > version(INSTALLED)) {
-        return Err(io::Error::other("Некорректная версия обновления."));
+        return Err(io::Error::other(crate::tr!(
+            "Некорректная версия обновления."
+        )));
     }
     let mut cmd = Command::new("/bin/sh");
     cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").args([
@@ -131,7 +141,7 @@ fn install(channel: Channel, tag: &str) -> io::Result<Outcome> {
         Channel::AppImage => "--appimage",
         Channel::User => "--binary-archive",
         Channel::Flatpak => "--flatpak",
-        Channel::Source => return Err(io::Error::other("Нет подходящей сборки.")),
+        Channel::Source => return Err(io::Error::other(crate::tr!("Нет подходящей сборки."))),
         _ => "--native",
     };
     let plan = run_script(tag, method, None)?;
@@ -143,12 +153,12 @@ fn install(channel: Channel, tag: &str) -> io::Result<Outcome> {
             name.starts_with("ar4ycommander") || name.starts_with("com.ar4y.Ar4yCommander-")
         })
         .filter(|name| Path::new(name).file_name() == Some(OsStr::new(name)))
-        .ok_or_else(|| io::Error::other("Не удалось выбрать файл обновления."))?;
+        .ok_or_else(|| io::Error::other(crate::tr!("Не удалось выбрать файл обновления.")))?;
     let stage = tempfile::tempdir()?;
     let file = stage.path().join(name);
     if let Some(manager) = channel.manager() {
         if Channel::from_plan(&plan) != channel {
-            return Err(io::Error::other("Изменился формат пакета."));
+            return Err(io::Error::other(crate::tr!("Изменился формат пакета.")));
         }
         if !Path::new("/usr/bin/pkexec").is_file() || !Path::new(manager[0]).is_file() {
             launch_installer(tag)?;
@@ -167,7 +177,7 @@ fn install(channel: Channel, tag: &str) -> io::Result<Outcome> {
         if !out.status.success() {
             let detail = String::from_utf8_lossy(&out.stderr);
             return Err(io::Error::other(if detail.trim().is_empty() {
-                "Установка отменена или завершилась ошибкой.".to_owned()
+                crate::tr!("Установка отменена или завершилась ошибкой.").to_owned()
             } else {
                 detail.trim().to_owned()
             }));
@@ -179,9 +189,9 @@ fn install(channel: Channel, tag: &str) -> io::Result<Outcome> {
             || String::from_utf8_lossy(&installed.stdout).trim()
                 != format!("ar4yCommander {}", &tag[1..])
         {
-            return Err(io::Error::other(
-                "Пакетный менеджер завершил работу, но версия не изменилась.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Пакетный менеджер завершил работу, но версия не изменилась."
+            )));
         }
         return Ok(Outcome::Installed);
     }
@@ -200,7 +210,7 @@ fn install(channel: Channel, tag: &str) -> io::Result<Outcome> {
                 || crate::search::hash(&dest, &AtomicBool::new(false))?
                     != crate::search::hash(e.file.path(), &AtomicBool::new(false))?
             {
-                return Err(io::Error::other(format!(
+                return Err(io::Error::other(crate::trf!(
                     "Не удалось сохранить пакет. Проверьте файл {}",
                     dest.display()
                 )));
@@ -211,7 +221,8 @@ fn install(channel: Channel, tag: &str) -> io::Result<Outcome> {
     let target = if channel == Channel::User {
         glib::home_dir().join(".local/bin/ar4ycommander")
     } else {
-        appimage_path().ok_or_else(|| io::Error::other("Не найден исходный AppImage."))?
+        appimage_path()
+            .ok_or_else(|| io::Error::other(crate::tr!("Не найден исходный AppImage.")))?
     };
     replace_portable(&target, &file, channel, tag)?;
     Ok(Outcome::Installed)
@@ -226,14 +237,14 @@ fn replace_portable(target: &Path, file: &Path, channel: Channel, tag: &str) -> 
             (exe.dev(), exe.ino()) != (old.dev(), old.ino())
         })
     {
-        return Err(io::Error::other(
-            "Исполняемый файл уже заменён. Перезапустите приложение.",
-        ));
+        return Err(io::Error::other(crate::tr!(
+            "Исполняемый файл уже заменён. Перезапустите приложение."
+        )));
     }
     let mut temp = tempfile::NamedTempFile::new_in(
         target
             .parent()
-            .ok_or_else(|| io::Error::other("Нет папки установки."))?,
+            .ok_or_else(|| io::Error::other(crate::tr!("Нет папки установки.")))?,
     )?;
     if channel == Channel::User {
         let status = Command::new("/usr/bin/tar")
@@ -243,7 +254,9 @@ fn replace_portable(target: &Path, file: &Path, channel: Channel, tag: &str) -> 
             .stdout(temp.as_file().try_clone()?)
             .status()?;
         if !status.success() {
-            return Err(io::Error::other("Не удалось извлечь программу."));
+            return Err(io::Error::other(crate::tr!(
+                "Не удалось извлечь программу."
+            )));
         }
     } else {
         io::copy(&mut fs::File::open(file)?, &mut temp)?;
@@ -261,9 +274,9 @@ fn replace_portable(target: &Path, file: &Path, channel: Channel, tag: &str) -> 
     if !result.status.success()
         || String::from_utf8_lossy(&result.stdout).trim() != format!("ar4yCommander {}", &tag[1..])
     {
-        return Err(io::Error::other(
-            "Загруженная версия не запускается. Прежняя копия сохранена.",
-        ));
+        return Err(io::Error::other(crate::tr!(
+            "Загруженная версия не запускается. Прежняя копия сохранена."
+        )));
     }
     let current = fs::symlink_metadata(target)?;
     if (
@@ -273,7 +286,9 @@ fn replace_portable(target: &Path, file: &Path, channel: Channel, tag: &str) -> 
         current.ctime_nsec(),
     ) != (old.dev(), old.ino(), old.ctime(), old.ctime_nsec())
     {
-        return Err(io::Error::other("Файл изменился во время обновления."));
+        return Err(io::Error::other(crate::tr!(
+            "Файл изменился во время обновления."
+        )));
     }
     temp.persist(target)?;
     Ok(())
@@ -335,7 +350,7 @@ async fn latest() -> Result<String, String> {
     if !process.is_successful() {
         return Err(error
             .as_deref()
-            .unwrap_or("Не удалось связаться с GitHub.")
+            .unwrap_or(crate::tr!("Не удалось связаться с GitHub."))
             .trim()
             .to_owned());
     }
@@ -343,7 +358,7 @@ async fn latest() -> Result<String, String> {
         .as_deref()
         .and_then(release_tag)
         .map(str::to_owned)
-        .ok_or_else(|| "GitHub не вернул ожидаемый адрес релиза.".into())
+        .ok_or_else(|| crate::tr!("GitHub не вернул ожидаемый адрес релиза.").into())
 }
 
 pub(in crate::window) fn check_updates(state: &Rc<Commander>) {
@@ -362,11 +377,13 @@ pub(in crate::window) fn open(state: &Rc<Commander>) {
 
 fn check(state: &Rc<Commander>, startup: bool) {
     if state.system_actions.updating.get() || state.system_actions.checking.replace(true) {
-        state.set_status("Проверка или установка обновления уже выполняется.");
+        state.set_status(crate::tr!(
+            "Проверка или установка обновления уже выполняется."
+        ));
         return;
     }
     if !startup {
-        state.set_status("Проверяем обновления на GitHub…");
+        state.set_status(crate::tr!("Проверяем обновления на GitHub…"));
     }
     let weak = Rc::downgrade(state);
     glib::spawn_future_local(async move {
@@ -379,16 +396,19 @@ fn check(state: &Rc<Commander>, startup: bool) {
             Err(error) => {
                 state.system_actions.checking.set(false);
                 if !startup {
-                    state.show_error("Не удалось проверить обновления", &error, true);
+                    state.show_error(crate::tr!("Не удалось проверить обновления"), &error, true);
                 }
-                state.set_status("Не удалось проверить обновления.");
+                state.set_status(crate::tr!("Не удалось проверить обновления."));
                 return;
             }
         };
         if version(&tag[1..]) <= version(INSTALLED) {
             state.system_actions.checking.set(false);
             if !startup {
-                state.set_status(&format!("Установлена актуальная версия {INSTALLED}."));
+                state.set_status(&crate::trf!(
+                    "Установлена актуальная версия {INSTALLED}.",
+                    INSTALLED = INSTALLED
+                ));
             }
             return;
         }
@@ -400,7 +420,7 @@ fn check(state: &Rc<Commander>, startup: bool) {
         let Some(window) = state.window.upgrade() else {
             return;
         };
-        state.set_status(&format!("Доступна версия {tag}."));
+        state.set_status(&crate::trf!("Доступна версия {tag}.", tag = tag));
         if startup
             && (state.file_operations_busy() || state.has_waiting_copy() || !window.is_active())
         {
@@ -416,18 +436,19 @@ fn check(state: &Rc<Commander>, startup: bool) {
             let prompt = gtk::MessageDialog::builder()
                 .transient_for(&window)
                 .modal(true)
-                .text(format!("Доступна версия {tag}"))
-                .secondary_text(format!(
+                .text(crate::trf!("Доступна версия {tag}", tag = tag))
+                .secondary_text(crate::trf!(
                     "Установлена версия {INSTALLED}.\n{}.",
-                    channel.method()
+                    channel.method(),
+                    INSTALLED = INSTALLED
                 ))
                 .build();
-            prompt.add_button("Позже", gtk::ResponseType::Cancel);
+            prompt.add_button(crate::tr!("Позже"), gtk::ResponseType::Cancel);
             prompt.add_button(
                 match channel {
-                    Channel::Source => "Открыть релиз",
-                    Channel::Flatpak => "Загрузить и открыть",
-                    _ => "Загрузить и установить",
+                    Channel::Source => crate::tr!("Открыть релиз"),
+                    Channel::Flatpak => crate::tr!("Загрузить и открыть"),
+                    _ => crate::tr!("Загрузить и установить"),
                 },
                 gtk::ResponseType::Accept,
             );
@@ -443,7 +464,11 @@ fn check(state: &Rc<Commander>, startup: bool) {
             if let Err(error) =
                 gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE)
             {
-                state.show_error("Не удалось открыть релиз", &error.to_string(), true);
+                state.show_error(
+                    crate::tr!("Не удалось открыть релиз"),
+                    &error.to_string(),
+                    true,
+                );
             }
             return;
         }
@@ -452,20 +477,22 @@ fn check(state: &Rc<Commander>, startup: bool) {
             || state.system_actions.keep_window_open()
         {
             state.show_error(
-                "Обновление отложено",
-                "Завершите файловые операции, очередь и системные команды.",
+                crate::tr!("Обновление отложено"),
+                crate::tr!("Завершите файловые операции, очередь и системные команды."),
                 true,
             );
             return;
         }
         state.system_actions.updating.set(true);
-        state.set_status(&format!("Загрузка и проверка {tag}…"));
-        let detail = "Загрузка и проверка SHA-256. Для системного пакета подтвердите установку в диалоге авторизации.";
+        state.set_status(&crate::trf!("Загрузка и проверка {tag}…", tag = tag));
+        let detail = crate::tr!(
+            "Загрузка и проверка SHA-256. Для системного пакета подтвердите установку в диалоге авторизации."
+        );
         let progress = gtk::MessageDialog::builder()
             .transient_for(&window)
             .modal(true)
             .deletable(false)
-            .text(format!("Обновление до {tag}"))
+            .text(crate::trf!("Обновление до {tag}", tag = tag))
             .secondary_text(detail)
             .build();
         let spinner = gtk::Spinner::new();
@@ -475,36 +502,47 @@ fn check(state: &Rc<Commander>, startup: bool) {
         let target = tag.clone();
         let result = gio::spawn_blocking(move || install(channel, &target))
             .await
-            .unwrap_or_else(|_| Err(io::Error::other("Сбой установки.")));
+            .unwrap_or_else(|_| Err(io::Error::other(crate::tr!("Сбой установки."))));
         progress.close();
         state.system_actions.updating.set(false);
         let text = match result {
             Ok(Outcome::Installed) => {
-                let restart = "Закройте все окна ar4yCommander и запустите приложение снова.";
-                format!("Версия {tag} установлена. {restart}")
+                let restart =
+                    crate::tr!("Закройте все окна ar4yCommander и запустите приложение снова.");
+                crate::trf!(
+                    "Версия {tag} установлена. {restart}",
+                    tag = tag,
+                    restart = restart
+                )
             }
             Ok(Outcome::Terminal) => {
-                let info = "Следуйте инструкциям в терминале. После успешной установки перезапустите приложение.";
+                let info = crate::tr!(
+                    "Следуйте инструкциям в терминале. После успешной установки перезапустите приложение."
+                );
                 info.to_owned()
             }
             Ok(Outcome::Bundle(path)) => {
                 let uri = gio::File::for_path(&path).uri();
                 if gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE).is_err()
                 {
-                    format!(
+                    crate::trf!(
                         "Откройте скачанный пакет в установщике Flatpak: {}",
                         path.display()
                     )
                 } else {
-                    format!(
+                    crate::trf!(
                         "Подтвердите установку Flatpak. Файл сохранён в {}",
                         path.display()
                     )
                 }
             }
             Err(error) => {
-                state.set_status("Обновление не завершено.");
-                state.show_error("Не удалось обновить приложение", &error.to_string(), true);
+                state.set_status(crate::tr!("Обновление не завершено."));
+                state.show_error(
+                    crate::tr!("Не удалось обновить приложение"),
+                    &error.to_string(),
+                    true,
+                );
                 return;
             }
         };

@@ -61,11 +61,11 @@ impl Shelf {
                 added += 1;
             }
         }
-        let mut status = format!("Добавлено на полку: {added}.");
+        let mut status = crate::trf!("Добавлено на полку: {added}.", added = added);
         for (count, label) in [
-            (duplicates, "Уже на полке"),
-            (unsupported, "Неподдерживаемых объектов"),
-            (overflow, "Не поместилось"),
+            (duplicates, crate::tr!("Уже на полке")),
+            (unsupported, crate::tr!("Неподдерживаемых объектов")),
+            (overflow, crate::tr!("Не поместилось")),
         ] {
             if count != 0 {
                 status.push_str(&format!(" {label}: {count}."));
@@ -88,7 +88,9 @@ impl Shelf {
 
 pub(super) fn add_entries(state: &Commander, entries: &[Entry]) {
     if entries.is_empty() {
-        state.set_status("Выделите обычные локальные файлы для файловой полки.");
+        state.set_status(crate::tr!(
+            "Выделите обычные локальные файлы для файловой полки."
+        ));
     } else if !state.shelf.dialog.upgrade().is_some_and(|d| d.is_visible()) {
         state.set_status(&state.shelf.insert(entries));
     }
@@ -97,8 +99,12 @@ pub(super) fn add_entries(state: &Commander, entries: &[Entry]) {
 pub(super) fn menu(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> gio::Menu {
     let menu = gio::Menu::new();
     for (id, label, run) in [
-        ("file-shelf-add", ADD, add_selection as fn(&Rc<Commander>)),
-        ("file-shelf", "Файловая полка…", open),
+        (
+            "file-shelf-add",
+            crate::tr!(ADD),
+            add_selection as fn(&Rc<Commander>),
+        ),
+        ("file-shelf", crate::tr!("Файловая полка…"), open),
     ] {
         let action = gio::SimpleAction::new(id, None);
         let weak = Rc::downgrade(state);
@@ -183,15 +189,15 @@ pub(super) fn open(state: &Rc<Commander>) {
         return;
     };
     let dialog = gtk::Dialog::builder()
-        .title(TITLE)
+        .title(crate::tr!(TITLE))
         .transient_for(&window)
         .modal(true)
         .default_width(620)
         .default_height(440)
         .build();
     state.shelf.dialog.set(Some(&dialog));
-    dialog.add_button("Закрыть", gtk::ResponseType::Close);
-    let copy = dialog.add_button("Копировать…", gtk::ResponseType::Accept);
+    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
+    let copy = dialog.add_button(crate::tr!("Копировать…"), gtk::ResponseType::Accept);
     copy.add_css_class("suggested-action");
     dialog.set_default_response(gtk::ResponseType::Close);
     let content = dialog.content_area();
@@ -201,9 +207,9 @@ pub(super) fn open(state: &Rc<Commander>) {
     content.set_margin_start(16);
     content.set_margin_end(16);
     let hint = label();
-    hint.set_text(
-        "Список хранится до закрытия окна. Добавление и удаление позиций не меняют файлы.",
-    );
+    hint.set_text(crate::tr!(
+        "Список хранится до закрытия окна. Добавление и удаление позиций не меняют файлы."
+    ));
     hint.add_css_class("dim-label");
     content.append(&hint);
 
@@ -212,7 +218,9 @@ pub(super) fn open(state: &Rc<Commander>) {
     let selection = gtk::MultiSelection::new(Some(store.clone()));
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory()));
     list.set_show_separators(true);
-    list.update_property(&[gtk::accessible::Property::Label("Файлы на полке")]);
+    list.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Файлы на полке"
+    ))]);
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -220,7 +228,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         .child(&list)
         .build();
     let empty = label();
-    empty.set_text("На полке пока нет файлов.");
+    empty.set_text(crate::tr!("На полке пока нет файлов."));
     empty.set_halign(gtk::Align::Center);
     empty.set_valign(gtk::Align::Center);
     let stack = gtk::Stack::new();
@@ -230,9 +238,9 @@ pub(super) fn open(state: &Rc<Commander>) {
     let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let count = label();
     count.set_hexpand(true);
-    let clear = gtk::Button::with_label("Очистить список");
+    let clear = gtk::Button::with_label(crate::tr!("Очистить список"));
     clear.set_sensitive(false);
-    let remove = gtk::Button::with_label("Убрать выбранные");
+    let remove = gtk::Button::with_label(crate::tr!("Убрать выбранные"));
     remove.set_sensitive(false);
     heading.append(&count);
     heading.append(&clear);
@@ -263,11 +271,13 @@ pub(super) fn open(state: &Rc<Commander>) {
         .map(|target| state.panes[target.pane].name)
         .collect();
     let picker = gtk::DropDown::from_strings(&panel_names);
-    picker.update_property(&[gtk::accessible::Property::Label("Папка назначения")]);
+    picker.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Папка назначения"
+    ))]);
     let destination = label();
     destination.set_ellipsize(pango::EllipsizeMode::Middle);
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.append(&gtk::Label::new(Some("Куда копировать:")));
+    footer.append(&gtk::Label::new(Some(crate::tr!("Куда копировать:"))));
     footer.append(&picker);
     content.append(&footer);
     content.append(&destination);
@@ -281,7 +291,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                 destination.set_text(&path);
                 destination.set_tooltip_text(Some(&path));
             } else {
-                destination.set_text("Откройте локальный каталог в одной из панелей.");
+                destination.set_text(crate::tr!("Откройте локальный каталог в одной из панелей."));
                 destination.set_tooltip_text(None);
             }
         }
@@ -301,7 +311,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         let clear = clear.downgrade();
         let available = !targets.is_empty();
         move |num| {
-            count.set_text(&format!("Файлов на полке: {num}"));
+            count.set_text(&crate::trf!("Файлов на полке: {num}", num = num));
             stack.set_visible_child_name(if num == 0 { "empty" } else { "files" });
             if let Some(copy) = copy.upgrade() {
                 copy.set_sensitive(num != 0 && available);
@@ -354,7 +364,9 @@ pub(super) fn open(state: &Rc<Commander>) {
         if let Some(remove) = remove_clear.upgrade() {
             remove.set_sensitive(false);
         }
-        notice.set_text("Файловая полка очищена. Файлы на диске не изменены.");
+        notice.set_text(crate::tr!(
+            "Файловая полка очищена. Файлы на диске не изменены."
+        ));
         notice.set_visible(true);
     });
     let weak = Rc::downgrade(state);
@@ -365,13 +377,13 @@ pub(super) fn open(state: &Rc<Commander>) {
             (weak.upgrade(), targets.get(picker.selected() as usize))
         {
             if !state.can_navigate() {
-                feedback.set_text("Дождитесь завершения файловой операции.");
+                feedback.set_text(crate::tr!("Дождитесь завершения файловой операции."));
                 feedback.set_visible(true);
                 return;
             }
             let (items, skipped) = state.shelf.copy_items(&target.path);
             if items.is_empty() {
-                feedback.set_text("Все файлы с полки уже находятся в этой папке.");
+                feedback.set_text(crate::tr!("Все файлы с полки уже находятся в этой папке."));
                 feedback.set_visible(true);
                 return;
             }
@@ -384,13 +396,20 @@ pub(super) fn open(state: &Rc<Commander>) {
 
 fn confirm(state: &Rc<Commander>, target: &Target, items: Vec<JobItem>, skipped: usize) {
     let count = items.len();
-    let mut detail = format!("Файлов: {count}\nКуда: {}", path_label(&target.path));
+    let mut detail = crate::trf!(
+        "Файлов: {count}\nКуда: {}",
+        path_label(&target.path),
+        count = count
+    );
     if skipped != 0 {
-        detail.push_str(&format!(
-            "\nУже в папке назначения: {skipped} (будут пропущены)."
+        detail.push_str(&crate::trf!(
+            "\nУже в папке назначения: {skipped} (будут пропущены).",
+            skipped = skipped
         ));
     }
-    detail.push_str("\nПри совпадении имён можно пропустить файл или сохранить обе копии.");
+    detail.push_str(crate::tr!(
+        "\nПри совпадении имён можно пропустить файл или сохранить обе копии."
+    ));
     let job = Job::Copy {
         target: target.path.clone(),
         directory: target.identity,
@@ -398,14 +417,18 @@ fn confirm(state: &Rc<Commander>, target: &Target, items: Vec<JobItem>, skipped:
     };
     let weak = Rc::downgrade(state);
     state.confirm(
-        "Скопировать файлы с полки?",
+        crate::tr!("Скопировать файлы с полки?"),
         &detail,
-        "Копировать",
+        crate::tr!("Копировать"),
         false,
         true,
         move || {
             if let Some(state) = weak.upgrade() {
-                state.enqueue_copy(job.clone(), items.clone(), &format!("{TITLE} ({count})"));
+                state.enqueue_copy(
+                    job.clone(),
+                    items.clone(),
+                    &format!("{} ({count})", crate::tr!(TITLE)),
+                );
             }
         },
     );

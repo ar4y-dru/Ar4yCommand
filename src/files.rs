@@ -39,7 +39,7 @@ impl DirectoryIdentity {
     pub fn from_path(path: &Path) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_dir() {
-            return Err(io::Error::other("Папка назначения изменилась."));
+            return Err(io::Error::other(crate::tr!("Папка назначения изменилась.")));
         }
         Ok(Self(metadata.dev(), metadata.ino()))
     }
@@ -47,14 +47,14 @@ impl DirectoryIdentity {
     pub(crate) fn verify_fd(self, fd: impl AsFd) -> io::Result<()> {
         let stat = rx::fstat(fd)?;
         if Self(stat.st_dev, stat.st_ino) != self {
-            return Err(io::Error::other("Папка назначения изменилась."));
+            return Err(io::Error::other(crate::tr!("Папка назначения изменилась.")));
         }
         Ok(())
     }
 
     pub fn verify(self, path: &Path) -> io::Result<()> {
         if Self::from_path(path)? != self {
-            return Err(io::Error::other("Папка назначения изменилась."));
+            return Err(io::Error::other(crate::tr!("Папка назначения изменилась.")));
         }
         Ok(())
     }
@@ -96,9 +96,9 @@ impl FileIdentity {
 
     pub fn verify(self, path: &Path) -> io::Result<()> {
         if Self::from_path(path)? != self {
-            return Err(io::Error::other(
-                "Объект изменился после чтения каталога. Выберите его заново.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Объект изменился после чтения каталога. Выберите его заново."
+            )));
         }
         Ok(())
     }
@@ -139,7 +139,9 @@ pub fn scan(path: &Path, show_hidden: bool) -> io::Result<Listing> {
 pub fn scan_within(path: &Path, show_hidden: bool, anchor: Option<&Path>) -> io::Result<Listing> {
     let path = path.canonicalize()?;
     if anchor.is_some_and(|root| !path.starts_with(root)) {
-        return Err(io::Error::other("Ссылка ведёт за пределы связанной папки."));
+        return Err(io::Error::other(crate::tr!(
+            "Ссылка ведёт за пределы связанной папки."
+        )));
     }
     let mut rows = Vec::new();
     let mut vanished = 0;
@@ -236,7 +238,7 @@ pub fn make_dir(parent: &Path, name: &str) -> io::Result<()> {
     if name.trim().is_empty() || matches!(name, "." | "..") || name.contains(['/', '\0']) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Введите одно имя папки, без символа /",
+            crate::tr!("Введите одно имя папки, без символа /"),
         ));
     }
     fs::create_dir(parent.join(name))
@@ -251,7 +253,9 @@ fn comment_file(path: &Path, identity: FileIdentity) -> io::Result<File> {
     identity.verify(path)?;
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() && !metadata.is_dir() {
-        return Err(io::Error::other("Комментарии доступны для файлов и папок."));
+        return Err(io::Error::other(crate::tr!(
+            "Комментарии доступны для файлов и папок."
+        )));
     }
     let fd = rx::open(
         path,
@@ -260,7 +264,9 @@ fn comment_file(path: &Path, identity: FileIdentity) -> io::Result<File> {
     )?;
     let file = File::from(fd);
     if FileIdentity::from_metadata(&file.metadata()?) != identity {
-        return Err(io::Error::other("Объект изменился. Выберите его заново."));
+        return Err(io::Error::other(crate::tr!(
+            "Объект изменился. Выберите его заново."
+        )));
     }
     Ok(file)
 }
@@ -277,7 +283,9 @@ pub fn read_comment(path: &Path, identity: FileIdentity) -> io::Result<String> {
 
 pub fn write_comment(path: &Path, identity: FileIdentity, text: &str) -> io::Result<()> {
     if text.len() > COMMENT_LIMIT {
-        return Err(io::Error::other("Комментарий превышает 4096 байт."));
+        return Err(io::Error::other(crate::tr!(
+            "Комментарий превышает 4096 байт."
+        )));
     }
     let file = comment_file(path, identity)?;
     if text.is_empty() {
@@ -342,7 +350,7 @@ pub fn write_label(path: &Path, identity: FileIdentity, color: &str) -> io::Resu
         Some(normalize_label(color).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Введите цвет в формате #RRGGBB.",
+                crate::tr!("Введите цвет в формате #RRGGBB."),
             )
         })?)
     };
@@ -386,7 +394,7 @@ pub fn move_into(source: &Path, directory: &Path) -> io::Result<()> {
     if source == destination {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Исходная и целевая папки совпадают",
+            crate::tr!("Исходная и целевая папки совпадают"),
         ));
     }
     match publish(source, &destination) {
@@ -432,8 +440,9 @@ pub fn move_selected(
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     let source_kept = |error: io::Error| {
-        io::Error::other(format!(
-            "Копия создана. Исходный объект оставлен на месте: {error}"
+        io::Error::other(crate::trf!(
+            "Копия создана. Исходный объект оставлен на месте: {error}",
+            error = error
         ))
     };
     // Don't remove the source until the final name has been persisted.
@@ -458,8 +467,9 @@ pub fn move_selected(
     check_cancel(control.cancelled).map_err(source_kept)?;
     identity.verify(source).map_err(source_kept)?;
     trash(source).map_err(|error| {
-        io::Error::other(format!(
-            "Копия создана. Не удалось отправить исходный объект в корзину: {error}"
+        io::Error::other(crate::trf!(
+            "Копия создана. Не удалось отправить исходный объект в корзину: {error}",
+            error = error
         ))
     })
 }
@@ -478,9 +488,9 @@ fn tree_snapshot(
                 check_cancel(cancelled)?;
                 pending.push(child?.path());
                 if pending.len() + entries.len() > 100_000 {
-                    return Err(io::Error::other(
-                        "Слишком много объектов для проверки перемещения. Используйте F5.",
-                    ));
+                    return Err(io::Error::other(crate::tr!(
+                        "Слишком много объектов для проверки перемещения. Используйте F5."
+                    )));
                 }
             }
         }
@@ -578,17 +588,17 @@ fn copy_staged(
         };
         if let CopyIntent::Sync(expected) = intent {
             if destination_meta.as_ref().map(FileIdentity::from_metadata) != Some(expected) {
-                return Err(io::Error::other(
-                    "Назначение изменилось. Повторите синхронизацию.",
-                ));
+                return Err(io::Error::other(crate::tr!(
+                    "Назначение изменилось. Повторите синхронизацию."
+                )));
             }
         }
         if let CopyIntent::Compared(expected) = intent {
             if !keep_both && destination_meta.as_ref().map(FileIdentity::from_metadata) != expected
             {
-                return Err(io::Error::other(
-                    "Назначение изменилось. Сравните папки заново.",
-                ));
+                return Err(io::Error::other(crate::tr!(
+                    "Назначение изменилось. Сравните папки заново."
+                )));
             }
         }
         let mut replacement = None;
@@ -615,9 +625,9 @@ fn copy_staged(
                         replacement = Some(FileIdentity::from_metadata(&meta))
                     }
                     CopyChoice::Replace => {
-                        return Err(io::Error::other(
-                            "Заменять можно только разные обычные файлы.",
-                        ));
+                        return Err(io::Error::other(crate::tr!(
+                            "Заменять можно только разные обычные файлы."
+                        )));
                     }
                     CopyChoice::Cancel => return Err(io::ErrorKind::Interrupted.into()),
                 }
@@ -642,7 +652,7 @@ fn copy_staged(
         source_identity.verify(source)?;
         if let Some(replacement) = replacement {
             if !fs::symlink_metadata(&staged)?.is_file() {
-                return Err(io::Error::other("Исходный файл изменился."));
+                return Err(io::Error::other(crate::tr!("Исходный файл изменился.")));
             }
             replacement.verify(&destination)?;
             fs::rename(staged, destination)?;
@@ -658,7 +668,7 @@ fn copy_staged(
 
 pub(crate) fn copy_name(source: &Path, directory: &Path, number: usize) -> io::Result<PathBuf> {
     let stem = source.file_stem().ok_or(io::ErrorKind::InvalidInput)?;
-    let suffix = format!(" (копия {number})");
+    let suffix = crate::trf!(" (копия {number})", number = number);
     let limit = rx::statvfs(directory)?.f_namemax as usize;
     let stem_limit = limit
         .checked_sub(suffix.len())
@@ -701,7 +711,7 @@ fn stage_copy(
             if (stat.st_dev, stat.st_ino) == (source_stat.st_dev, source_stat.st_ino) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Нельзя скопировать папку внутрь неё самой",
+                    crate::tr!("Нельзя скопировать папку внутрь неё самой"),
                 ));
             }
         }
@@ -727,7 +737,7 @@ fn check_cancel(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
     if cancelled() {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Операция отменена.",
+            crate::tr!("Операция отменена."),
         ))
     } else {
         Ok(())
@@ -772,7 +782,9 @@ fn same_source(left: &rx::Stat, right: &rx::Stat) -> bool {
 }
 
 fn source_changed() -> io::Error {
-    io::Error::other("Исходный объект изменился во время копирования.")
+    io::Error::other(crate::tr!(
+        "Исходный объект изменился во время копирования."
+    ))
 }
 
 pub(crate) fn verify_copied_file(
@@ -784,9 +796,9 @@ pub(crate) fn verify_copied_file(
     // readable file). Never publish the prefix as though it were the whole file.
     match input.read_exact(&mut [0]) {
         Ok(()) => {
-            return Err(io::Error::other(
-                "Размер исходного файла не соответствует его содержимому.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Размер исходного файла не соответствует его содержимому."
+            )));
         }
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {}
         Err(error) => return Err(error),
@@ -818,14 +830,16 @@ fn verify_bytes(
         input.read_exact_at(&mut left[..n], offset)?;
         output.read_exact_at(&mut right[..n], offset)?;
         if left[..n] != right[..n] {
-            return Err(io::Error::other(
-                "Содержимое копии отличается от оригинала.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Содержимое копии отличается от оригинала."
+            )));
         }
         offset += n as u64;
     }
     if output.metadata()?.len() != size {
-        return Err(io::Error::other("Размер копии отличается от оригинала."));
+        return Err(io::Error::other(crate::tr!(
+            "Размер копии отличается от оригинала."
+        )));
     }
     Ok(())
 }
@@ -873,7 +887,7 @@ fn copy_entry(
             if tree.ancestors.len() > 256 || tree.ancestors.contains(&id) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Цикл или слишком глубокое дерево каталогов",
+                    crate::tr!("Цикл или слишком глубокое дерево каталогов"),
                 ));
             }
             // Populate with private permissions, then restore metadata for F6.
@@ -1006,7 +1020,7 @@ fn copy_entry(
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Специальные файлы не копируются",
+                crate::tr!("Специальные файлы не копируются"),
             ));
         }
     }
@@ -1049,9 +1063,9 @@ fn preserve_move_metadata(source: &File, target: &File, metadata: &fs::Metadata)
             .split(|&byte| byte == 0)
             .any(|name| name == b"security.capability")
     {
-        return Err(io::Error::other(
-            "Нельзя безопасно перенести файл с привилегиями между томами. Исходник не изменён.",
-        ));
+        return Err(io::Error::other(crate::tr!(
+            "Нельзя безопасно перенести файл с привилегиями между томами. Исходник не изменён."
+        )));
     }
     let existing = target.metadata()?;
     if existing.uid() != metadata.uid() || existing.gid() != metadata.gid() {
@@ -1092,9 +1106,9 @@ fn preserve_move_metadata(source: &File, target: &File, metadata: &fs::Metadata)
         || actual.uid() != metadata.uid()
         || actual.gid() != metadata.gid()
     {
-        return Err(io::Error::other(
-            "Том назначения не сохранил права или владельца. Исходник не изменён.",
-        ));
+        return Err(io::Error::other(crate::tr!(
+            "Том назначения не сохранил права или владельца. Исходник не изменён."
+        )));
     }
     target.set_times(
         FileTimes::new()
@@ -1116,7 +1130,7 @@ pub(crate) fn tree_size(paths: &[PathBuf]) -> io::Result<u64> {
         if metadata.is_file() {
             total = total
                 .checked_add(metadata.len())
-                .ok_or_else(|| io::Error::other("Размер слишком велик."))?;
+                .ok_or_else(|| io::Error::other(crate::tr!("Размер слишком велик.")))?;
         } else if metadata.is_dir() && visited.insert((metadata.dev(), metadata.ino())) {
             for entry in fs::read_dir(path)? {
                 pending.push(entry?.path());

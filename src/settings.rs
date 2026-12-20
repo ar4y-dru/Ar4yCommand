@@ -15,11 +15,20 @@ pub use network_passwords::{
     store_system_password,
 };
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct NetworkResource {
+    pub name: String,
+    pub uri: RemoteUri,
+}
+
 pub struct NetworkFavorite {
     pub name: String,
     pub root: RemoteUri,
     pub last: RemoteUri,
     pub pinned: bool,
+    pub suppressed: bool,
+    pub resources: Vec<NetworkResource>,
+    pub dismissed_resources: Vec<RemoteUri>,
 }
 
 pub const VIEW: &str = "Вид окна";
@@ -380,6 +389,17 @@ impl Settings {
         let _ = self.data.remove_group("Shortcuts");
     }
 
+    pub fn language(&self) -> String {
+        self.data
+            .string("Interface", "language")
+            .map(|value| value.to_string())
+            .unwrap_or_else(|_| "ru".to_owned())
+    }
+
+    pub fn set_language(&self, language: &str) {
+        self.data.set_string("Interface", "language", language);
+    }
+
     pub fn keepass_fallback(&self) -> bool {
         self.data
             .boolean(KEEPASS_GROUP, "SecretServiceFallback")
@@ -684,11 +704,51 @@ impl Settings {
                     .filter(|uri| uri == &root || uri.file().has_prefix(&root.file()))
                     .unwrap_or_else(|| root.clone());
                 let pinned = self.data.boolean(&group, "pinned").unwrap_or(false);
+                let suppressed = self.data.boolean(&group, "suppressed").unwrap_or(false);
+                let resource_count = self
+                    .data
+                    .integer(&group, "resources")
+                    .ok()
+                    .unwrap_or(0)
+                    .clamp(0, 64) as usize;
+                let resources = (0..resource_count)
+                    .filter_map(|index| {
+                        let name = self
+                            .data
+                            .string(&group, &format!("resource-{index}-name"))
+                            .ok()?
+                            .trim()
+                            .to_owned();
+                        let uri = self
+                            .data
+                            .string(&group, &format!("resource-{index}-uri"))
+                            .ok()
+                            .and_then(|value| RemoteUri::parse(&value))?;
+                        (!name.is_empty()).then_some(NetworkResource { name, uri })
+                    })
+                    .collect();
+                let dismissed_count = self
+                    .data
+                    .integer(&group, "dismissed-count")
+                    .ok()
+                    .unwrap_or(0)
+                    .clamp(0, 64) as usize;
+                let dismissed_resources = (0..dismissed_count)
+                    .filter_map(|index| {
+                        self.data
+                            .string(&group, &format!("dismissed-{index}"))
+                            .ok()
+                            .and_then(|value| RemoteUri::parse(&value))
+                    })
+                    .collect();
                 Some(NetworkFavorite {
                     name,
                     root,
                     last,
                     pinned,
+                    suppressed,
+                    resources,
+                    dismissed_resources,
                 })
             })
             .collect()
@@ -702,6 +762,27 @@ impl Settings {
                 self.data.set_string(&group, "root", item.root.as_str());
                 self.data.set_string(&group, "last", item.last.as_str());
                 self.data.set_boolean(&group, "pinned", item.pinned);
+                self.data.set_boolean(&group, "suppressed", item.suppressed);
+                self.data
+                    .set_integer(&group, "resources", item.resources.len() as i32);
+                for (index, resource) in item.resources.iter().take(64).enumerate() {
+                    self.data
+                        .set_string(&group, &format!("resource-{index}-name"), &resource.name);
+                    self.data.set_string(
+                        &group,
+                        &format!("resource-{index}-uri"),
+                        resource.uri.as_str(),
+                    );
+                }
+                self.data.set_integer(
+                    &group,
+                    "dismissed-count",
+                    item.dismissed_resources.len() as i32,
+                );
+                for (index, uri) in item.dismissed_resources.iter().take(64).enumerate() {
+                    self.data
+                        .set_string(&group, &format!("dismissed-{index}"), uri.as_str());
+                }
             } else {
                 let _ = self.data.remove_group(&group);
             }
@@ -719,6 +800,40 @@ impl Settings {
         let _ = self.data.remove_group("WDX");
         for (index, path) in paths.iter().take(32).enumerate() {
             self.data.set_string("WDX", &index.to_string(), path);
+        }
+    }
+
+    pub fn plugin_sources(&self) -> Vec<String> {
+        let mut sources = Vec::new();
+        for index in 0..crate::plugins::MAX_SOURCES {
+            let Ok(value) = self.data.string("Plugin sources", &index.to_string()) else {
+                continue;
+            };
+            let value = value.trim();
+            if crate::plugins::valid_source_url(value).is_ok()
+                && !sources.iter().any(|source| source == value)
+            {
+                sources.push(value.to_owned());
+            }
+        }
+        sources
+    }
+
+    pub fn set_plugin_sources(&self, sources: &[String]) {
+        let _ = self.data.remove_group("Plugin sources");
+        let mut saved = Vec::new();
+        for source in sources {
+            let source = source.trim();
+            if saved.len() >= crate::plugins::MAX_SOURCES {
+                break;
+            }
+            if crate::plugins::valid_source_url(source).is_ok()
+                && !saved.iter().any(|item| item == source)
+            {
+                saved.push(source.to_owned());
+                self.data
+                    .set_string("Plugin sources", &(saved.len() - 1).to_string(), source);
+            }
         }
     }
 
@@ -799,7 +914,9 @@ impl Settings {
     fn save_at(path: &Path, data: &glib::KeyFile) -> io::Result<()> {
         let data = data.to_data();
         if data.len() >= MAX_SETTINGS_BYTES {
-            return Err(io::Error::other("Размер настроек превышает допустимый."));
+            return Err(io::Error::other(crate::tr!(
+                "Размер настроек превышает допустимый."
+            )));
         }
         let parent = path.parent().expect("settings directory");
         fs::create_dir_all(parent)?;

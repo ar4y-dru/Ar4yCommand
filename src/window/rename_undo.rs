@@ -44,11 +44,14 @@ pub(super) fn perform(
             remember(state, undo);
         }
         let message = if changed == 0 && error.is_none() {
-            "Имена не изменились.".to_owned()
+            crate::tr!("Имена не изменились.").to_owned()
         } else if can_undo {
-            format!("Переименовано: {changed}. Ctrl+Z — вернуть прежние имена.")
+            crate::trf!(
+                "Переименовано: {changed}. Ctrl+Z — вернуть прежние имена.",
+                changed = changed
+            )
         } else {
-            format!("Переименовано: {changed}.")
+            crate::trf!("Переименовано: {changed}.", changed = changed)
         };
         state.set_status(&message);
         if let Some(error) = error {
@@ -59,28 +62,30 @@ pub(super) fn perform(
 
 pub(super) fn confirm(state: &Rc<Commander>) {
     if !ready(state) {
-        state.set_status("Дождитесь завершения текущей операции.");
+        state.set_status(crate::tr!("Дождитесь завершения текущей операции."));
         return;
     }
     let Some(undo) = state.last_rename.borrow().clone() else {
-        state.set_status("Нет локального переименования для отмены.");
+        state.set_status(crate::tr!("Нет локального переименования для отмены."));
         return;
     };
     let count = undo.len();
-    let mut detail = format!("Объектов: {count}");
+    let mut detail = crate::trf!("Объектов: {count}", count = count);
     for (from, to) in undo.paths().take(3) {
         detail.push_str(&format!("\n{} → {}", path_label(from), path_label(to)));
     }
     if count > 3 {
-        detail.push_str(&format!("\nИ ещё: {}.", count - 3));
+        detail.push_str(&crate::trf!("\nИ ещё: {}.", count - 3));
     }
-    detail.push_str("\n\nЕсли объект изменился или прежнее имя занято, имена не вернутся.");
+    detail.push_str(crate::tr!(
+        "\n\nЕсли объект изменился или прежнее имя занято, имена не вернутся."
+    ));
     let expected = Arc::downgrade(&undo);
     let weak = Rc::downgrade(state);
     state.confirm(
-        "Вернуть прежние имена?",
+        crate::tr!("Вернуть прежние имена?"),
         &detail,
-        "Вернуть имена",
+        crate::tr!("Вернуть имена"),
         false,
         false,
         move || {
@@ -88,7 +93,7 @@ pub(super) fn confirm(state: &Rc<Commander>) {
                 return;
             };
             if !ready(&state) {
-                state.set_status("Дождитесь завершения текущей операции.");
+                state.set_status(crate::tr!("Дождитесь завершения текущей операции."));
                 return;
             }
             let mut slot = state.last_rename.borrow_mut();
@@ -97,14 +102,16 @@ pub(super) fn confirm(state: &Rc<Commander>) {
                 .is_some_and(|current| expected.ptr_eq(&Arc::downgrade(current)))
             {
                 drop(slot);
-                state.set_status("Последнее переименование изменилось. Откройте отмену заново.");
+                state.set_status(crate::tr!(
+                    "Последнее переименование изменилось. Откройте отмену заново."
+                ));
                 return;
             }
             let undo = slot.take().unwrap();
             drop(slot);
             file_menu::run(
                 &state,
-                TITLE,
+                crate::tr!(TITLE),
                 move || {
                     let mut undo = Arc::unwrap_or_clone(undo);
                     let result = undo.revert();
@@ -113,9 +120,12 @@ pub(super) fn confirm(state: &Rc<Commander>) {
                 |state, title, (undo, result)| {
                     remember(state, undo);
                     match result {
-                        Ok(count) => state.set_status(&format!("Возвращено имён: {count}.")),
+                        Ok(count) => state
+                            .set_status(&crate::trf!("Возвращено имён: {count}.", count = count)),
                         Err(error) => {
-                            state.set_status("Не удалось завершить отмену переименования.");
+                            state.set_status(crate::tr!(
+                                "Не удалось завершить отмену переименования."
+                            ));
                             state.show_error(title, &error.to_string(), true);
                         }
                     }

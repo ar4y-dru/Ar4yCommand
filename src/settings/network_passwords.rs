@@ -185,9 +185,9 @@ impl PasswordScope {
 
     pub async fn load(&self) -> io::Result<Vec<SavedPassword>> {
         if self.0.is_empty() {
-            return Err(io::Error::other(
-                "Сначала добавьте нужные подключения SMB/SFTP в избранное.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Сначала добавьте нужные подключения SMB/SFTP в избранное."
+            )));
         }
         let service = open_service().await?;
         let Some(collection) = default_collection(&service).await? else {
@@ -205,9 +205,9 @@ impl PasswordScope {
                 if self.matches(&attributes) {
                     matches.entry(attributes).or_insert(item);
                     if matches.len() > MAX_PASSWORDS {
-                        return Err(io::Error::other(
-                            "Слишком много сохранённых паролей для одной копии.",
-                        ));
+                        return Err(io::Error::other(crate::tr!(
+                            "Слишком много сохранённых паролей для одной копии."
+                        )));
                     }
                 }
             }
@@ -485,11 +485,13 @@ async fn unlock(service: &Service, collection: &Collection) -> io::Result<()> {
 }
 
 fn unavailable() -> io::Error {
-    io::Error::other(
-        "Хранилище паролей недоступно. Проверьте службу Secret Service и разблокируйте связку ключей.",
-    )
+    io::Error::other(crate::tr!(
+        "Хранилище паролей недоступно. Проверьте службу Secret Service и разблокируйте связку ключей."
+    ))
 }
 
 fn read_error() -> io::Error {
-    io::Error::other("Не удалось прочитать сохранённые пароли сетевых подключений.")
+    io::Error::other(crate::tr!(
+        "Не удалось прочитать сохранённые пароли сетевых подключений."
+    ))
 }

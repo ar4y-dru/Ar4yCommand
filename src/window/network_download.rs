@@ -23,7 +23,8 @@ pub(super) fn verify_source(
     before: &gio::FileInfo,
     cancel: &gio::Cancellable,
 ) -> Result<(), String> {
-    let expected = regular_size(before).ok_or("Сервер не сообщил размер обычного файла.")?;
+    let expected =
+        regular_size(before).ok_or(crate::tr!("Сервер не сообщил размер обычного файла."))?;
     let actual = source
         .query_info(REMOTE_IDENTITY_ATTRIBUTES, NO_LINKS, Some(cancel))
         .map_err(|error| error.to_string())?;
@@ -46,7 +47,7 @@ pub(super) fn verify_source(
         || RemoteIdentity::capture(before)
             .is_some_and(|identity| identity.verify_info(&actual).is_err())
     {
-        return Err("Сетевой файл изменился во время копирования.".into());
+        return Err(crate::tr!("Сетевой файл изменился во время копирования.").into());
     }
     Ok(())
 }
@@ -85,7 +86,9 @@ impl Partial {
             .metadata()
             .map_err(|error| error.to_string())?;
         if meta.len() != self.bytes || FileIdentity::from_metadata(&meta) != self.identity {
-            return Err("Временный файл изменился. Повторите копирование с начала.".into());
+            return Err(
+                crate::tr!("Временный файл изменился. Повторите копирование с начала.").into(),
+            );
         }
         self.identity
             .verify(self.stage.path())
@@ -154,10 +157,13 @@ fn same_prefix(
         .and_then(|_| stage.read_exact(&mut local))
         .map_err(|error| error.to_string())?;
     if read != size || remote != local {
-        return Err("Содержимое сетевого файла изменилось. Повторите копирование с начала.".into());
+        return Err(crate::tr!(
+            "Содержимое сетевого файла изменилось. Повторите копирование с начала."
+        )
+        .into());
     }
     if input.tell() != offset as i64 {
-        return Err("Сервер не поддерживает переход к сохранённой позиции.".into());
+        return Err(crate::tr!("Сервер не поддерживает переход к сохранённой позиции.").into());
     }
     Ok(())
 }
@@ -171,7 +177,7 @@ pub(super) fn copy(
     progress: &JobProgress,
 ) -> Result<bool, String> {
     if remote_file_type(info) != gio::FileType::Regular {
-        return Err("Тип сетевого файла изменился.".into());
+        return Err(crate::tr!("Тип сетевого файла изменился.").into());
     }
     directory
         .verify(target)
@@ -180,15 +186,18 @@ pub(super) fn copy(
     directory
         .verify(&target)
         .map_err(|error| error.to_string())?;
-    let name = source.basename().ok_or("У файла отсутствует имя.")?;
+    let name = source
+        .basename()
+        .ok_or(crate::tr!("У файла отсутствует имя."))?;
     if !matches!(name.components().next(), Some(std::path::Component::Normal(component)) if component == name.as_os_str())
     {
-        return Err("Недопустимое имя сетевого файла.".into());
+        return Err(crate::tr!("Недопустимое имя сетевого файла.").into());
     }
     let cancellable = Some(&progress.cancellable);
     let stamp = Stamp::get(info);
-    let total =
-        regular_size(info).ok_or("Сервер не сообщил размер файла. Копирование не начато.")?;
+    let total = regular_size(info).ok_or(crate::tr!(
+        "Сервер не сообщил размер файла. Копирование не начато."
+    ))?;
     let mut number = 1;
     let mut keep = false;
     let mut destination = target.join(&name);
@@ -196,7 +205,7 @@ pub(super) fn copy(
     let mut resume = resume;
     loop {
         if progress.interrupted() {
-            return Err("Копирование отменено.".into());
+            return Err(crate::tr!("Копирование отменено.").into());
         }
         directory
             .verify(&target)
@@ -211,9 +220,13 @@ pub(super) fn copy(
                     }) {
                         CopyChoice::KeepBoth => keep = true,
                         CopyChoice::Skip => return Ok(false),
-                        CopyChoice::Cancel => return Err("Копирование отменено.".into()),
+                        CopyChoice::Cancel => {
+                            return Err(crate::tr!("Копирование отменено.").into());
+                        }
                         CopyChoice::Replace => {
-                            return Err("Замена при сетевом копировании недоступна.".into());
+                            return Err(
+                                crate::tr!("Замена при сетевом копировании недоступна.").into()
+                            );
                         }
                     }
                 }
@@ -247,10 +260,10 @@ pub(super) fn copy(
                     || stamp.as_ref() != Some(&partial.stamp)
                     || partial.bytes > partial.stamp.size
                 {
-                    return Err(
+                    return Err(crate::tr!(
                         "Сервер больше не подтверждает версию файла. Начните копирование заново."
-                            .into(),
-                    );
+                    )
+                    .into());
                 }
                 partial.verify()?;
                 progress
@@ -306,16 +319,21 @@ pub(super) fn copy(
                         stamp: streamed.expect("resume requires a stamp"),
                         bytes,
                     });
-                    return Err(format!(
+                    return Err(crate::trf!(
                         "{error}\nСохранено для докачки: {}.",
-                        crate::panel::size_text(bytes)
+                        crate::panel::size_text(bytes),
+                        error = error
                     ));
                 }
                 Err(PumpError::Input(error)) => return Err(error),
                 Err(PumpError::Output(error)) => return Err(error.to_string()),
-                Err(PumpError::Interrupted) => return Err("Копирование отменено.".into()),
+                Err(PumpError::Interrupted) => {
+                    return Err(crate::tr!("Копирование отменено.").into());
+                }
                 Err(PumpError::Length) => {
-                    return Err("Сетевой файл изменился или получен не полностью.".into());
+                    return Err(
+                        crate::tr!("Сетевой файл изменился или получен не полностью.").into(),
+                    );
                 }
             }
             input
@@ -334,7 +352,7 @@ pub(super) fn copy(
             staged = Some((stage, identity));
         }
         if progress.interrupted() {
-            return Err("Копирование отменено.".into());
+            return Err(crate::tr!("Копирование отменено.").into());
         }
         // A late destination conflict can leave this staged file waiting for
         // user input. Recheck the selected source on every publication attempt.

@@ -251,8 +251,16 @@ pub(super) fn sync_navigation(state: &Rc<Commander>, i: usize) {
         tab_list.append(&item);
     }
     for (label, tip, add) in [
-        ("Новая вкладка", "Новая вкладка (Ctrl+T)", true),
-        ("Закрыть вкладку", "Закрыть вкладку (Ctrl+W)", false),
+        (
+            crate::tr!("Новая вкладка"),
+            crate::tr!("Новая вкладка (Ctrl+T)"),
+            true,
+        ),
+        (
+            crate::tr!("Закрыть вкладку"),
+            crate::tr!("Закрыть вкладку (Ctrl+W)"),
+            false,
+        ),
     ] {
         let item = button(label, tip);
         item.add_css_class("flat");
@@ -339,7 +347,10 @@ pub(in crate::window) fn open_in_tab(state: &Rc<Commander>, i: usize, location: 
     }
     let mut tabs = p.pane[i].paths.borrow_mut();
     if tabs.len() >= MAX_TABS {
-        state.set_status(&format!("Открыто {MAX_TABS} вкладки в этой панели."));
+        state.set_status(&crate::trf!(
+            "Открыто {MAX_TABS} вкладки в этой панели.",
+            MAX_TABS = MAX_TABS
+        ));
         return false;
     }
     let tab = tabs.len();

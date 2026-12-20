@@ -217,7 +217,7 @@ impl Panel {
         title.set_hexpand(true);
         title.set_xalign(0.0);
         title.add_css_class("pane-title");
-        let indicator = gtk::Label::new(Some("Активная"));
+        let indicator = gtk::Label::new(Some(crate::tr!("Активная")));
         indicator.add_css_class("pane-indicator");
         indicator.set_visible(false);
         bar_title.append(&title);
@@ -226,13 +226,13 @@ impl Panel {
 
         let path_bar = gtk::Box::new(gtk::Orientation::Vertical, 7);
         let nav = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let up = icon_button("go-up-symbolic", "На уровень выше (Alt+↑)");
+        let up = icon_button("go-up-symbolic", crate::tr!("На уровень выше (Alt+↑)"));
         let address = gtk::Entry::builder()
             .hexpand(true)
             .width_chars(12)
-            .placeholder_text("Путь к каталогу")
+            .placeholder_text(crate::tr!("Путь к каталогу"))
             .build();
-        address.set_tooltip_text(Some("Путь к каталогу (Ctrl+L)"));
+        address.set_tooltip_text(Some(crate::tr!("Путь к каталогу (Ctrl+L)")));
         address.add_css_class("pane-path");
         nav.append(&up);
         nav.append(&address);
@@ -278,14 +278,14 @@ impl Panel {
         let mouse = Rc::new(MouseSelection::default());
         let name_cells = NameCells::default();
         let name_column = gtk::ColumnViewColumn::new(
-            Some("Имя"),
+            Some(crate::tr!("Имя")),
             Some(name_factory(&selection, &cursor, &mouse, &name_cells)),
         );
         name_column.set_expand(true);
         name_column.set_resizable(true);
         view.append_column(&name_column);
         let size_column = gtk::ColumnViewColumn::new(
-            Some("Размер"),
+            Some(crate::tr!("Размер")),
             Some(text_factory(1.0, &selection, &cursor, &mouse, |entry| {
                 entry.size.map_or_else(|| "—".into(), size_text)
             })),
@@ -294,7 +294,7 @@ impl Panel {
         size_column.set_resizable(true);
         view.append_column(&size_column);
         let date_column = gtk::ColumnViewColumn::new(
-            Some("Изменён"),
+            Some(crate::tr!("Изменён")),
             Some(text_factory(0.0, &selection, &cursor, &mouse, |entry| {
                 entry
                     .modified
@@ -326,7 +326,7 @@ impl Panel {
         filter_bar.set_visible(false);
         let filter_entry = gtk::SearchEntry::builder()
             .hexpand(true)
-            .placeholder_text("Фильтр по имени")
+            .placeholder_text(crate::tr!("Фильтр по имени"))
             .build();
         let query = filter_query.clone();
         let marks = mouse.clone();
@@ -349,7 +349,7 @@ impl Panel {
             }
         });
         let clear = gtk::Button::from_icon_name("window-close-symbolic");
-        clear.set_tooltip_text(Some("Закрыть фильтр"));
+        clear.set_tooltip_text(Some(crate::tr!("Закрыть фильтр")));
         let weak_entry = filter_entry.downgrade();
         let weak_bar = filter_bar.downgrade();
         clear.connect_clicked(move |_| {
@@ -370,7 +370,7 @@ impl Panel {
             .build();
         root.append(&scroller);
 
-        let info = gtk::Label::new(Some("Читаю каталог…"));
+        let info = gtk::Label::new(Some(crate::tr!("Читаю каталог…")));
         info.set_xalign(0.0);
         info.set_ellipsize(pango::EllipsizeMode::End);
         info.add_css_class("pane-info");
@@ -670,9 +670,9 @@ impl Panel {
 
     pub fn update_info(&self) {
         self.info.set_text(&if self.loading.get() {
-            "Читаю каталог…".into()
+            crate::tr!("Читаю каталог…").into()
         } else if self.location.borrow().is_none() {
-            "Нет открытого каталога".into()
+            crate::tr!("Нет открытого каталога").into()
         } else {
             let total = self.file_count();
             let selected = self.selected_rows().size();
@@ -683,14 +683,18 @@ impl Panel {
                     .as_ref()
                     .is_some_and(Location::is_network_root)
                 {
-                    "Сетевые ресурсы не найдены. Ctrl+L — ввести адрес".into()
+                    crate::tr!("Сетевые ресурсы не найдены. Ctrl+L — ввести адрес").into()
                 } else {
-                    "В этой папке нет видимых объектов".into()
+                    crate::tr!("В этой папке нет видимых объектов").into()
                 }
             } else if selected == 0 {
-                format!("Объектов: {total}")
+                crate::trf!("Объектов: {total}", total = total)
             } else {
-                format!("Выбрано: {selected} из {total}")
+                crate::trf!(
+                    "Выбрано: {selected} из {total}",
+                    selected = selected,
+                    total = total
+                )
             }
         });
     }
@@ -874,7 +878,7 @@ impl Panel {
             self.item(next).map(|entry| entry.name)
         };
         if let Some(name) = name {
-            self.report_info(&format!(
+            self.report_info(&crate::trf!(
                 "Выбрано: {} из {} · Курсор: {}",
                 self.selected_rows().size(),
                 self.file_count(),
@@ -1319,7 +1323,11 @@ fn name_factory(
             Some(Kind::Other) => "unknown-symbolic",
         }));
         label.set_text(entry.map_or("..", |entry| &entry.name));
-        label.set_tooltip_text(Some(entry.map_or("На уровень выше", |entry| &entry.name)));
+        label.set_tooltip_text(Some(
+            entry.map_or(crate::tr!("На уровень выше"), |entry| {
+                &entry.name
+            }),
+        ));
         if let Some(entry) = entry {
             crate::window::labels::apply_color(&marker, entry.label.as_deref());
             marker.set_visible(entry.label.is_some());
@@ -1439,12 +1447,19 @@ fn date_text(date: SystemTime) -> Option<String> {
 
 pub(crate) fn size_text(bytes: u64) -> String {
     if bytes < 1024 {
-        return format!("{bytes} Б");
+        return crate::trf!("{bytes} Б", bytes = bytes);
     }
     let mut value = bytes as f64;
-    for unit in ["КиБ", "МиБ", "ГиБ", "ТиБ", "ПиБ", "ЭиБ"] {
+    for unit in [
+        crate::tr!("КиБ"),
+        crate::tr!("МиБ"),
+        crate::tr!("ГиБ"),
+        crate::tr!("ТиБ"),
+        crate::tr!("ПиБ"),
+        crate::tr!("ЭиБ"),
+    ] {
         value /= 1024.0;
-        if value < 1024.0 || unit == "ЭиБ" {
+        if value < 1024.0 || unit == crate::tr!("ЭиБ") {
             return format!("{value:.1} {unit}");
         }
     }

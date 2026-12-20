@@ -2,8 +2,10 @@ mod archive;
 mod disk_usage;
 mod file_commands;
 mod files;
+mod i18n;
 mod locations;
 mod panel;
+mod plugins;
 mod preview;
 mod search;
 mod settings;
@@ -24,7 +26,10 @@ fn main() -> glib::ExitCode {
     if wdx::maybe_run_worker() {
         return glib::ExitCode::SUCCESS;
     }
-    let flags = if settings::Settings::load().get(settings::OptionId::Unique) {
+    let settings = settings::Settings::load();
+    let language = settings.language();
+    i18n::set_language(i18n::Language::from_code(&language));
+    let flags = if settings.get(settings::OptionId::Unique) {
         gio::ApplicationFlags::empty()
     } else {
         gio::ApplicationFlags::NON_UNIQUE

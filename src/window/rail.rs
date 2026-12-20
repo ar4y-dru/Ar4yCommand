@@ -1,11 +1,18 @@
 use super::{Commander, context_menu, file_menu, file_shelf, workspaces};
 use crate::{
-    files::FileIdentity,
-    locations::{Kind, Location, Place, RemoteUri},
+    files::{self, FileIdentity},
+    locations::{Kind, Listing, Location, Place, RemoteUri},
     panel::Panel,
+    settings::NetworkResource,
 };
-use gtk::{glib, prelude::*};
-use std::{cell::RefCell, ffi::OsStr, io, path::Path, rc::Rc};
+use gtk::{gio, glib, prelude::*};
+use std::{
+    cell::RefCell,
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy)]
 enum Tool {
@@ -17,9 +24,10 @@ enum Tool {
     DesktopLink,
     Paste,
     Copy,
+    Terminal,
 }
 
-const TOOLS: [(Tool, &str, &str); 8] = [
+const TOOLS: [(Tool, &str, &str); 9] = [
     (Tool::Pack, "package-x-generic-symbolic", "Упаковать…"),
     (Tool::Extract, "folder-download-symbolic", "Распаковать…"),
     (
@@ -39,6 +47,11 @@ const TOOLS: [(Tool, &str, &str); 8] = [
         "Создать ярлык папки на рабочем столе",
     ),
     (
+        Tool::Terminal,
+        "utilities-terminal-symbolic",
+        "Встроенный терминал",
+    ),
+    (
         Tool::Paste,
         "edit-paste-symbolic",
         "Вставить из буфера обмена",
@@ -50,15 +63,47 @@ const TOOLS: [(Tool, &str, &str); 8] = [
     ),
 ];
 
+#[derive(Clone, PartialEq, Eq)]
+enum PinnedTarget {
+    Local(PathBuf),
+    Remote(RemoteUri),
+}
+
+impl PinnedTarget {
+    fn location(&self) -> Location {
+        match self {
+            Self::Local(path) => Location::Local(path.clone()),
+            Self::Remote(uri) => Location::Remote(uri.clone()),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum PinnedRemoval {
+    Local(PathBuf),
+    NetworkFavorite(RemoteUri),
+    NetworkResource { favorite: RemoteUri, uri: RemoteUri },
+}
+
+#[derive(Clone)]
+struct PinnedItem {
+    label: String,
+    tooltip: String,
+    target: PinnedTarget,
+    removal: PinnedRemoval,
+    icon: &'static str,
+}
+
 pub(super) struct Rail {
     pub root: gtk::Box,
     places: [gtk::Button; Place::ALL.len()],
     tools: [gtk::Button; TOOLS.len()],
     pinned_box: gtk::Box,
     pinned_separator: gtk::Separator,
-    pinned_buttons: RefCell<Vec<(gtk::Button, RemoteUri)>>,
-    pinned_signature: RefCell<Vec<(String, String)>>,
+    pinned_buttons: RefCell<Vec<(gtk::Button, PinnedTarget)>>,
+    pinned_signature: RefCell<Vec<(String, String, PinnedTarget, PinnedRemoval)>>,
     pinned_icon: &'static str,
+    local_icon: &'static str,
 }
 
 fn icon_button(icon: &str, size: i32, label: &str) -> gtk::Button {
@@ -78,10 +123,14 @@ impl Rail {
     pub(super) fn new(window: &gtk::Widget) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 3);
         root.add_css_class("places-rail");
-        root.update_property(&[gtk::accessible::Property::Label(
-            "Центральная панель инструментов",
-        )]);
-        let toggle = icon_button("view-list-symbolic", 16, "Показать файловые команды");
+        root.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+            "Центральная панель инструментов"
+        ))]);
+        let toggle = icon_button(
+            "view-list-symbolic",
+            16,
+            crate::tr!("Показать файловые команды"),
+        );
         root.append(&toggle);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let stack = gtk::Stack::new();
@@ -124,7 +173,7 @@ impl Rail {
 
         let tools_page = gtk::Box::new(gtk::Orientation::Vertical, 3);
         let tools = TOOLS.map(|(_, icon, label)| {
-            let button = icon_button(icon, 18, label);
+            let button = icon_button(icon, 18, crate::tr!(label));
             tools_page.append(&button);
             button
         });
@@ -133,9 +182,17 @@ impl Rail {
         toggle.connect_clicked(move |button| {
             let show_tools = stack.visible_child_name().as_deref() == Some("places");
             let (page, icon, label) = if show_tools {
-                ("tools", "folder-symbolic", "Показать быстрые переходы")
+                (
+                    "tools",
+                    "folder-symbolic",
+                    crate::tr!("Показать быстрые переходы"),
+                )
             } else {
-                ("places", "view-list-symbolic", "Показать файловые команды")
+                (
+                    "places",
+                    "view-list-symbolic",
+                    crate::tr!("Показать файловые команды"),
+                )
             };
             stack.set_visible_child_name(page);
             scroll.vadjustment().set_value(0.0);
@@ -152,6 +209,11 @@ impl Rail {
         } else {
             "network-workgroup-symbolic"
         };
+        let local_icon = if icons.has_icon("folder") {
+            "folder"
+        } else {
+            "folder-symbolic"
+        };
         Self {
             root,
             places,
@@ -161,21 +223,134 @@ impl Rail {
             pinned_buttons: RefCell::new(Vec::new()),
             pinned_signature: RefCell::new(Vec::new()),
             pinned_icon,
+            local_icon,
+        }
+    }
+
+    pub(super) fn remember_remote_listing(&self, state: &Rc<Commander>, listing: &Listing) {
+        let Location::Remote(parent) = &listing.location else {
+            return;
+        };
+        if !is_smb_server_root(parent) {
+            return;
+        }
+        let discovered = listing
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                if !matches!(entry.kind, Kind::Directory | Kind::Network) {
+                    return None;
+                }
+                let Location::Remote(uri) = &entry.location else {
+                    return None;
+                };
+                (uri != parent).then(|| NetworkResource {
+                    name: entry.name.clone(),
+                    uri: uri.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let settings = &state.preferences.settings;
+        let mut favorites = settings.network_favorites();
+        let mut changed = false;
+        for favorite in &mut favorites {
+            if favorite.root != *parent {
+                continue;
+            }
+            let resources = visible_network_resources(&discovered, &favorite.dismissed_resources);
+            if favorite.resources != resources {
+                favorite.resources = resources.clone();
+                changed = true;
+            }
+            if !resources.is_empty() && !favorite.pinned && !favorite.suppressed {
+                favorite.pinned = true;
+                changed = true;
+            }
+        }
+        if changed {
+            settings.set_network_favorites(&favorites);
+            if let Err(error) = settings.save() {
+                state.set_status(&crate::trf!(
+                    "Не удалось сохранить сетевые папки на центральной панели: {error}",
+                    error = error
+                ));
+            }
+            self.sync_pinned(state);
         }
     }
 
     pub(super) fn sync_pinned(&self, state: &Rc<Commander>) {
-        let favorites: Vec<_> = state
+        let mut items = Vec::new();
+        for path in state.preferences.settings.favorites() {
+            let label = path
+                .file_name()
+                .map(files::display)
+                .unwrap_or_else(|| files::display(path.as_os_str()));
+            let tooltip = if path.file_name().is_some() {
+                format!("{label} — {}", files::display(path.as_os_str()))
+            } else {
+                label.clone()
+            };
+            push_pinned(
+                &mut items,
+                PinnedItem {
+                    label,
+                    tooltip,
+                    removal: PinnedRemoval::Local(path.clone()),
+                    target: PinnedTarget::Local(path),
+                    icon: self.local_icon,
+                },
+            );
+        }
+
+        let favorites = state
             .preferences
             .settings
             .network_favorites()
             .into_iter()
-            .filter(|item| item.pinned)
-            .collect();
-        let signature = favorites
+            .filter(|item| item.pinned);
+        for item in favorites {
+            let favorite_root = item.root.clone();
+            push_pinned(
+                &mut items,
+                PinnedItem {
+                    label: item.name.clone(),
+                    tooltip: format!("{} — {}", item.name, item.last.as_str()),
+                    target: PinnedTarget::Remote(item.last),
+                    removal: PinnedRemoval::NetworkFavorite(item.root),
+                    icon: self.pinned_icon,
+                },
+            );
+            for resource in item.resources {
+                let uri = resource.uri.clone();
+                push_pinned(
+                    &mut items,
+                    PinnedItem {
+                        label: resource.name.clone(),
+                        tooltip: format!("{} — {}", resource.name, resource.uri.as_str()),
+                        target: PinnedTarget::Remote(resource.uri),
+                        removal: PinnedRemoval::NetworkResource {
+                            favorite: favorite_root.clone(),
+                            uri,
+                        },
+                        icon: self.pinned_icon,
+                    },
+                );
+            }
+        }
+
+        let signature = items
             .iter()
-            .map(|item| (item.name.clone(), item.last.as_str().into()))
-            .collect::<Vec<(String, String)>>();
+            .map(|item| {
+                (
+                    item.label.clone(),
+                    item.tooltip.clone(),
+                    item.target.clone(),
+                    item.removal.clone(),
+                )
+            })
+            .collect::<Vec<(String, String, PinnedTarget, PinnedRemoval)>>();
         if *self.pinned_signature.borrow() == signature {
             return;
         }
@@ -183,23 +358,24 @@ impl Rail {
         while let Some(child) = self.pinned_box.first_child() {
             self.pinned_box.remove(&child);
         }
-        let mut buttons = Vec::with_capacity(favorites.len());
-        for item in favorites {
-            let tooltip = format!("{} — {}", item.name, item.last.as_str());
-            let button = icon_button(self.pinned_icon, 20, &tooltip);
+        let mut buttons = Vec::with_capacity(items.len());
+        for item in items {
+            let button = icon_button(item.icon, 20, &item.tooltip);
             let weak = Rc::downgrade(state);
-            let uri = item.last.clone();
+            let destination = item.target.location();
+            let target = item.target;
             button.connect_clicked(move |_| {
                 if let Some(state) = weak.upgrade() {
                     let i = state.active.get();
                     if state.can_navigate() && !state.panes[i].loading.get() {
-                        state.navigate(i, Location::Remote(uri.clone()));
+                        state.navigate(i, destination.clone());
                         state.focus_pane(i);
                     }
                 }
             });
+            install_pinned_menu(&button, state, item.removal);
             self.pinned_box.append(&button);
-            buttons.push((button, item.last));
+            buttons.push((button, target));
         }
         self.pinned_box.set_visible(!buttons.is_empty());
         self.pinned_separator.set_visible(!buttons.is_empty());
@@ -219,9 +395,9 @@ impl Rail {
                 button.remove_css_class("current-place");
             }
         }
-        for (button, uri) in self.pinned_buttons.borrow().iter() {
+        for (button, target) in self.pinned_buttons.borrow().iter() {
             button.set_sensitive(can_navigate);
-            if current == Some(&Location::Remote(uri.clone())) {
+            if current == Some(&target.location()) {
                 button.add_css_class("current-place");
             } else {
                 button.remove_css_class("current-place");
@@ -255,6 +431,7 @@ impl Rail {
                 Tool::Shelf => true,
                 Tool::Context => ready && current.is_some(),
                 Tool::DesktopLink => idle && (selected_folder || directory && selected.is_empty()),
+                Tool::Terminal => ready && can_navigate && directory,
                 Tool::Paste => idle && directory,
                 Tool::Copy => {
                     ready && current.is_some_and(Location::is_local_source) && !selected.is_empty()
@@ -264,8 +441,129 @@ impl Rail {
     }
 }
 
+fn install_pinned_menu(button: &gtk::Button, state: &Rc<Commander>, removal: PinnedRemoval) {
+    let menu = gio::Menu::new();
+    menu.append(
+        Some(crate::tr!("Убрать с центральной панели")),
+        Some("pinned.remove"),
+    );
+
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_has_arrow(false);
+    let actions = gio::SimpleActionGroup::new();
+    let action = gio::SimpleAction::new("remove", None);
+    let weak = Rc::downgrade(state);
+    action.connect_activate(move |_, _| {
+        if let Some(state) = weak.upgrade() {
+            remove_pinned(&state, &removal);
+        }
+    });
+    actions.add_action(&action);
+    popover.insert_action_group("pinned", Some(&actions));
+    popover.connect_closed(|popover| {
+        let weak = popover.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(popover) = weak.upgrade().filter(|popover| popover.parent().is_some()) {
+                popover.unparent();
+            }
+        });
+    });
+
+    let popup = popover.clone();
+    let click = gtk::GestureClick::builder().button(3).build();
+    click.connect_pressed(move |gesture, _, _, _| {
+        let Some(button) = gesture.widget().and_downcast::<gtk::Button>() else {
+            return;
+        };
+        if popup.parent().is_none() {
+            popup.set_parent(&button);
+        }
+        popup.popup();
+    });
+    button.add_controller(click);
+}
+
+fn remove_pinned(state: &Rc<Commander>, removal: &PinnedRemoval) {
+    match removal {
+        PinnedRemoval::Local(path) => context_menu::favorite(state, path, true),
+        PinnedRemoval::NetworkFavorite(favorite) => {
+            remove_network_pinned(state, favorite, None);
+        }
+        PinnedRemoval::NetworkResource { favorite, uri } => {
+            remove_network_pinned(state, favorite, Some(uri));
+        }
+    }
+}
+
+fn remove_network_pinned(
+    state: &Rc<Commander>,
+    favorite_root: &RemoteUri,
+    resource: Option<&RemoteUri>,
+) {
+    let settings = &state.preferences.settings;
+    let mut favorites = settings.network_favorites();
+    let mut changed = false;
+    for favorite in &mut favorites {
+        if favorite.root != *favorite_root {
+            continue;
+        }
+        if let Some(uri) = resource {
+            let previous = favorite.resources.len();
+            favorite.resources.retain(|item| item.uri != *uri);
+            if previous != favorite.resources.len() {
+                changed = true;
+            }
+            if !favorite.dismissed_resources.contains(uri) {
+                favorite.dismissed_resources.push(uri.clone());
+                changed = true;
+            }
+        } else if favorite.pinned || !favorite.suppressed {
+            favorite.pinned = false;
+            favorite.suppressed = true;
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    settings.set_network_favorites(&favorites);
+    if let Err(error) = settings.save() {
+        state.set_status(&crate::trf!(
+            "Не удалось сохранить сетевые папки на центральной панели: {error}",
+            error = error
+        ));
+    }
+    state.rail.sync_pinned(state);
+}
+
+fn visible_network_resources(
+    resources: &[NetworkResource],
+    dismissed: &[RemoteUri],
+) -> Vec<NetworkResource> {
+    resources
+        .iter()
+        .filter(|resource| !dismissed.contains(&resource.uri))
+        .cloned()
+        .collect()
+}
+
+fn push_pinned(items: &mut Vec<PinnedItem>, item: PinnedItem) {
+    if !items.iter().any(|existing| existing.target == item.target) {
+        items.push(item);
+    }
+}
+
+fn is_smb_server_root(uri: &RemoteUri) -> bool {
+    let Some(rest) = uri.as_str().strip_prefix("smb://") else {
+        return false;
+    };
+    let address = rest.trim_end_matches('/');
+    !address.is_empty() && !address.contains('/')
+}
+
 pub(super) fn connect(state: &Rc<Commander>) {
     state.rail.sync_pinned(state);
+    prime_pinned_network_roots(state);
     for (index, button) in state.rail.places.iter().enumerate() {
         let weak = Rc::downgrade(state);
         button.connect_clicked(move |_| {
@@ -279,6 +577,28 @@ pub(super) fn connect(state: &Rc<Commander>) {
         button.connect_clicked(move |_| {
             if let Some(state) = weak.upgrade() {
                 activate(&state, tool);
+            }
+        });
+    }
+}
+
+fn prime_pinned_network_roots(state: &Rc<Commander>) {
+    let roots = state
+        .preferences
+        .settings
+        .network_favorites()
+        .into_iter()
+        .filter(|favorite| favorite.pinned && is_smb_server_root(&favorite.root))
+        .map(|favorite| favorite.root)
+        .collect::<Vec<_>>();
+    for root in roots {
+        let weak = Rc::downgrade(state);
+        glib::spawn_future_local(async move {
+            let Ok(listing) = crate::locations::scan_remote(root, false).await else {
+                return;
+            };
+            if let Some(state) = weak.upgrade() {
+                state.rail.remember_remote_listing(&state, &listing);
             }
         });
     }
@@ -299,6 +619,7 @@ fn activate(state: &Rc<Commander>, tool: Tool) {
                 context_menu::paste(state, path);
             }
         }
+        Tool::Terminal => state.terminal.toggle(state),
         Tool::Copy => {
             if !pane.loading.get() {
                 context_menu::set_clipboard(state, pane.selected_files(), false);
@@ -331,14 +652,16 @@ fn desktop_link(state: &Rc<Commander>, pane: &Panel) {
     let Some(desktop) = glib::user_special_dir(glib::UserDirectory::Desktop)
         .filter(|path| path.is_absolute() && *path != state.home)
     else {
-        state.set_status("В системе не настроена отдельная папка рабочего стола.");
+        state.set_status(crate::tr!(
+            "В системе не настроена отдельная папка рабочего стола."
+        ));
         return;
     };
     file_menu::run(
         state,
-        "Создать ярлык папки на рабочем столе",
+        crate::tr!("Создать ярлык папки на рабочем столе"),
         move || link_to_desktop(&source, identity, &desktop),
-        |state, _, ()| state.set_status("Ярлык папки создан на рабочем столе."),
+        |state, _, ()| state.set_status(crate::tr!("Ярлык папки создан на рабочем столе.")),
     );
 }
 
@@ -356,22 +679,25 @@ fn link_to_desktop(
         Mode::empty(),
     )
     .map_err(|error| {
-        io::Error::other(format!("Не удалось открыть папку рабочего стола: {error}"))
+        io::Error::other(crate::trf!(
+            "Не удалось открыть папку рабочего стола: {error}",
+            error = error
+        ))
     })?;
     if let Some(identity) = identity {
         identity.verify(source)?;
     }
     if !std::fs::symlink_metadata(source)?.is_dir() {
-        return Err(io::Error::other("Исходная папка недоступна."));
+        return Err(io::Error::other(crate::tr!("Исходная папка недоступна.")));
     }
     let name = source
         .file_name()
-        .unwrap_or_else(|| OsStr::new("Корневая папка"));
+        .unwrap_or_else(|| OsStr::new(crate::tr!("Корневая папка")));
     match symlinkat(source, dir, name) {
         Ok(()) => Ok(()),
         Err(rustix::io::Errno::EXIST) => Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "На рабочем столе уже есть объект с таким именем.",
+            crate::tr!("На рабочем столе уже есть объект с таким именем."),
         )),
         Err(error) => Err(error.into()),
     }
@@ -381,6 +707,25 @@ fn link_to_desktop(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn dismissed_network_resources_are_not_restored() {
+        let visible_uri = RemoteUri::parse("smb://nas/Downloads").unwrap();
+        let hidden_uri = RemoteUri::parse("smb://nas/Archive").unwrap();
+        let discovered = vec![
+            NetworkResource {
+                name: "Downloads".into(),
+                uri: visible_uri.clone(),
+            },
+            NetworkResource {
+                name: "Archive".into(),
+                uri: hidden_uri.clone(),
+            },
+        ];
+        let visible = visible_network_resources(&discovered, &[hidden_uri]);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].uri, visible_uri);
+    }
 
     #[test]
     fn folder_shortcut_never_replaces_an_existing_object() -> io::Result<()> {

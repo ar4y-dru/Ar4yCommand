@@ -44,7 +44,7 @@ impl Operator {
             1 => Ok(Self::Equal),
             2 => Ok(Self::AtLeast),
             3 => Ok(Self::AtMost),
-            _ => Err("Выберите оператор сравнения.".into()),
+            _ => Err(crate::tr!("Выберите оператор сравнения.").into()),
         }
     }
 
@@ -77,7 +77,7 @@ fn plugin_path(plugin: &str) -> Result<PathBuf, String> {
     {
         Ok(path)
     } else {
-        Err("Укажите полный путь к Linux-плагину .wdx, .so или .lua.".into())
+        Err(crate::tr!("Укажите полный путь к Linux-плагину .wdx, .so или .lua.").into())
     }
 }
 
@@ -109,7 +109,7 @@ pub fn fields(plugin: &str, cancel: &AtomicBool) -> Result<Vec<Field>, String> {
     let reply = run_worker(&plugin_path(plugin)?, "", None, cancel)?;
     let fields = parse_fields(&reply);
     if fields.is_empty() {
-        return Err("Плагин не вернул поддерживаемых полей.".into());
+        return Err(crate::tr!("Плагин не вернул поддерживаемых полей.").into());
     }
     Ok(fields)
 }
@@ -125,7 +125,9 @@ impl Filter {
         if value.is_empty() {
             return Ok(None);
         }
-        let (field, kind) = field.ok_or("Загрузите поля плагина и выберите поле для поиска.")?;
+        let (field, kind) = field.ok_or(crate::tr!(
+            "Загрузите поля плагина и выберите поле для поиска."
+        ))?;
         let predicate = if operator == 0 {
             Predicate::Contains(value.to_lowercase())
         } else {
@@ -135,10 +137,13 @@ impl Filter {
                     op,
                     value
                         .parse()
-                        .map_err(|_| "Введите целое число для сравнения.")?,
+                        .map_err(|_| crate::tr!("Введите целое число для сравнения."))?,
                 ),
-                3 => Predicate::Real(op, number(value).ok_or("Введите число для сравнения.")?),
-                _ => return Err("Это поле не поддерживает числовое сравнение.".into()),
+                3 => Predicate::Real(
+                    op,
+                    number(value).ok_or(crate::tr!("Введите число для сравнения."))?,
+                ),
+                _ => return Err(crate::tr!("Это поле не поддерживает числовое сравнение.").into()),
             }
         };
         Ok(Some(Self {
@@ -199,7 +204,7 @@ fn run_worker(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("Не удалось запустить WDX-плагин: {error}"))?;
+        .map_err(|error| crate::trf!("Не удалось запустить WDX-плагин: {error}", error = error))?;
     let mut stdout = child.stdout.take().expect("piped stdout");
     let result = (|| {
         fcntl_setfl(&stdout, OFlags::NONBLOCK).map_err(|error| error.to_string())?;
@@ -208,29 +213,32 @@ fn run_worker(
         let mut buf = [0; 1024];
         loop {
             if cancel.load(Ordering::Relaxed) {
-                return Err("Поиск остановлен.".into());
+                return Err(crate::tr!("Поиск остановлен.").into());
             }
             if start.elapsed() >= TIMEOUT {
-                return Err("WDX-плагин не ответил за 3 секунды.".into());
+                return Err(crate::tr!("WDX-плагин не ответил за 3 секунды.").into());
             }
             match stdout.read(&mut buf) {
                 Ok(0) => {
                     if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
                         if !status.success() {
-                            return Err(format!("Сбой WDX-плагина ({status})."));
+                            return Err(crate::trf!(
+                                "Сбой WDX-плагина ({status}).",
+                                status = status
+                            ));
                         }
                         let reply = String::from_utf8_lossy(&reply);
                         return match reply.split_once('\n') {
                             Some(("value", value)) => Ok(value.to_string()),
                             Some(("error", error)) => Err(error.to_string()),
-                            _ => Err("WDX-плагин вернул некорректный ответ.".into()),
+                            _ => Err(crate::tr!("WDX-плагин вернул некорректный ответ.").into()),
                         };
                     }
                 }
                 Ok(size) => {
                     reply.extend_from_slice(&buf[..size]);
                     if reply.len() > max_reply {
-                        return Err("Ответ WDX-плагина слишком велик.".into());
+                        return Err(crate::tr!("Ответ WDX-плагина слишком велик.").into());
                     }
                     continue;
                 }

@@ -33,14 +33,14 @@ fn heading(label: &str) -> gtk::Label {
 fn built_in(form: &Rc<Form>, status: &gtk::Label, notebook: &gtk::Notebook) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
     panel.set_hexpand(true);
-    panel.append(&heading("Встроенные шаблоны PowerUser"));
+    panel.append(&heading(crate::tr!("Встроенные шаблоны PowerUser")));
 
     let search = gtk::SearchEntry::builder()
-        .placeholder_text("Фильтр по названию, категории или маске")
+        .placeholder_text(crate::tr!("Фильтр по названию, категории или маске"))
         .build();
-    search.update_property(&[gtk::accessible::Property::Label(
-        "Фильтр шаблонов PowerUser",
-    )]);
+    search.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Фильтр шаблонов PowerUser"
+    ))]);
     panel.append(&search);
 
     let presets = Rc::new(catalog());
@@ -48,10 +48,12 @@ fn built_in(form: &Rc<Form>, status: &gtk::Label, notebook: &gtk::Notebook) -> g
     list.add_css_class("boxed-list");
     list.set_activate_on_single_click(false);
     list.set_selection_mode(gtk::SelectionMode::Single);
-    list.update_property(&[gtk::accessible::Property::Label("Шаблоны PowerUser")]);
+    list.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Шаблоны PowerUser"
+    ))]);
     list.set_placeholder(Some(
         &gtk::Label::builder()
-            .label("Нет подходящих шаблонов")
+            .label(crate::tr!("Нет подходящих шаблонов"))
             .margin_top(12)
             .margin_bottom(12)
             .css_classes(["dim-label"])
@@ -60,7 +62,7 @@ fn built_in(form: &Rc<Form>, status: &gtk::Label, notebook: &gtk::Notebook) -> g
     for preset in presets.iter() {
         list.append(
             &gtk::Label::builder()
-                .label(preset.name)
+                .label(preset.display_name())
                 .xalign(0.0)
                 .ellipsize(pango::EllipsizeMode::End)
                 .margin_start(10)
@@ -76,7 +78,7 @@ fn built_in(form: &Rc<Form>, status: &gtk::Label, notebook: &gtk::Notebook) -> g
         if previous.is_some_and(|row| groups[row.index() as usize].category == category) {
             row.set_header(gtk::Widget::NONE);
         } else {
-            let header = heading(category);
+            let header = heading(groups[row.index() as usize].display_category());
             header.add_css_class("dim-label");
             header.set_margin_top(6);
             header.set_margin_bottom(2);
@@ -93,7 +95,7 @@ fn built_in(form: &Rc<Form>, status: &gtk::Label, notebook: &gtk::Notebook) -> g
     panel.append(&viewport);
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let apply = gtk::Button::with_label("Применить шаблон");
+    let apply = gtk::Button::with_label(crate::tr!("Применить шаблон"));
     apply.set_sensitive(false);
     let detail = gtk::Label::builder()
         .xalign(0.0)
@@ -111,14 +113,27 @@ fn built_in(form: &Rc<Form>, status: &gtk::Label, notebook: &gtk::Notebook) -> g
         if let Some(button) = button.upgrade() {
             button.set_sensitive(row.is_some());
         }
-        let description = row.map(|row| entries[row.index() as usize].description());
+        let description = row.map(|row| entries[row.index() as usize].display_description());
         detail.set_text(description.as_deref().unwrap_or_default());
         detail.set_tooltip_text(description.as_deref());
     });
 
     let keys: Vec<_> = presets
         .iter()
-        .map(|p| format!("{} {} {} {}", p.category, p.name, p.masks, p.note).to_lowercase())
+        .map(|p| {
+            format!(
+                "{} {} {} {} {} {} {} {}",
+                p.category,
+                crate::tr!(p.category),
+                p.name,
+                crate::tr!(p.name),
+                p.masks,
+                p.note,
+                crate::tr!(p.note),
+                p.display_description()
+            )
+            .to_lowercase()
+        })
         .collect();
     let terms = Rc::new(RefCell::new(Vec::<String>::new()));
     let needle = terms.clone();
@@ -156,7 +171,7 @@ fn built_in(form: &Rc<Form>, status: &gtk::Label, notebook: &gtk::Notebook) -> g
         }
         let preset = presets[row.index() as usize];
         form.set_preset(preset);
-        status.set_text(&format!("Применён шаблон «{}».", preset.name));
+        status.set_text(&crate::trf!("Применён шаблон «{}».", preset.display_name()));
         if let Some(notebook) = notebook.upgrade() {
             notebook.set_current_page(Some(0));
         }
@@ -195,9 +210,9 @@ fn refresh(list: &gtk::ComboBoxText, settings: &Settings, select: Option<&str>) 
 fn personal(state: &Rc<Commander>, form: &Rc<Form>, status: &gtk::Label) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
     panel.set_width_request(230);
-    panel.append(&heading("Мои шаблоны"));
+    panel.append(&heading(crate::tr!("Мои шаблоны")));
     let list = gtk::ComboBoxText::new();
-    list.update_property(&[gtk::accessible::Property::Label("Мои шаблоны")]);
+    list.update_property(&[gtk::accessible::Property::Label(crate::tr!("Мои шаблоны"))]);
     for cell in list.cells() {
         if let Ok(text) = cell.downcast::<gtk::CellRendererText>() {
             text.set_max_width_chars(26);
@@ -206,8 +221,8 @@ fn personal(state: &Rc<Commander>, form: &Rc<Form>, status: &gtk::Label) -> gtk:
     }
     panel.append(&list);
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let load = gtk::Button::with_label("Загрузить");
-    let remove = gtk::Button::with_label("Удалить");
+    let load = gtk::Button::with_label(crate::tr!("Загрузить"));
+    let remove = gtk::Button::with_label(crate::tr!("Удалить"));
     load.set_sensitive(false);
     remove.set_sensitive(false);
     buttons.append(&load);
@@ -215,12 +230,14 @@ fn personal(state: &Rc<Commander>, form: &Rc<Form>, status: &gtk::Label) -> gtk:
     panel.append(&buttons);
 
     let name = gtk::Entry::builder()
-        .placeholder_text("Имя шаблона")
+        .placeholder_text(crate::tr!("Имя шаблона"))
         .build();
-    name.update_property(&[gtk::accessible::Property::Label("Имя шаблона")]);
-    let save = gtk::Button::with_label("Сохранить");
+    name.update_property(&[gtk::accessible::Property::Label(crate::tr!("Имя шаблона"))]);
+    let save = gtk::Button::with_label(crate::tr!("Сохранить"));
     let hint = gtk::Label::builder()
-        .label("Сохраните текущие условия поиска под своим именем.")
+        .label(crate::tr!(
+            "Сохраните текущие условия поиска под своим именем."
+        ))
         .xalign(0.0)
         .wrap(true)
         .max_width_chars(26)
@@ -252,7 +269,7 @@ fn personal(state: &Rc<Commander>, form: &Rc<Form>, status: &gtk::Label) -> gtk:
         if let (Some(state), Some(title)) = (weak_state.upgrade(), selected.active_id()) {
             form_to_load.set_values(&state.preferences.settings.search_values(&title));
             name_to_load.set_text(&title);
-            feedback.set_text(&format!("Загружен шаблон «{title}»."));
+            feedback.set_text(&crate::trf!("Загружен шаблон «{title}».", title = title));
         }
     });
 
@@ -265,7 +282,7 @@ fn personal(state: &Rc<Commander>, form: &Rc<Form>, status: &gtk::Label) -> gtk:
         };
         let settings = &state.preferences.settings;
         settings.set_search(&title, None);
-        report_save(settings, &feedback, "Личный шаблон удалён.");
+        report_save(settings, &feedback, crate::tr!("Личный шаблон удалён."));
         refresh(&selected, settings, None);
     });
 
@@ -278,12 +295,14 @@ fn personal(state: &Rc<Commander>, form: &Rc<Form>, status: &gtk::Label) -> gtk:
         let title = name.text();
         let title = title.trim();
         if title.is_empty() || title.len() > 80 || title.chars().any(char::is_control) {
-            feedback.set_text("Введите имя шаблона: до 80 байт, без управляющих символов.");
+            feedback.set_text(crate::tr!(
+                "Введите имя шаблона: до 80 байт, без управляющих символов."
+            ));
             return;
         }
         let settings = &state.preferences.settings;
         settings.set_search(title, Some(&form.values()));
-        report_save(settings, &feedback, "Личный шаблон сохранён.");
+        report_save(settings, &feedback, crate::tr!("Личный шаблон сохранён."));
         refresh(&list, settings, Some(title));
     });
     panel

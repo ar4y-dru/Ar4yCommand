@@ -85,13 +85,21 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Read(error) => write!(f, "Не удалось прочитать файл: {error}"),
-            Self::Changed => f.write_str("Файл изменился. Обновите панель и выберите его заново."),
-            Self::Unsupported => {
-                f.write_str("Доступны текст UTF-8 и изображения PNG, JPEG, GIF и WebP.")
+            Self::Read(error) => write!(
+                f,
+                "{}",
+                crate::trf!("Не удалось прочитать файл: {error}", error = error)
+            ),
+            Self::Changed => f.write_str(crate::tr!(
+                "Файл изменился. Обновите панель и выберите его заново."
+            )),
+            Self::Unsupported => f.write_str(crate::tr!(
+                "Доступны текст UTF-8 и изображения PNG, JPEG, GIF и WebP."
+            )),
+            Self::ImageLimit => {
+                f.write_str(crate::tr!("Изображение слишком большое для предпросмотра."))
             }
-            Self::ImageLimit => f.write_str("Изображение слишком большое для предпросмотра."),
-            Self::InvalidImage => f.write_str("Не удалось прочитать изображение."),
+            Self::InvalidImage => f.write_str(crate::tr!("Не удалось прочитать изображение.")),
         }
     }
 }

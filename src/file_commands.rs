@@ -22,7 +22,7 @@ fn invalid(message: &str) -> io::Error {
 
 pub fn name(text: &str) -> io::Result<&str> {
     if text.trim().is_empty() || matches!(text, "." | "..") || text.contains(['/', '\0']) {
-        return Err(invalid("Введите одно имя без пути."));
+        return Err(invalid(crate::tr!("Введите одно имя без пути.")));
     }
     Ok(text)
 }
@@ -49,7 +49,7 @@ fn render_name(rule: &RenameRule, path: &Path, number: u32) -> io::Result<String
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .ok_or_else(|| invalid("Маски поддерживают только имена в UTF-8."))?;
+        .ok_or_else(|| invalid(crate::tr!("Маски поддерживают только имена в UTF-8.")))?;
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     let counter = format!("{number:0width$}", width = rule.digits.min(10));
     let mut rendered = String::new();
@@ -85,7 +85,12 @@ pub fn rename_plan(selected: &[Selected], rule: &RenameRule) -> io::Result<Vec<P
             regex::RegexBuilder::new(&rule.find)
                 .size_limit(1024 * 1024)
                 .build()
-                .map_err(|e| invalid(&format!("Некорректное регулярное выражение: {e}")))?,
+                .map_err(|e| {
+                    invalid(&crate::trf!(
+                        "Некорректное регулярное выражение: {e}",
+                        e = e
+                    ))
+                })?,
         )
     } else {
         None
@@ -98,14 +103,16 @@ pub fn rename_plan(selected: &[Selected], rule: &RenameRule) -> io::Result<Vec<P
             let number = u32::try_from(index)
                 .ok()
                 .and_then(|index| rule.start.checked_add(index))
-                .ok_or_else(|| invalid("Слишком большой номер в счётчике."))?;
+                .ok_or_else(|| invalid(crate::tr!("Слишком большой номер в счётчике.")))?;
             if filename(source).to_str().is_none() {
-                return Err(invalid("Маски поддерживают только имена в UTF-8."));
+                return Err(invalid(crate::tr!(
+                    "Маски поддерживают только имена в UTF-8."
+                )));
             }
             let rendered = render_name(rule, source, number)?;
             // Reject exceptionally large expansions before allocating the replacement.
             if rendered.len() > 4096 || rule.replacement.len() > 1024 {
-                return Err(invalid("Новое имя слишком длинное."));
+                return Err(invalid(crate::tr!("Новое имя слишком длинное.")));
             }
             let new_name = if let Some(regex) = &regex {
                 regex
@@ -118,11 +125,11 @@ pub fn rename_plan(selected: &[Selected], rule: &RenameRule) -> io::Result<Vec<P
             };
             name(&new_name)?;
             if new_name.len() > 255 {
-                return Err(invalid("Новое имя длиннее 255 байт."));
+                return Err(invalid(crate::tr!("Новое имя длиннее 255 байт.")));
             }
             let target = source.with_file_name(new_name);
             if !names.insert(target.clone()) {
-                return Err(invalid(&format!(
+                return Err(invalid(&crate::trf!(
                     "Имена повторяются: {}",
                     files::display(filename(&target))
                 )));
@@ -133,7 +140,7 @@ pub fn rename_plan(selected: &[Selected], rule: &RenameRule) -> io::Result<Vec<P
                     Ok(_) => {
                         return Err(io::Error::new(
                             io::ErrorKind::AlreadyExists,
-                            format!("Имя уже занято: {}", files::display(filename(&target))),
+                            crate::trf!("Имя уже занято: {}", files::display(filename(&target))),
                         ));
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -204,7 +211,7 @@ fn rename_masks_apply_regex_counter_and_recheck_the_preview() -> io::Result<()> 
 
 pub fn shortcut(source: &Path, target: &Path) -> io::Result<String> {
     std::os::unix::fs::symlink(source, target)?;
-    Ok("Символическая ссылка создана.".into())
+    Ok(crate::tr!("Символическая ссылка создана.").into())
 }
 
 pub(crate) fn regular(path: &Path) -> io::Result<File> {
@@ -220,7 +227,7 @@ fn regular_at(dir: impl AsFd, path: &Path) -> io::Result<File> {
         Mode::empty(),
     )?);
     if !file.metadata()?.is_file() {
-        return Err(invalid("Выберите обычный файл."));
+        return Err(invalid(crate::tr!("Выберите обычный файл.")));
     }
     Ok(file)
 }
@@ -241,7 +248,10 @@ fn run(command: &mut Command, program: &str, allow_one: bool) -> io::Result<bool
         .status()
         .map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
-                return io::Error::new(error.kind(), format!("Утилита {program} недоступна."));
+                return io::Error::new(
+                    error.kind(),
+                    crate::trf!("Утилита {program} недоступна.", program = program),
+                );
             }
             error
         })?;
@@ -269,20 +279,22 @@ pub fn pack(parent: &Path, selected: &[Selected], target: &Path) -> io::Result<S
         .is_some_and(|suffix| suffix.as_bytes().eq_ignore_ascii_case(b"zip"))
     {
         crate::archive::pack_zip(selected, target)?;
-        return Ok("ZIP-архив создан.".into());
+        return Ok(crate::tr!("ZIP-архив создан.").into());
     }
     if !target.as_os_str().as_bytes().ends_with(b".tar.gz") {
-        return Err(invalid(
-            "Имя архива должно заканчиваться на .tar.gz или .zip.",
-        ));
+        return Err(invalid(crate::tr!(
+            "Имя архива должно заканчиваться на .tar.gz или .zip."
+        )));
     }
     let dest = target
         .parent()
-        .ok_or_else(|| invalid("Укажите папку назначения."))?;
+        .ok_or_else(|| invalid(crate::tr!("Укажите папку назначения.")))?;
     let canonical_dest = dest.canonicalize()?;
     for (path, _) in selected {
         if fs::symlink_metadata(path)?.is_dir() && canonical_dest.starts_with(path) {
-            return Err(invalid("Нельзя создать архив внутри выбранной папки."));
+            return Err(invalid(crate::tr!(
+                "Нельзя создать архив внутри выбранной папки."
+            )));
         }
     }
     let stage = private_dir(dest)?;
@@ -301,19 +313,19 @@ pub fn pack(parent: &Path, selected: &[Selected], target: &Path) -> io::Result<S
         false,
     )?;
     files::publish(&archive, target)?;
-    Ok("Архив создан.".into())
+    Ok(crate::tr!("Архив создан.").into())
 }
 
 pub fn extract(source: &Path, identity: files::FileIdentity, target: &Path) -> io::Result<String> {
     crate::archive::extract(source, identity, target)?;
-    Ok("Архив распакован в новую папку.".into())
+    Ok(crate::tr!("Архив распакован в новую папку.").into())
 }
 
 pub fn test_archives(selected: &[Selected]) -> io::Result<String> {
     for (path, identity) in selected {
         crate::archive::verify(path, *identity)?;
     }
-    Ok(format!("Проверено архивов: {}", selected.len()))
+    Ok(crate::trf!("Проверено архивов: {}", selected.len()))
 }
 
 pub fn compare(left: &Path, right: &Path, detailed: bool) -> io::Result<String> {
@@ -328,9 +340,9 @@ pub fn compare(left: &Path, right: &Path, detailed: bool) -> io::Result<String> 
             true,
         )?;
         return Ok(if same {
-            "Файлы совпадают."
+            crate::tr!("Файлы совпадают.")
         } else {
-            "Файлы различаются."
+            crate::tr!("Файлы различаются.")
         }
         .into());
     }
@@ -343,7 +355,7 @@ pub fn compare(left: &Path, right: &Path, detailed: bool) -> io::Result<String> 
         "diff",
         true,
     )? {
-        return Ok("Файлы совпадают.".into());
+        return Ok(crate::tr!("Файлы совпадают.").into());
     }
     use std::io::Seek;
     output.rewind()?;
@@ -353,7 +365,7 @@ pub fn compare(left: &Path, right: &Path, detailed: bool) -> io::Result<String> 
     data.truncate(256 * 1024);
     let mut text = String::from_utf8_lossy(&data).replace('\0', "�");
     if truncated {
-        text.push_str("\n… Вывод сокращён до 256 КиБ.\n");
+        text.push_str(crate::tr!("\n… Вывод сокращён до 256 КиБ.\n"));
     }
     Ok(text)
 }
@@ -374,7 +386,7 @@ pub fn print(path: &Path) -> io::Result<String> {
             false,
         )?;
     }
-    Ok("Файл отправлен на принтер по умолчанию.".into())
+    Ok(crate::tr!("Файл отправлен на принтер по умолчанию.").into())
 }
 
 const PARTS_MANIFEST: &str = "manifest.json";
@@ -415,12 +427,12 @@ pub fn split(path: &Path, directory: &Path, mib: &str) -> io::Result<String> {
         .ok()
         .and_then(|value| value.checked_mul(1024 * 1024))
         .filter(|&value| value > 0)
-        .ok_or_else(|| invalid("Введите целый размер части в МиБ."))?;
+        .ok_or_else(|| invalid(crate::tr!("Введите целый размер части в МиБ.")))?;
     let mut input = regular(path)?;
     let before = input.metadata()?;
     let original_len = before.len();
-    let parts =
-        part_count(original_len, size).ok_or_else(|| invalid("Выберите больший размер части."))?;
+    let parts = part_count(original_len, size)
+        .ok_or_else(|| invalid(crate::tr!("Выберите больший размер части.")))?;
     let destination = files::DirectoryIdentity::from_path(directory)?;
     let mut basename = filename(path).to_os_string();
     basename.push(".parts");
@@ -445,7 +457,7 @@ pub fn split(path: &Path, directory: &Path, mib: &str) -> io::Result<String> {
     manifest.sync_all()?;
     destination.verify(directory)?;
     files::publish(&contents, &directory.join(basename))?;
-    Ok(format!("Частей создано: {parts}"))
+    Ok(crate::trf!("Частей создано: {parts}", parts = parts))
 }
 
 pub fn join(directory: &Path, target: &Path) -> io::Result<String> {
@@ -458,12 +470,14 @@ pub fn join(directory: &Path, target: &Path) -> io::Result<String> {
     )?;
     let manifest = regular_at(&source, Path::new(PARTS_MANIFEST)).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
-            invalid("Нет manifest.json: нельзя подтвердить полноту старого или неполного набора .parts.")
+            invalid(crate::tr!(
+                "Нет manifest.json: нельзя подтвердить полноту старого или неполного набора .parts."
+            ))
         } else {
             error
         }
     })?;
-    let bad_manifest = || invalid("Недопустимый manifest.json в наборе .parts.");
+    let bad_manifest = || invalid(crate::tr!("Недопустимый manifest.json в наборе .parts."));
     let mut data = Vec::new();
     manifest
         .take(MAX_MANIFEST_BYTES + 1)
@@ -490,13 +504,13 @@ pub fn join(directory: &Path, target: &Path) -> io::Result<String> {
         }
     }
     if count != parts + 1 {
-        return Err(invalid(
-            "Набор .parts не содержит ровно столько частей, сколько указано в manifest.json.",
-        ));
+        return Err(invalid(crate::tr!(
+            "Набор .parts не содержит ровно столько частей, сколько указано в manifest.json."
+        )));
     }
     let parent = target
         .parent()
-        .ok_or_else(|| invalid("Укажите папку назначения."))?;
+        .ok_or_else(|| invalid(crate::tr!("Укажите папку назначения.")))?;
     let destination = files::DirectoryIdentity::from_path(parent)?;
     let mut output = tempfile::NamedTempFile::new_in(parent)?;
     let mut remaining = total;
@@ -508,7 +522,10 @@ pub fn join(directory: &Path, target: &Path) -> io::Result<String> {
         let before = part.metadata()?;
         let length = size.min(remaining);
         if before.len() != length {
-            return Err(invalid(&format!("Неверный размер части {name}.")));
+            return Err(invalid(&crate::trf!(
+                "Неверный размер части {name}.",
+                name = name
+            )));
         }
         stream_part(
             &mut part,
@@ -525,14 +542,14 @@ pub fn join(directory: &Path, target: &Path) -> io::Result<String> {
         .expect("SHA-256 string")
         .eq_ignore_ascii_case(&sha256)
     {
-        return Err(invalid(
-            "Контрольная сумма SHA-256 не совпала. Файл не собран.",
-        ));
+        return Err(invalid(crate::tr!(
+            "Контрольная сумма SHA-256 не совпала. Файл не собран."
+        )));
     }
     output.as_file().sync_all()?;
     destination.verify(parent)?;
     output.persist_noclobber(target)?;
-    Ok("Файл собран.".into())
+    Ok(crate::tr!("Файл собран.").into())
 }
 
 pub fn encode(source: &Path, target: &Path, format: &str) -> io::Result<String> {
@@ -541,12 +558,12 @@ pub fn encode(source: &Path, target: &Path, format: &str) -> io::Result<String> 
         "MIME" | "BASE64" => "-b",
         "UUE" => "-u",
         "XXE" => "-x",
-        _ => return Err(invalid("Выберите MIME, UUE или XXE.")),
+        _ => return Err(invalid(crate::tr!("Выберите MIME, UUE или XXE."))),
     };
     let mut output = tempfile::NamedTempFile::new_in(
         target
             .parent()
-            .ok_or_else(|| invalid("Укажите папку назначения."))?,
+            .ok_or_else(|| invalid(crate::tr!("Укажите папку назначения.")))?,
     )?;
     if option == "-b" {
         let safe_name: String = filename(source)
@@ -574,14 +591,14 @@ pub fn encode(source: &Path, target: &Path, format: &str) -> io::Result<String> 
         false,
     )?;
     output.persist_noclobber(target)?;
-    Ok("Кодировка сохранена.".into())
+    Ok(crate::tr!("Кодировка сохранена.").into())
 }
 
 pub fn decode(selected: &[Selected], target: &Path) -> io::Result<String> {
     let stage = private_dir(
         target
             .parent()
-            .ok_or_else(|| invalid("Укажите папку назначения."))?,
+            .ok_or_else(|| invalid(crate::tr!("Укажите папку назначения.")))?,
     )?;
     let contents = stage.path().join("decoded");
     fs::create_dir(&contents)?;
@@ -606,19 +623,19 @@ pub fn decode(selected: &[Selected], target: &Path) -> io::Result<String> {
         )?;
     }
     if fs::read_dir(&contents)?.next().is_none() {
-        return Err(invalid(
-            "В выбранных файлах не нашли данных для декодирования.",
-        ));
+        return Err(invalid(crate::tr!(
+            "В выбранных файлах не нашли данных для декодирования."
+        )));
     }
     files::publish(&contents, target)?;
-    Ok("Данные декодированы в новую папку.".into())
+    Ok(crate::tr!("Данные декодированы в новую папку.").into())
 }
 
 fn encoded_line(reader: &mut BufReader<File>, line: &mut Vec<u8>) -> io::Result<bool> {
     line.clear();
     let len = reader.take(1025).read_until(b'\n', line)?;
     if len == 1025 && !line.ends_with(b"\n") {
-        return Err(invalid("Слишком длинная строка UUE/XXE."));
+        return Err(invalid(crate::tr!("Слишком длинная строка UUE/XXE.")));
     }
     if line.ends_with(b"\n") {
         line.pop();
@@ -638,20 +655,24 @@ fn decode_uu_or_xx(input: File, directory: &Path) -> io::Result<bool> {
     encoded_line(&mut reader, &mut line)?;
     let header = line.splitn(3, |&byte| byte == b' ').collect::<Vec<_>>();
     let [_, mode, basename] = header.as_slice() else {
-        return Err(invalid("Повреждён заголовок UUE/XXE."));
+        return Err(invalid(crate::tr!("Повреждён заголовок UUE/XXE.")));
     };
     if !(3..=4).contains(&mode.len()) || !mode.iter().all(|byte| matches!(byte, b'0'..=b'7')) {
-        return Err(invalid("Повреждён заголовок UUE/XXE."));
+        return Err(invalid(crate::tr!("Повреждён заголовок UUE/XXE.")));
     }
     let basename = Path::new(std::ffi::OsStr::from_bytes(basename));
     if basename.file_name() != Some(basename.as_os_str()) {
-        return Err(invalid("Имя декодированного файла должно быть без пути."));
+        return Err(invalid(crate::tr!(
+            "Имя декодированного файла должно быть без пути."
+        )));
     }
     let target = directory.join(basename);
     let start = reader.stream_position()?;
     let xx = loop {
         if !encoded_line(&mut reader, &mut line)? {
-            return Err(invalid("В данных UUE/XXE нет завершающей строки."));
+            return Err(invalid(crate::tr!(
+                "В данных UUE/XXE нет завершающей строки."
+            )));
         }
         match line.as_slice() {
             b"+" => break true,
@@ -660,7 +681,9 @@ fn decode_uu_or_xx(input: File, directory: &Path) -> io::Result<bool> {
         }
     };
     if !encoded_line(&mut reader, &mut line)? || line != b"end" {
-        return Err(invalid("В данных UUE/XXE нет завершающей строки end."));
+        return Err(invalid(crate::tr!(
+            "В данных UUE/XXE нет завершающей строки end."
+        )));
     }
     reader.seek(SeekFrom::Start(start))?;
     let mut output = File::create_new(target)?;
@@ -674,11 +697,11 @@ fn decode_uu_or_xx(input: File, directory: &Path) -> io::Result<bool> {
         } else {
             (b' '..=b'`').contains(&byte).then(|| (byte - b' ') & 63)
         }
-        .ok_or_else(|| invalid("Недопустимый символ в UUE/XXE."))
+        .ok_or_else(|| invalid(crate::tr!("Недопустимый символ в UUE/XXE.")))
     };
     loop {
         if !encoded_line(&mut reader, &mut line)? || line.is_empty() {
-            return Err(invalid("Повреждена строка UUE/XXE."));
+            return Err(invalid(crate::tr!("Повреждена строка UUE/XXE.")));
         }
         let count = usize::from(value(line[0])?);
         if count == 0 {
@@ -686,7 +709,9 @@ fn decode_uu_or_xx(input: File, directory: &Path) -> io::Result<bool> {
         }
         let body = &line[1..];
         if body.len() != count.div_ceil(3) * 4 {
-            return Err(invalid("Длина строки UUE/XXE не совпадает с заголовком."));
+            return Err(invalid(crate::tr!(
+                "Длина строки UUE/XXE не совпадает с заголовком."
+            )));
         }
         let mut remaining = count;
         for group in body.chunks_exact(4) {
@@ -755,11 +780,11 @@ pub fn checksums(selected: &[Selected], action: Checksums) -> io::Result<String>
             Checksums::Save => {
                 let mut output = tempfile::NamedTempFile::new_in(
                     path.parent()
-                        .ok_or_else(|| invalid("Укажите папку назначения."))?,
+                        .ok_or_else(|| invalid(crate::tr!("Укажите папку назначения.")))?,
                 )?;
                 output.write_all(sums.as_bytes())?;
                 output.persist_noclobber(sidecar(path))?;
-                "Сохранён файл .checksums\n".into()
+                crate::tr!("Сохранён файл .checksums\n").into()
             }
             Checksums::Verify => {
                 let mut expected = Vec::new();
@@ -767,9 +792,9 @@ pub fn checksums(selected: &[Selected], action: Checksums) -> io::Result<String>
                     .take(4096)
                     .read_to_end(&mut expected)?;
                 if expected == sums.as_bytes() {
-                    "Контрольные суммы совпадают\n".into()
+                    crate::tr!("Контрольные суммы совпадают\n").into()
                 } else {
-                    "Контрольные суммы различаются\n".into()
+                    crate::tr!("Контрольные суммы различаются\n").into()
                 }
             }
         };

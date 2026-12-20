@@ -78,11 +78,11 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
         let current = match result {
             Ok(Ok(label)) => label,
             Ok(Err(error)) => {
-                state.show_error("Цветовая метка", &error.to_string(), true);
+                state.show_error(crate::tr!("Цветовая метка"), &error.to_string(), true);
                 return;
             }
             Err(_) => {
-                state.set_status("Не удалось прочитать цветовую метку.");
+                state.set_status(crate::tr!("Не удалось прочитать цветовую метку."));
                 return;
             }
         };
@@ -91,13 +91,13 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
         };
 
         let dialog = gtk::Dialog::builder()
-            .title("Цветовая метка")
+            .title(crate::tr!("Цветовая метка"))
             .transient_for(&window)
             .modal(true)
             .default_width(460)
             .build();
-        dialog.add_button("Отмена", gtk::ResponseType::Cancel);
-        let save = dialog.add_button("Сохранить", gtk::ResponseType::Accept);
+        dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
+        let save = dialog.add_button(crate::tr!("Сохранить"), gtk::ResponseType::Accept);
         save.add_css_class("suggested-action");
         let content = dialog.content_area();
         content.set_spacing(12);
@@ -107,7 +107,7 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
         content.set_margin_end(18);
 
         let heading = gtk::Label::builder()
-            .label("Цветовая метка")
+            .label(crate::tr!("Цветовая метка"))
             .xalign(0.0)
             .build();
         heading.add_css_class("dialog-title");
@@ -127,11 +127,12 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
             .build();
         let buttons = Rc::new(RefCell::new(Vec::<(gtk::Button, String)>::new()));
         for (index, (caption, color)) in PRESETS.iter().enumerate() {
+            let caption = crate::tr!(*caption);
             let swatch = make_swatch(28, Some(color));
             let button = gtk::Button::builder()
                 .width_request(48)
                 .height_request(48)
-                .tooltip_text(*caption)
+                .tooltip_text(caption)
                 .child(&swatch)
                 .build();
             button.add_css_class("label-palette-button");
@@ -145,7 +146,7 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
 
         let custom = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let custom_label = gtk::Label::builder()
-            .label("Свой цвет")
+            .label(crate::tr!("Свой цвет"))
             .xalign(0.0)
             .hexpand(true)
             .build();
@@ -156,20 +157,22 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
             .width_chars(9)
             .build();
         entry.set_text(current.as_deref().unwrap_or(""));
-        entry.update_property(&[gtk::accessible::Property::Label("Пользовательский цвет")]);
+        entry.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+            "Пользовательский цвет"
+        ))]);
         custom.append(&custom_label);
         custom.append(&preview);
         custom.append(&entry);
         content.append(&custom);
 
         let clear = gtk::Button::builder()
-            .label("Без метки")
+            .label(crate::tr!("Без метки"))
             .halign(gtk::Align::Start)
             .build();
         content.append(&clear);
 
         let hint = gtk::Label::builder()
-            .label("Введите цвет в формате #RRGGBB. Метка хранится локально в расширенном атрибуте и не меняет содержимое файла.")
+            .label(crate::tr!("Введите цвет в формате #RRGGBB. Метка хранится локально в расширенном атрибуте и не меняет содержимое файла."))
             .xalign(0.0)
             .wrap(true)
             .build();
@@ -226,14 +229,14 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
                 if let Some(state) = weak.upgrade() {
                     file_menu::execute(
                         &state,
-                        "Сохранить цветовую метку",
+                        crate::tr!("Сохранить цветовую метку"),
                         vec![(path.clone(), identity)],
                         move |items| {
                             files::write_label(&items[0].0, items[0].1, &label)?;
                             Ok(if label.is_empty() {
-                                "Цветовая метка удалена.".into()
+                                crate::tr!("Цветовая метка удалена.").into()
                             } else {
-                                "Цветовая метка сохранена.".into()
+                                crate::tr!("Цветовая метка сохранена.").into()
                             })
                         },
                     );

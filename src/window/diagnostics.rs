@@ -5,13 +5,13 @@ pub(super) fn open(state: &Rc<Commander>) {
         return;
     };
     let dialog = gtk::Dialog::builder()
-        .title("О программе")
+        .title(crate::tr!("О программе"))
         .transient_for(&window)
         .default_width(550)
         .modal(true)
         .build();
-    dialog.add_button("Скопировать сведения", gtk::ResponseType::Apply);
-    dialog.add_button("Закрыть", gtk::ResponseType::Close);
+    dialog.add_button(crate::tr!("Скопировать сведения"), gtk::ResponseType::Apply);
+    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
     let executable = std::env::current_exe().map_or_else(|_| "—".into(), |path| path_label(&path));
     let os = glib::os_info("PRETTY_NAME").map_or_else(|| "Linux".into(), |name| name.to_string());
     let gdk = gdk::Display::default()
@@ -19,16 +19,20 @@ pub(super) fn open(state: &Rc<Commander>) {
     let flatpak = if Path::new("/.flatpak-info").is_file() {
         "Flatpak"
     } else {
-        "Нативный запуск"
+        crate::tr!("Нативный запуск")
     };
-    let text = format!(
+    let text = crate::trf!(
         "ar4yCommander {}\n{os} · {}\n{flatpak}\nБинарник: {executable}\nGTK {}.{}.{} · {gdk}\nМасштаб GTK: {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::ARCH,
         gtk::major_version(),
         gtk::minor_version(),
         gtk::micro_version(),
-        window.scale_factor()
+        window.scale_factor(),
+        os = os,
+        flatpak = flatpak,
+        executable = executable,
+        gdk = gdk
     );
     let label = gtk::Label::builder()
         .label(&text)

@@ -40,6 +40,7 @@ mod network_credentials;
 mod network_download;
 mod network_favorites;
 mod operations;
+mod plugins;
 mod preferences;
 mod rail;
 mod recovery;
@@ -48,6 +49,7 @@ mod rename_undo;
 mod search_dialog;
 mod shortcuts;
 mod system_actions;
+mod terminal;
 mod workspaces;
 
 use network_copy::accepts_network_copy;
@@ -127,7 +129,7 @@ impl Job {
                 .map_err(JobError::Other);
         }
         let path = source.local_path().ok_or_else(|| {
-            JobError::Other("Операция доступна только для локальных файлов.".into())
+            JobError::Other(crate::tr!("Операция доступна только для локальных файлов.").into())
         })?;
         if let Some(identity) = identity {
             identity
@@ -258,8 +260,9 @@ impl JobProgress {
     fn record_stage(&self, stage: recovery::Stage) -> io::Result<()> {
         if let Some(recovery) = &self.recovery {
             recovery.stage(stage).map_err(|error| {
-                io::Error::other(format!(
-                    "Не удалось записать временный объект в журнал: {error}"
+                io::Error::other(crate::trf!(
+                    "Не удалось записать временный объект в журнал: {error}",
+                    error = error
                 ))
             })?;
         }
@@ -360,9 +363,9 @@ fn run_all(job: Job, items: Vec<JobItem>, progress: &JobProgress) -> Report {
                 if report_error {
                     let mut message = format!("{}: {}", path.label(), error.message());
                     if cleanup_failed {
-                        message.push_str(
-                            "\nМог остаться временный каталог. Проверьте журнал операций.",
-                        );
+                        message.push_str(crate::tr!(
+                            "\nМог остаться временный каталог. Проверьте журнал операций."
+                        ));
                     }
                     result.failures.push(Failure {
                         item: (path, identity),
@@ -453,6 +456,7 @@ struct Commander {
     system_actions: system_actions::SystemActions,
     clipboard_transfer: RefCell<Option<context_menu::Transfer>>,
     shelf: file_shelf::Shelf,
+    terminal: terminal::Panel,
     last_rename: RefCell<Option<Arc<crate::file_commands::RenameUndo>>>,
     directory_watches: [RefCell<Option<live_panels::Watch>>; 2],
     reveal: [RefCell<Option<PathBuf>>; 2],
@@ -463,7 +467,10 @@ pub async fn build(app: &gtk::Application) {
     let loaded = gio::spawn_blocking(|| {
         let (store, mut queue) = copy_queue::Store::open()?;
         let restore_warning = store.restore_active(&mut queue).err().map(|error| {
-            format!("Не удалось восстановить очередь: {error}. Очередь остаётся на паузе.")
+            crate::trf!(
+                "Не удалось восстановить очередь: {error}. Очередь остаётся на паузе.",
+                error = error
+            )
         });
         let (notes, warning) =
             recovery::read_notes(&store.recovery(), store.active_id().as_deref());
@@ -471,7 +478,11 @@ pub async fn build(app: &gtk::Application) {
         Ok::<_, io::Error>((store, queue, notes, warning))
     })
     .await
-    .unwrap_or_else(|_| Err(io::Error::other("Сбой фонового чтения очереди.")));
+    .unwrap_or_else(|_| {
+        Err(io::Error::other(crate::tr!(
+            "Сбой фонового чтения очереди."
+        )))
+    });
     let (queue_store, queue, recovery_notes, queue_warning) = match loaded {
         Ok((store, queue, notes, warning)) => {
             (Some(copy_queue::Disk::new(store)), queue, notes, warning)
@@ -480,8 +491,9 @@ pub async fn build(app: &gtk::Application) {
             None,
             VecDeque::new(),
             Vec::new(),
-            Some(format!(
-                "Не удалось открыть очередь и журнал восстановления: {error}. Задания доступны только в этом окне."
+            Some(crate::trf!(
+                "Не удалось открыть очередь и журнал восстановления: {error}. Задания доступны только в этом окне.",
+                error = error
             )),
         ),
     };
@@ -497,17 +509,22 @@ pub async fn build(app: &gtk::Application) {
     brand.add_css_class("title");
     header.set_title_widget(Some(&brand));
     let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
-    refresh.set_tooltip_text(Some("Обновить обе панели (Ctrl+R)"));
-    refresh.update_property(&[gtk::accessible::Property::Label("Обновить обе панели")]);
-    let hidden = gtk::ToggleButton::with_label("Скрытые файлы");
-    hidden.set_tooltip_text(Some(
-        "Показать или скрыть файлы с точкой в начале имени (Ctrl+H)",
-    ));
+    refresh.set_tooltip_text(Some(crate::tr!("Обновить обе панели (Ctrl+R)")));
+    refresh.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Обновить обе панели"
+    ))]);
+    let hidden = gtk::ToggleButton::with_label(crate::tr!("Скрытые файлы"));
+    hidden.set_tooltip_text(Some(crate::tr!(
+        "Показать или скрыть файлы с точкой в начале имени (Ctrl+H)"
+    )));
     header.pack_start(&refresh);
     header.pack_end(&hidden);
     window.set_titlebar(Some(&header));
 
-    let panes = [Panel::new("Левая панель"), Panel::new("Правая панель")];
+    let panes = [
+        Panel::new(crate::tr!("Левая панель")),
+        Panel::new(crate::tr!("Правая панель")),
+    ];
     let home = glib::home_dir();
     let destinations = Place::ALL.map(|place| place.location(&home));
     let rail = rail::Rail::new(window.upcast_ref());
@@ -541,25 +558,24 @@ pub async fn build(app: &gtk::Application) {
         glib::ControlFlow::Break
     });
     let preview = inline_preview::InlinePreview::new(&split);
-    header.pack_end(&preview.toggle);
     content.append(&preview.layout);
 
     let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     strip.set_homogeneous(true);
     strip.add_css_class("action-strip");
     let actions = [
-        action_button("F3", "Просмотр"),
-        action_button("F4", "Правка"),
-        action_button("F5", "Копировать"),
-        action_button("F6", "Переместить"),
-        action_button("F7", "Новая папка"),
-        action_button("F8", "В корзину"),
+        action_button("F3", crate::tr!("Просмотр")),
+        action_button("F4", crate::tr!("Правка")),
+        action_button("F5", crate::tr!("Копировать")),
+        action_button("F6", crate::tr!("Переместить")),
+        action_button("F7", crate::tr!("Новая папка")),
+        action_button("F8", crate::tr!("В корзину")),
     ];
     for button in &actions {
         strip.append(button);
     }
     content.append(&strip);
-    let status = gtk::Label::new(Some(NAV_HINT));
+    let status = gtk::Label::new(Some(crate::tr!(NAV_HINT)));
     status.set_xalign(0.0);
     status.set_ellipsize(pango::EllipsizeMode::End);
     status.add_css_class("app-status");
@@ -568,14 +584,14 @@ pub async fn build(app: &gtk::Application) {
     progress.set_show_text(true);
     progress.set_hexpand(true);
     progress.set_visible(false);
-    let cancel = gtk::Button::with_label("Отменить");
+    let cancel = gtk::Button::with_label(crate::tr!("Отменить"));
     cancel.set_visible(false);
     let current_copy = gtk::Label::new(None);
     current_copy.set_xalign(0.0);
     current_copy.set_ellipsize(pango::EllipsizeMode::Middle);
     current_copy.set_visible(false);
     let queue_button = gtk::MenuButton::builder().visible(false).build();
-    let pause = gtk::Button::with_label("Пауза");
+    let pause = gtk::Button::with_label(crate::tr!("Пауза"));
     pause.set_visible(false);
     let queue_rows = gtk::Box::new(gtk::Orientation::Vertical, 6);
     queue_rows.set_margin_top(8);
@@ -608,6 +624,8 @@ pub async fn build(app: &gtk::Application) {
     operation.append(&file_progress);
     operation.append(&transfer_bar);
     content.append(&operation);
+    let terminal = terminal::Panel::new();
+    content.append(&terminal.root);
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.append(&status);
     content.append(&footer);
@@ -662,29 +680,31 @@ pub async fn build(app: &gtk::Application) {
         system_actions: Default::default(),
         clipboard_transfer: RefCell::new(None),
         shelf: Default::default(),
+        terminal,
         last_rename: Default::default(),
         directory_watches: Default::default(),
         reveal: Default::default(),
         home,
     });
-    for button in [
-        file_menu::build(&state, &window),
-        workspaces::menu(&state, &window),
-        preferences::menu(&state, &window),
-    ] {
-        style_menu(&button);
-        header.pack_start(&button);
-    }
+    workspaces::connect(&state, &window);
+    let file_menu = file_menu::build(&state, &window);
+    style_menu(&file_menu);
+    header.pack_start(&file_menu);
+    header.pack_start(&preferences::appearance_button(&state, &window));
+    let preferences_menu = preferences::menu(&state, &window);
+    style_menu(&preferences_menu);
+    header.pack_start(&preferences_menu);
     header.pack_end(&system_actions::menu(&state, &window));
     state.connect(&window);
     state.update_queue();
     if let Some(warning) = queue_warning {
         state.set_status(&warning);
     } else if state.has_recovery() {
-        state.set_status("В журнале операций есть записи для проверки.");
+        state.set_status(crate::tr!("В журнале операций есть записи для проверки."));
     } else if restored != 0 {
-        state.set_status(&format!(
-            "Сохранённые задания: {restored}. Нажмите «Продолжить», чтобы запустить очередь."
+        state.set_status(&crate::trf!(
+            "Сохранённые задания: {restored}. Нажмите «Продолжить», чтобы запустить очередь.",
+            restored = restored
         ));
     }
     shortcuts::refresh(&state);
@@ -744,15 +764,15 @@ async fn read_location(
             _ => files::scan(&path, hidden),
         })
         .await
-        .map_err(|_| "Сбой фонового чтения каталога.".to_owned())?
+        .map_err(|_| crate::tr!("Сбой фонового чтения каталога.").to_owned())?
         .map_err(|error| error.to_string()),
         Location::Results(results) => gio::spawn_blocking(move || files::scan_results(results))
             .await
-            .map_err(|_| "Не удалось открыть результаты поиска.".into()),
+            .map_err(|_| crate::tr!("Не удалось открыть результаты поиска.").into()),
         Location::Archive(index, folder) => {
             gio::spawn_blocking(move || index.listing(folder, hidden))
                 .await
-                .map_err(|_| "Не удалось прочитать папку внутри архива.".to_owned())?
+                .map_err(|_| crate::tr!("Не удалось прочитать папку внутри архива.").to_owned())?
                 .map_err(|error| error.to_string())
         }
         Location::Remote(uri) => {
@@ -763,9 +783,9 @@ async fn read_location(
                         && !uri.is_network_root()
                         && linked.is_none() =>
                 {
-                    let window = window
-                        .upgrade()
-                        .ok_or_else(|| "Окно сетевого подключения уже закрыто.".to_owned())?;
+                    let window = window.upgrade().ok_or_else(|| {
+                        crate::tr!("Окно сетевого подключения уже закрыто.").to_owned()
+                    })?;
                     credentials.mount(&settings, &window, &uri).await?;
                     locations::scan_remote(uri, hidden).await
                 }
@@ -773,10 +793,10 @@ async fn read_location(
             };
             result.map_err(|error| {
                 if error.matches(gio::IOErrorEnum::NotSupported) {
-                    "Сетевой протокол недоступен. Проверьте, что установлены модули GVfs."
+                    crate::tr!("Сетевой протокол недоступен. Проверьте, что установлены модули GVfs.")
                         .into()
                 } else if error.matches(gio::IOErrorEnum::NotMounted) {
-                    "Сетевое подключение не смонтировано. Откройте его из диалога сетевых подключений."
+                    crate::tr!("Сетевое подключение не смонтировано. Откройте его из диалога сетевых подключений.")
                         .into()
                 } else {
                     error.to_string()
@@ -794,13 +814,15 @@ impl Commander {
         let state = self.clone();
         window.connect_close_request(move |window| {
             if state.busy.get() {
-                state.set_status("Дождитесь завершения файловой операции.");
+                state.set_status(crate::tr!("Дождитесь завершения файловой операции."));
                 glib::Propagation::Stop
             } else if state.queue_transactions.is_running() {
-                state.set_status("Дождитесь сохранения очереди.");
+                state.set_status(crate::tr!("Дождитесь сохранения очереди."));
                 glib::Propagation::Stop
             } else if state.system_actions.keep_window_open() {
-                state.set_status("Дождитесь завершения обновления, системной команды или таймера.");
+                state.set_status(crate::tr!(
+                    "Дождитесь завершения обновления, системной команды или таймера."
+                ));
                 glib::Propagation::Stop
             } else {
                 let transient = state.transient_queued();
@@ -808,11 +830,12 @@ impl Commander {
                     let weak_window = window.downgrade();
                     let weak = Rc::downgrade(&state);
                     state.confirm(
-                        "Закрыть окно с незавершённой очередью?",
-                        &format!(
-                            "Заданий, которые не сохранятся до следующего запуска: {transient}."
+                        crate::tr!("Закрыть окно с незавершённой очередью?"),
+                        &crate::trf!(
+                            "Заданий, которые не сохранятся до следующего запуска: {transient}.",
+                            transient = transient
                         ),
-                        "Закрыть",
+                        crate::tr!("Закрыть"),
                         true,
                         false,
                         move || {
@@ -835,12 +858,12 @@ impl Commander {
             if let Some(state) = weak.upgrade() {
                 state.set_pause(!state.paused.get());
                 if state.paused.get() {
-                    state.set_status(
-                        "Копирование на паузе. Нажмите «Продолжить», чтобы возобновить.",
-                    );
+                    state.set_status(crate::tr!(
+                        "Копирование на паузе. Нажмите «Продолжить», чтобы возобновить."
+                    ));
                 } else {
                     if state.copying.get() {
-                        state.set_status("Продолжаю копирование…");
+                        state.set_status(crate::tr!("Продолжаю копирование…"));
                     }
                     state.schedule_next_copy();
                 }
@@ -1148,7 +1171,9 @@ impl Commander {
 
     fn try_start_file_operation(&self) -> bool {
         if self.file_operations_busy() {
-            self.set_status("Дождитесь завершения файловой операции или сохранения очереди.");
+            self.set_status(crate::tr!(
+                "Дождитесь завершения файловой операции или сохранения очереди."
+            ));
             return false;
         }
         self.busy.set(true);
@@ -1165,7 +1190,7 @@ impl Commander {
             return;
         }
         let i = self.active.get();
-        self.set_status(NAV_HINT);
+        self.set_status(crate::tr!(NAV_HINT));
         self.navigate(i, self.destinations[index].clone());
         self.focus_pane(i);
     }
@@ -1262,9 +1287,9 @@ impl Commander {
                 }
                 Err(error) => {
                     let prefix = match intent {
-                        LoadIntent::Refresh => "не удалось обновить",
-                        LoadIntent::Linked(_) => "не удалось открыть парную папку",
-                        _ => "не удалось открыть",
+                        LoadIntent::Refresh => crate::tr!("не удалось обновить"),
+                        LoadIntent::Linked(_) => crate::tr!("не удалось открыть парную папку"),
+                        _ => crate::tr!("не удалось открыть"),
                     };
                     state.set_status(&format!("{}: {prefix} {label}: {error}", pane.name));
                     if !refresh {
@@ -1291,13 +1316,16 @@ impl Commander {
     fn install_listing(self: &Rc<Self>, i: usize, listing: locations::Listing, refresh: bool) {
         let pane = &self.panes[i];
         if listing.vanished != 0 {
-            self.set_status("Во время чтения каталог изменился. Ctrl+R — обновить.");
+            self.set_status(crate::tr!(
+                "Во время чтения каталог изменился. Ctrl+R — обновить."
+            ));
         }
         // Reading the contents of the same folder must not overwrite a draft
         // address, move the caret or change the tab/history. A real navigation
         // (including reopening the same path) still commits a new address.
         let navigation = !refresh || pane.location.borrow().as_ref() != Some(&listing.location);
         let label = navigation.then(|| listing.location.label());
+        self.rail.remember_remote_listing(self, &listing);
         pane.set_listing(listing);
         // Retry a missing monitor after a successful read, even in the same folder.
         live_panels::watch(self, i);
@@ -1347,16 +1375,16 @@ impl Commander {
         } else if Path::new(entered).is_absolute() {
             Location::Local(PathBuf::from(entered))
         } else if entered.contains("://") || current.local_path().is_none() {
-            self.set_status(
-                "Введите полный путь или сетевой адрес, например smb://сервер/папка (без пароля).",
-            );
+            self.set_status(crate::tr!(
+                "Введите полный путь или сетевой адрес, например smb://сервер/папка, sftp://… или dav://… (без пароля)."
+            ));
             return;
         } else if let Location::Local(path) = current {
             Location::Local(path.join(entered))
         } else {
             unreachable!()
         };
-        self.set_status(NAV_HINT);
+        self.set_status(crate::tr!(NAV_HINT));
         if self
             .preferences
             .settings
@@ -1424,7 +1452,7 @@ impl Commander {
                 match entry.kind {
                     Kind::Directory => self.navigate(i, Location::Archive(index, path)),
                     Kind::File => archive_panel::preview(self, index, path),
-                    _ => self.set_status("Этот объект архива нельзя открыть."),
+                    _ => self.set_status(crate::tr!("Этот объект архива нельзя открыть.")),
                 }
                 return;
             }
@@ -1432,7 +1460,7 @@ impl Commander {
                 match entry.kind {
                     Kind::Directory | Kind::Network => self.navigate(i, Location::Remote(uri)),
                     Kind::File => self.launch_file(uri.file(), Location::Remote(uri).label()),
-                    _ => self.set_status("Этот сетевой объект нельзя открыть."),
+                    _ => self.set_status(crate::tr!("Этот сетевой объект нельзя открыть.")),
                 }
                 return;
             }
@@ -1464,12 +1492,15 @@ impl Commander {
                 Ok(Ok(metadata)) if metadata.is_file() => {
                     state.launch_file(gio::File::for_path(&path), path_label(&path))
                 }
-                Ok(Ok(_)) => state.set_status("Этот тип файла не поддерживает открытие."),
-                Ok(Err(error)) => state.set_status(&format!(
+                Ok(Ok(_)) => {
+                    state.set_status(crate::tr!("Этот тип файла не поддерживает открытие."))
+                }
+                Ok(Err(error)) => state.set_status(&crate::trf!(
                     "Не удалось открыть {}: {error}",
-                    path_label(&path)
+                    path_label(&path),
+                    error = error
                 )),
-                Err(_) => state.set_status("Сбой фонового открытия файла."),
+                Err(_) => state.set_status(crate::tr!("Сбой фонового открытия файла.")),
             }
         });
     }
@@ -1485,7 +1516,11 @@ impl Commander {
                 gio::AppInfo::launch_default_for_uri_future(&file.uri(), context.as_ref()).await
             {
                 if let Some(state) = weak.upgrade() {
-                    state.set_status(&format!("Не удалось открыть {label}: {error}"));
+                    state.set_status(&crate::trf!(
+                        "Не удалось открыть {label}: {error}",
+                        label = label,
+                        error = error
+                    ));
                 }
             }
         });
@@ -1505,7 +1540,7 @@ impl Commander {
                 {
                     archive_panel::preview(self, index, path);
                 } else {
-                    self.set_status("Поставьте курсор на локальный файл.");
+                    self.set_status(crate::tr!("Поставьте курсор на локальный файл."));
                 }
             }
             return;
@@ -1542,7 +1577,9 @@ impl Commander {
             return;
         }
         let Some(current) = current.filter(|location| location.is_local_source()) else {
-            self.set_status("Файловые операции доступны только в локальных каталогах.");
+            self.set_status(crate::tr!(
+                "Файловые операции доступны только в локальных каталогах."
+            ));
             return;
         };
         if matches!(action, Action::NewFolder) {
@@ -1553,22 +1590,24 @@ impl Commander {
         }
         let paths = here.selected_files();
         if paths.is_empty() {
-            self.set_status("Сначала выделите файлы или папки.");
+            self.set_status(crate::tr!("Сначала выделите файлы или папки."));
             return;
         }
         let (job, title, details, caption) = match action {
             Action::Copy | Action::Move => {
                 let peer = &self.panes[1 - i];
                 if peer.loading.get() {
-                    self.set_status("Дождитесь загрузки соседней панели.");
+                    self.set_status(crate::tr!("Дождитесь загрузки соседней панели."));
                     return;
                 }
                 let Some(target) = peer.local_dir() else {
-                    self.set_status("Откройте локальный каталог назначения в соседней панели.");
+                    self.set_status(crate::tr!(
+                        "Откройте локальный каталог назначения в соседней панели."
+                    ));
                     return;
                 };
                 if current.local_path() == Some(target.as_path()) {
-                    self.set_status("Откройте другой каталог в соседней панели.");
+                    self.set_status(crate::tr!("Откройте другой каталог в соседней панели."));
                     return;
                 }
                 let directory = match files::DirectoryIdentity::from_path(&target) {
@@ -1578,46 +1617,46 @@ impl Commander {
                         return;
                     }
                 };
-                let mut details = format!("Куда: {}", path_label(&target));
+                let mut details = crate::trf!("Куда: {}", path_label(&target));
                 if matches!(action, Action::Copy) {
-                    details.push_str("\nПри совпадении имён появится выбор действия.");
+                    details.push_str(crate::tr!("\nПри совпадении имён появится выбор действия."));
                     (
                         Job::Copy {
                             target,
                             directory,
                             intent: files::CopyIntent::Ordinary,
                         },
-                        "Копировать",
+                        crate::tr!("Копировать"),
                         details,
-                        "Копировать",
+                        crate::tr!("Копировать"),
                     )
                 } else {
-                    details.push_str("\nСуществующие файлы не будут заменены.");
-                    details.push_str("\nМежду томами программа сначала создаст копию, затем попробует отправить неизменённый оригинал в корзину.");
+                    details.push_str(crate::tr!("\nСуществующие файлы не будут заменены."));
+                    details.push_str(crate::tr!("\nМежду томами программа сначала создаст копию, затем попробует отправить неизменённый оригинал в корзину."));
                     (
                         Job::Move { target, directory },
-                        "Переместить",
+                        crate::tr!("Переместить"),
                         details,
-                        "Переместить",
+                        crate::tr!("Переместить"),
                     )
                 }
             }
             Action::Trash => (
                 Job::Trash,
-                "Отправить в корзину",
-                "Если корзина недоступна, файлы останутся на месте.".into(),
-                "В корзину",
+                crate::tr!("Отправить в корзину"),
+                crate::tr!("Если корзина недоступна, файлы останутся на месте.").into(),
+                crate::tr!("В корзину"),
             ),
             Action::NewFolder | Action::View | Action::Edit => unreachable!(),
         };
         let name = if paths.len() == 1 {
             files::display(paths[0].0.file_name().unwrap_or_default())
         } else {
-            format!("объектов: {}", paths.len())
+            crate::trf!("объектов: {}", paths.len())
         };
         let weak = Rc::downgrade(self);
         let caption = if action == Action::Copy && self.copying.get() {
-            "В очередь"
+            crate::tr!("В очередь")
         } else {
             caption
         };
@@ -1632,7 +1671,7 @@ impl Commander {
                 .map(|(path, _)| path.clone())
                 .collect::<Vec<_>>()
         });
-        let detail = format!("Откуда: {}\n{details}", current.label());
+        let detail = crate::trf!("Откуда: {}\n{details}", current.label(), details = details);
         let dialog = self.confirm(
             &format!("{title} — {name}?"),
             &detail,
@@ -1654,13 +1693,16 @@ impl Commander {
             },
         );
         if let (Some(paths), Some(dialog)) = (size_paths, dialog) {
-            dialog.set_secondary_text(Some(&format!("{detail}\nПодсчитываю размер…")));
+            dialog.set_secondary_text(Some(&crate::trf!(
+                "{detail}\nПодсчитываю размер…",
+                detail = detail
+            )));
             let weak = dialog.downgrade();
             glib::spawn_future_local(async move {
                 let result = gio::spawn_blocking(move || files::tree_size(&paths)).await;
                 let size = match result {
-                    Ok(Ok(bytes)) => format!("Размер: {}", crate::panel::size_text(bytes)),
-                    _ => "Не удалось подсчитать размер.".into(),
+                    Ok(Ok(bytes)) => crate::trf!("Размер: {}", crate::panel::size_text(bytes)),
+                    _ => crate::tr!("Не удалось подсчитать размер.").into(),
                 };
                 if let Some(dialog) = weak.upgrade() {
                     dialog.set_secondary_text(Some(&format!("{detail}\n{size}")));
@@ -1686,9 +1728,9 @@ impl Commander {
             .text(title)
             .secondary_text(detail)
             .build();
-        dialog.add_button("Отмена", gtk::ResponseType::Cancel);
+        dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
         let queue_response = if offer_queue && !self.copying.get() {
-            dialog.add_button("F2 В очередь", gtk::ResponseType::Other(1));
+            dialog.add_button(crate::tr!("F2 В очередь"), gtk::ResponseType::Other(1));
             gtk::ResponseType::Other(1)
         } else {
             gtk::ResponseType::Accept
@@ -1732,13 +1774,13 @@ impl Commander {
             return;
         };
         let dialog = gtk::Dialog::builder()
-            .title("Новая папка")
+            .title(crate::tr!("Новая папка"))
             .transient_for(&window)
             .default_width(380)
             .modal(true)
             .build();
-        dialog.add_button("Отмена", gtk::ResponseType::Cancel);
-        let create = dialog.add_button("Создать", gtk::ResponseType::Accept);
+        dialog.add_button(crate::tr!("Отмена"), gtk::ResponseType::Cancel);
+        let create = dialog.add_button(crate::tr!("Создать"), gtk::ResponseType::Accept);
         create.add_css_class("suggested-action");
         create.set_sensitive(false);
         dialog.set_default_response(gtk::ResponseType::Accept);
@@ -1755,9 +1797,9 @@ impl Commander {
             .build();
         let input = gtk::Entry::builder()
             .activates_default(true)
-            .placeholder_text("Имя папки")
+            .placeholder_text(crate::tr!("Имя папки"))
             .build();
-        input.update_property(&[gtk::accessible::Property::Label("Имя папки")]);
+        input.update_property(&[gtk::accessible::Property::Label(crate::tr!("Имя папки"))]);
         input.connect_changed(move |input| {
             let name = input.text();
             create.set_sensitive(

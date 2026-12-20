@@ -103,7 +103,9 @@ impl Disk {
 }
 
 fn queue_worker_error() -> io::Error {
-    io::Error::other("Сбой фонового сохранения очереди. Перезапустите приложение.")
+    io::Error::other(crate::tr!(
+        "Сбой фонового сохранения очереди. Перезапустите приложение."
+    ))
 }
 
 pub(super) struct Store {
@@ -132,9 +134,9 @@ impl Store {
             .create(&dir)?;
         let identity = DirectoryIdentity::from_path(&dir)?;
         if fs::symlink_metadata(&dir)?.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::other(
-                "Каталог очереди должен быть доступен только владельцу.",
-            ));
+            return Err(io::Error::other(crate::tr!(
+                "Каталог очереди должен быть доступен только владельцу."
+            )));
         }
         let lock = OpenOptions::new()
             .read(true)
@@ -145,7 +147,9 @@ impl Store {
             .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
             .open(dir.join("copy-queue.lock"))?;
         if !lock.metadata()?.is_file() {
-            return Err(io::Error::other("Некорректный файл блокировки очереди."));
+            return Err(io::Error::other(crate::tr!(
+                "Некорректный файл блокировки очереди."
+            )));
         }
         flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
         identity.verify(&dir)?;
@@ -168,9 +172,9 @@ impl Store {
         let mut data = Vec::new();
         file.take(MAX_FILE_BYTES + 1).read_to_end(&mut data)?;
         if data.len() as u64 > MAX_FILE_BYTES {
-            return Err(io::Error::other("Файл очереди слишком велик."));
+            return Err(io::Error::other(crate::tr!("Файл очереди слишком велик.")));
         }
-        let invalid = || io::Error::other("Неизвестный формат очереди копирования.");
+        let invalid = || io::Error::other(crate::tr!("Неизвестный формат очереди копирования."));
         let (records, active) = match serde_json::from_slice::<DiskQueue>(&data) {
             Ok((VERSION, records, active)) => (records, active),
             _ => match serde_json::from_slice::<(u32, Vec<CopyRecord>)>(&data) {
@@ -213,7 +217,9 @@ impl Store {
 
     pub fn begin(&self, copy: &QueuedCopy, waiting: &Waiting) -> io::Result<Option<String>> {
         if self.has_active() {
-            return Err(io::Error::other("Сначала восстановите прерванное задание."));
+            return Err(io::Error::other(crate::tr!(
+                "Сначала восстановите прерванное задание."
+            )));
         }
         let Some(record) = record(copy) else {
             return Ok(None);
@@ -302,15 +308,15 @@ impl Store {
 }
 
 fn checkpoint_mismatch() -> io::Error {
-    io::Error::other("Журнал не соответствует прерванному заданию.")
+    io::Error::other(crate::tr!("Журнал не соответствует прерванному заданию."))
 }
 
 fn decode_record((target, directory, mode, expected, items): CopyRecord) -> io::Result<QueuedCopy> {
     let target = absolute_path(target)?;
     if items.is_empty() || items.len() > MAX_ITEMS {
-        return Err(io::Error::other(
-            "Недопустимое количество объектов в задании.",
-        ));
+        return Err(io::Error::other(crate::tr!(
+            "Недопустимое количество объектов в задании."
+        )));
     }
     let items: Vec<JobItem> = items
         .into_iter()
@@ -332,7 +338,11 @@ fn decode_record((target, directory, mode, expected, items): CopyRecord) -> io::
                     CopyIntent::Compared(expected.map(FileIdentity::from_record))
                 }
                 (serde_json::Value::String(mode), None) if mode == "shelf" => CopyIntent::Shelf,
-                _ => return Err(io::Error::other("Недопустимая запись в очереди.")),
+                _ => {
+                    return Err(io::Error::other(crate::tr!(
+                        "Недопустимая запись в очереди."
+                    )));
+                }
             },
         },
         items,
@@ -343,7 +353,7 @@ fn copy_label(items: &[JobItem], target: &str) -> String {
     if let [(source, _)] = items {
         format!("{} → {target}", source.label())
     } else {
-        format!("Объектов: {} → {target}", items.len())
+        crate::trf!("Объектов: {} → {target}", items.len(), target = target)
     }
 }
 
@@ -355,7 +365,9 @@ struct BoundedWriter<'a> {
 impl Write for BoundedWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.bytes + buf.len() as u64 > MAX_FILE_BYTES {
-            return Err(io::Error::other("Очередь слишком велика для сохранения."));
+            return Err(io::Error::other(crate::tr!(
+                "Очередь слишком велика для сохранения."
+            )));
         }
         let n = self.file.write(buf)?;
         self.bytes += n as u64;
@@ -373,7 +385,9 @@ fn valid_path(bytes: &[u8]) -> bool {
 
 fn absolute_path(bytes: Vec<u8>) -> io::Result<PathBuf> {
     if !valid_path(&bytes) {
-        return Err(io::Error::other("Файл очереди содержит недопустимый путь."));
+        return Err(io::Error::other(crate::tr!(
+            "Файл очереди содержит недопустимый путь."
+        )));
     }
     Ok(PathBuf::from(OsString::from_vec(bytes)))
 }
@@ -513,7 +527,11 @@ impl Commander {
                     Err(error) => Err(error),
                 };
                 if let Err(error) = restored {
-                    self.show_error("Не удалось восстановить очередь", &error.to_string(), true);
+                    self.show_error(
+                        crate::tr!("Не удалось восстановить очередь"),
+                        &error.to_string(),
+                        true,
+                    );
                 }
             }
         }

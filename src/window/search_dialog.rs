@@ -131,37 +131,37 @@ impl Form {
     fn new(folder: &str, selected: bool, hidden: bool) -> Self {
         let fields: [gtk::Entry; 10] = std::array::from_fn(|_| gtk::Entry::new());
         for (entry, label) in fields.iter().zip(FIELD_LABELS) {
-            entry.update_property(&[gtk::accessible::Property::Label(label)]);
+            entry.update_property(&[gtk::accessible::Property::Label(crate::tr!(label))]);
         }
-        fields[0].set_placeholder_text(Some("Например *.rs"));
-        fields[0].set_tooltip_text(Some("В режиме списка: *.php;*.php? | *.bak"));
+        fields[0].set_placeholder_text(Some(crate::tr!("Например *.rs")));
+        fields[0].set_tooltip_text(Some(crate::tr!("В режиме списка: *.php;*.php? | *.bak")));
         fields[1].set_text(folder);
         for entry in &fields[4..6] {
-            entry.set_placeholder_text(Some("КиБ, если не указана единица"));
-            entry.set_tooltip_text(Some("Например: 256 КиБ, 20 МиБ или 0 Б"));
+            entry.set_placeholder_text(Some(crate::tr!("КиБ, если не указана единица")));
+            entry.set_tooltip_text(Some(crate::tr!("Например: 256 КиБ, 20 МиБ или 0 Б")));
         }
         for entry in &fields[8..10] {
-            entry.set_placeholder_text(Some("Дни, если не указана единица"));
-            entry.set_tooltip_text(Some("Например: 10 мин, 2 ч или 1 д"));
+            entry.set_placeholder_text(Some(crate::tr!("Дни, если не указана единица")));
+            entry.set_tooltip_text(Some(crate::tr!("Например: 10 мин, 2 ч или 1 д")));
         }
-        let flags = FLAGS.map(gtk::CheckButton::with_label);
+        let flags = FLAGS.map(|label| gtk::CheckButton::with_label(crate::tr!(label)));
         flags[SELECTED_ONLY].set_sensitive(selected);
         flags[INCLUDE_HIDDEN].set_active(hidden);
         Self {
             fields,
             flags,
             name_mode: gtk::DropDown::from_strings(&[
-                "Текст или одна маска",
-                "Регулярное выражение",
-                "Список масок",
+                crate::tr!("Текст или одна маска"),
+                crate::tr!("Регулярное выражение"),
+                crate::tr!("Список масок"),
             ]),
             plugin_path: gtk::Entry::new(),
             plugin_field: gtk::ComboBoxText::new(),
             plugin_operator: gtk::DropDown::from_strings(&[
-                "Содержит",
-                "= (число)",
-                "≥ (число)",
-                "≤ (число)",
+                crate::tr!("Содержит"),
+                crate::tr!("= (число)"),
+                crate::tr!("≥ (число)"),
+                crate::tr!("≤ (число)"),
             ]),
             plugin_value: gtk::Entry::new(),
             encoding: gtk::DropDown::from_strings(&[
@@ -170,19 +170,23 @@ impl Form {
                 "Windows-1251",
                 "DOS (CP866)",
             ]),
-            kind: gtk::DropDown::from_strings(&["Все объекты", "Обычные файлы", "Каталоги"]),
+            kind: gtk::DropDown::from_strings(&[
+                crate::tr!("Все объекты"),
+                crate::tr!("Обычные файлы"),
+                crate::tr!("Каталоги"),
+            ]),
             property: gtk::DropDown::from_strings(&ObjectProperty::ALL.map(|mode| match mode {
-                ObjectProperty::Any => "Любое",
-                ObjectProperty::Hidden => "Скрытый (имя с точки)",
-                ObjectProperty::EmptyDirectory => "Пустой каталог",
-                ObjectProperty::HardLink => "Жёсткая ссылка",
-                ObjectProperty::NotSymlink => "Не символическая ссылка",
-                ObjectProperty::UnreadableDirectory => "Каталог без доступа",
+                ObjectProperty::Any => crate::tr!("Любое"),
+                ObjectProperty::Hidden => crate::tr!("Скрытый (имя с точки)"),
+                ObjectProperty::EmptyDirectory => crate::tr!("Пустой каталог"),
+                ObjectProperty::HardLink => crate::tr!("Жёсткая ссылка"),
+                ObjectProperty::NotSymlink => crate::tr!("Не символическая ссылка"),
+                ObjectProperty::UnreadableDirectory => crate::tr!("Каталог без доступа"),
             })),
             duplicates: gtk::DropDown::from_strings(&[
-                "По имени",
-                "По размеру",
-                "По содержимому (SHA-256)",
+                crate::tr!("По имени"),
+                crate::tr!("По размеру"),
+                crate::tr!("По содержимому (SHA-256)"),
             ]),
         }
     }
@@ -195,18 +199,19 @@ impl Form {
             if value.trim().is_empty() {
                 Ok(None)
             } else {
-                value
-                    .trim()
-                    .parse::<u64>()
-                    .map(Some)
-                    .map_err(|_| format!("Введите целое число в поле «{}».", FIELD_LABELS[i]))
+                value.trim().parse::<u64>().map(Some).map_err(|_| {
+                    crate::trf!(
+                        "Введите целое число в поле «{}».",
+                        crate::tr!(FIELD_LABELS[i])
+                    )
+                })
             }
         };
         let size = |i| {
             quantity(&field(i), SIZE_UNITS).map_err(|()| {
-                format!(
+                crate::trf!(
                     "Укажите допустимый размер в поле «{}» (КиБ, Б, МиБ или ГиБ).",
-                    FIELD_LABELS[i]
+                    crate::tr!(FIELD_LABELS[i])
                 )
             })
         };
@@ -214,14 +219,14 @@ impl Form {
         let age = |i| -> Result<Option<SystemTime>, String> {
             quantity(&field(i), AGE_UNITS)
                 .map_err(|()| {
-                    format!(
+                    crate::trf!(
                         "Укажите допустимый возраст в поле «{}» (д, ч или мин).",
-                        FIELD_LABELS[i]
+                        crate::tr!(FIELD_LABELS[i])
                     )
                 })?
                 .map(|seconds| {
                     now.checked_sub(Duration::from_secs(seconds))
-                        .ok_or("Возраст слишком велик.".to_owned())
+                        .ok_or(crate::tr!("Возраст слишком велик.").to_owned())
                 })
                 .transpose()
         };
@@ -231,7 +236,7 @@ impl Form {
         } else {
             let path = PathBuf::from(field(1));
             if !path.is_absolute() {
-                return Err("Укажите абсолютный путь к локальной папке.".into());
+                return Err(crate::tr!("Укажите абсолютный путь к локальной папке.").into());
             }
             vec![path]
         };
@@ -244,11 +249,11 @@ impl Form {
             .flatten()
             .min();
         if since.zip(until).is_some_and(|(start, end)| start >= end) {
-            return Err("Начало диапазона дат должно быть раньше окончания.".into());
+            return Err(crate::tr!("Начало диапазона дат должно быть раньше окончания.").into());
         }
         let (min_size, max_size) = (size(4)?, size(5)?);
         if min_size.zip(max_size).is_some_and(|(min, max)| min > max) {
-            return Err("Нижняя граница размера больше верхней.".into());
+            return Err(crate::tr!("Нижняя граница размера больше верхней.").into());
         }
         Ok(Query {
             roots,
@@ -382,11 +387,11 @@ impl Form {
             }
             Filter::MinimumSize(bytes) => {
                 self.kind.set_selected(1);
-                self.fields[4].set_text(&format!("{bytes} Б"));
+                self.fields[4].set_text(&crate::trf!("{bytes} Б", bytes = bytes));
             }
             Filter::MaximumSize(bytes) => {
                 self.kind.set_selected(1);
-                self.fields[5].set_text(&format!("{bytes} Б"));
+                self.fields[5].set_text(&crate::trf!("{bytes} Б", bytes = bytes));
             }
             Filter::Recent(age) => self.fields[8].set_text(age),
         }
@@ -412,23 +417,23 @@ pub(super) fn open(state: &Rc<Commander>) {
         state.hidden.is_active(),
     ));
     let dialog = gtk::Dialog::builder()
-        .title("Поиск файлов")
+        .title(crate::tr!("Поиск файлов"))
         .transient_for(&parent)
         .modal(true)
         .default_width(790)
         .default_height(655)
         .build();
-    let start = dialog.add_button("Начать поиск", gtk::ResponseType::Accept);
+    let start = dialog.add_button(crate::tr!("Начать поиск"), gtk::ResponseType::Accept);
     start.add_css_class("suggested-action");
-    let stop = dialog.add_button("Остановить", gtk::ResponseType::Other(1));
+    let stop = dialog.add_button(crate::tr!("Остановить"), gtk::ResponseType::Other(1));
     stop.set_sensitive(false);
-    dialog.add_button("Закрыть", gtk::ResponseType::Close);
+    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
     let notebook = gtk::Notebook::new();
     let basic = gtk::Box::new(gtk::Orientation::Vertical, 6);
     for (index, label) in FIELD_LABELS[..4].iter().enumerate() {
-        basic.append(&row(label, &form.fields[index]));
+        basic.append(&row(crate::tr!(label), &form.fields[index]));
         if index == 0 {
-            basic.append(&row("Режим имени", &form.name_mode));
+            basic.append(&row(crate::tr!("Режим имени"), &form.name_mode));
         }
     }
     for indices in [&[SELECTED_ONLY, INCLUDE_HIDDEN][..], &[1, 2, 3], &[4, 5, 6]] {
@@ -438,36 +443,44 @@ pub(super) fn open(state: &Rc<Commander>) {
         }
         basic.append(&line);
     }
-    basic.append(&row("Кодировка текста", &form.encoding));
-    notebook.append_page(&page(&basic), Some(&gtk::Label::new(Some("Основное"))));
+    basic.append(&row(crate::tr!("Кодировка текста"), &form.encoding));
+    notebook.append_page(
+        &page(&basic),
+        Some(&gtk::Label::new(Some(crate::tr!("Основное")))),
+    );
     let advanced = gtk::Box::new(gtk::Orientation::Vertical, 6);
     for (index, field) in form.fields.iter().enumerate().skip(4) {
-        advanced.append(&row(FIELD_LABELS[index], field));
+        advanced.append(&row(crate::tr!(FIELD_LABELS[index]), field));
     }
-    advanced.append(&row("Тип объекта", &form.kind));
-    advanced.append(&row("Свойство объекта", &form.property));
+    advanced.append(&row(crate::tr!("Тип объекта"), &form.kind));
+    advanced.append(&row(crate::tr!("Свойство объекта"), &form.property));
     advanced.append(&form.flags[8]);
-    advanced.append(&row("Группировать по", &form.duplicates));
+    advanced.append(&row(crate::tr!("Группировать по"), &form.duplicates));
     advanced.append(&form.flags[9]);
     notebook.append_page(
         &page(&advanced),
-        Some(&gtk::Label::new(Some("Дополнительно"))),
+        Some(&gtk::Label::new(Some(crate::tr!("Дополнительно")))),
     );
     notebook.append_page(
         &page(&plugins(state, &form)),
-        Some(&gtk::Label::new(Some("Плагины"))),
+        Some(&gtk::Label::new(Some(crate::tr!("Плагины")))),
     );
     let status = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
-        .label("Двойной щелчок открывает папку результата.")
+        .label(crate::tr!("Двойной щелчок открывает папку результата."))
         .build();
     let templates = templates::build(state, &form, &status, &notebook);
-    notebook.append_page(&templates, Some(&gtk::Label::new(Some("Шаблоны поиска"))));
+    notebook.append_page(
+        &templates,
+        Some(&gtk::Label::new(Some(crate::tr!("Шаблоны поиска")))),
+    );
     let labels = gtk::StringList::new(&[]);
     let selection = gtk::MultiSelection::new(Some(labels.clone()));
     let results = gtk::ListView::new(Some(selection.clone()), Some(result_factory()));
-    results.update_property(&[gtk::accessible::Property::Label("Результаты поиска")]);
+    results.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+        "Результаты поиска"
+    ))]);
     results.add_css_class("boxed-list");
     results.set_single_click_activate(false);
     let weak = Rc::downgrade(state);
@@ -507,8 +520,8 @@ pub(super) fn open(state: &Rc<Commander>) {
     results.connect_activate(move |_, row| activate(row, false));
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     for (label, new_tab) in [
-        ("Показать в панели", false),
-        ("Открыть в новой вкладке", true),
+        (crate::tr!("Показать в панели"), false),
+        (crate::tr!("Открыть в новой вкладке"), true),
     ] {
         let button = gtk::Button::with_label(label);
         button.set_sensitive(false);
@@ -523,7 +536,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         enable_for_selection(&button, &selection, |count| count == 1);
         toolbar.append(&button);
     }
-    let copy = gtk::Button::with_label("Скопировать пути");
+    let copy = gtk::Button::with_label(crate::tr!("Скопировать пути"));
     copy.set_sensitive(false);
     enable_for_selection(&copy, &selection, |count| count != 0);
     let list_ref = results.downgrade();
@@ -555,7 +568,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         }
     });
     toolbar.append(&copy);
-    let feed = gtk::Button::with_label("Все результаты в панель");
+    let feed = gtk::Button::with_label(crate::tr!("Все результаты в панель"));
     feed.set_sensitive(false);
     let weak_state = Rc::downgrade(state);
     let window = dialog.downgrade();
@@ -599,7 +612,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                 if let Some(cancel) = running.borrow().as_ref() {
                     cancel.store(true, Ordering::Relaxed);
                 }
-                status.set_text("Останавливаю поиск…");
+                status.set_text(crate::tr!("Останавливаю поиск…"));
                 return;
             }
             _ => {
@@ -622,7 +635,7 @@ pub(super) fn open(state: &Rc<Commander>) {
         feed.set_sensitive(false);
         start.set_sensitive(false);
         stop.set_sensitive(true);
-        status.set_text("Ищу файлы…");
+        status.set_text(crate::tr!("Ищу файлы…"));
         let cancel = Arc::new(AtomicBool::new(false));
         running.replace(Some(cancel.clone()));
         let (weak_dialog, status, labels, found, running, start, stop, feed, folder) = (
@@ -665,17 +678,17 @@ pub(super) fn open(state: &Rc<Commander>) {
             stop.set_sensitive(false);
             match report {
                 Ok(Ok((report, root, text))) => {
-                    status.set_text(&format!(
+                    status.set_text(&crate::trf!(
                         "Найдено: {}. Не прочитано: {}.{}{}",
                         report.paths.len(),
                         report.unread,
                         if report.cancelled {
-                            " Поиск остановлен. Результаты неполные."
+                            crate::tr!(" Поиск остановлен. Результаты неполные.")
                         } else {
                             ""
                         },
                         if report.limited {
-                            " Достигнут предел 10 000 совпадений."
+                            crate::tr!(" Достигнут предел 10 000 совпадений.")
                         } else {
                             ""
                         }
@@ -691,7 +704,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                     feed.set_sensitive(!strings.is_empty());
                 }
                 Ok(Err(error)) => status.set_text(&error),
-                Err(_) => status.set_text("Не удалось выполнить поиск."),
+                Err(_) => status.set_text(crate::tr!("Не удалось выполнить поиск.")),
             }
         });
     });
@@ -764,8 +777,8 @@ fn plugins(state: &Rc<Commander>, form: &Rc<Form>) -> gtk::Box {
             comparison.set_selected(0);
         }
     });
-    let load = gtk::Button::with_label("Загрузить поля");
-    let remove = gtk::Button::with_label("Забыть плагин");
+    let load = gtk::Button::with_label(crate::tr!("Загрузить поля"));
+    let remove = gtk::Button::with_label(crate::tr!("Забыть плагин"));
     let saved_plugins = saved.clone();
     let feedback = status.clone();
     let weak = Rc::downgrade(state);
@@ -792,7 +805,7 @@ fn plugins(state: &Rc<Commander>, form: &Rc<Form>) -> gtk::Box {
     let weak = Rc::downgrade(state);
     load.connect_clicked(move |button| {
         let plugin = path_for_read.text().trim().to_owned();
-        feedback.set_text("Читаю поля…");
+        feedback.set_text(crate::tr!("Читаю поля…"));
         button.set_sensitive(false);
         let (button, list, path, status, saved, state) = (
             button.downgrade(),
@@ -829,7 +842,7 @@ fn plugins(state: &Rc<Commander>, form: &Rc<Form>) -> gtk::Box {
                     return;
                 }
                 Err(_) => {
-                    status.set_text("Не удалось прочитать список полей.");
+                    status.set_text(crate::tr!("Не удалось прочитать список полей."));
                     return;
                 }
             };
@@ -854,17 +867,19 @@ fn plugins(state: &Rc<Commander>, form: &Rc<Form>) -> gtk::Box {
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     buttons.append(&load);
     buttons.append(&remove);
-    panel.append(&row("Сохранённые плагины", &saved));
-    panel.append(&row("Путь к модулю WDX", &path));
+    panel.append(&row(crate::tr!("Сохранённые плагины"), &saved));
+    panel.append(&row(crate::tr!("Путь к модулю WDX"), &path));
     panel.append(&buttons);
-    panel.append(&row("Поле", &fields));
-    panel.append(&row("Сравнение", &operator));
-    panel.append(&row("Значение", &form.plugin_value));
+    panel.append(&row(crate::tr!("Поле"), &fields));
+    panel.append(&row(crate::tr!("Сравнение"), &operator));
+    panel.append(&row(crate::tr!("Значение"), &form.plugin_value));
     panel.append(&status);
     let hint = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
-        .label("Загружайте только доверенные плагины. Они выполняются с вашими правами.")
+        .label(crate::tr!(
+            "Загружайте только доверенные плагины. Они выполняются с вашими правами."
+        ))
         .build();
     panel.append(&hint);
     panel
