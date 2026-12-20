@@ -51,7 +51,7 @@ fn hash_stream(file: &gio::File, cancel: &gio::Cancellable) -> Result<Vec<u8>, g
         if size == 0 {
             break;
         }
-        hash.update(&bytes[..size as usize]);
+        hash.update(&bytes[..size]);
     }
     Ok(hash.digest())
 }

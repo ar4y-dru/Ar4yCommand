@@ -37,8 +37,11 @@
         "-Dterminfo=false"
       ],
       "post-install": [
-        "install -d /app/share/licenses/vte",
-        "install -m644 COPYING.CC-BY-4-0 COPYING.GPL3 COPYING.LGPL3 COPYING.README COPYING.XTERM /app/share/licenses/vte/"
+        "install -Dm644 /run/build/vte/COPYING.CC-BY-4-0 /app/share/licenses/vte/COPYING.CC-BY-4-0",
+        "install -Dm644 /run/build/vte/COPYING.GPL3 /app/share/licenses/vte/COPYING.GPL3",
+        "install -Dm644 /run/build/vte/COPYING.LGPL3 /app/share/licenses/vte/COPYING.LGPL3",
+        "install -Dm644 /run/build/vte/COPYING.README /app/share/licenses/vte/COPYING.README",
+        "install -Dm644 /run/build/vte/COPYING.XTERM /app/share/licenses/vte/COPYING.XTERM"
       ],
       "cleanup": [
         "/include",

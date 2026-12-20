@@ -1143,9 +1143,9 @@ fn attach_icon_selection(
     icon.connect_pressed(move |gesture, _, _, _| {
         if !mouse.icon.get()
             || mouse.touch_only.get()
-                && !gesture
+                && gesture
                     .current_event_device()
-                    .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen)
+                    .is_none_or(|device| device.source() != gdk::InputSource::Touchscreen)
         {
             return;
         }
@@ -1373,7 +1373,7 @@ fn name_factory(
             let Some(item) = weak_item.upgrade() else {
                 return;
             };
-            if !item.item().is_some_and(|current| current == object) {
+            if item.item().is_none_or(|current| current != object) {
                 return;
             }
             let Some(cell) = weak_cell.upgrade() else {

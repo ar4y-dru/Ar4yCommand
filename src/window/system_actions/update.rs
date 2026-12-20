@@ -100,7 +100,7 @@ fn appimage_path() -> Option<PathBuf> {
 
 fn run_script(tag: &str, method: &str, dir: Option<&Path>) -> io::Result<Vec<u8>> {
     let url = format!("{REPO}/releases/tag/{tag}");
-    if !release_tag(&url).is_some_and(|valid| version(&valid[1..]) > version(INSTALLED)) {
+    if release_tag(&url).is_none_or(|valid| version(&valid[1..]) <= version(INSTALLED)) {
         return Err(io::Error::other(crate::tr!(
             "Некорректная версия обновления."
         )));
