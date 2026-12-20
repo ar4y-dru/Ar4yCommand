@@ -37,7 +37,8 @@
         "-Dterminfo=false"
       ],
       "post-install": [
-        "install -Dm644 COPYING /app/share/licenses/vte/COPYING"
+        "install -d /app/share/licenses/vte",
+        "install -m644 COPYING.CC-BY-4-0 COPYING.GPL3 COPYING.LGPL3 COPYING.README COPYING.XTERM /app/share/licenses/vte/"
       ],
       "cleanup": [
         "/include",
