@@ -4,7 +4,7 @@
 
 Нативный двухпанельный файловый менеджер для Linux на Rust и GTK 4. Поддерживает локальные файловые операции, архивы, встроенный терминал, менеджер WDX-плагинов и сетевые расположения SMB, SFTP, FTP/FTPS, WebDAV, NFS и AFP через GVfs. Слева при запуске открывается текущий рабочий каталог, справа — домашний.
 
-**Новое в v0.3.0** — встроенный терминал, новые сетевые протоколы, менеджер WDX-плагинов с несколькими HTTPS-источниками и интерфейс на шести языках.
+**Новое в v0.3.1** — исправлена раскладка после обновления до v0.3.0: при закрытом встроенном терминале файловые панели снова занимают всю высоту окна, а открытый терминал ограничен по высоте и больше не сжимает панели чрезмерно.
 
 ### Миниатюры, галерея и цветовые метки
 
@@ -62,7 +62,7 @@ sh install.sh
 | Manjaro, EndeavourOS и CachyOS | Пакет Arch | Проверяется выбор пакета по os-release |
 | Другие дистрибутивы | Flatpak при наличии совместимой среды выполнения | Установка Flatpak на Ubuntu, проверка ярлыка, запуск на X11 и Wayland |
 
-Чтобы увидеть выбранный пакет без установки, выполните `sh install.sh --version v0.3.0 --print-plan`. Флаг `--flatpak` выбирает Flatpak принудительно, `--download-only` сохраняет проверенный пакет в текущую папку. Для определения последней версии без `--version` нужен `curl`.
+Чтобы увидеть выбранный пакет без установки, выполните `sh install.sh --version v0.3.1 --print-plan`. Флаг `--flatpak` выбирает Flatpak принудительно, `--download-only` сохраняет проверенный пакет в текущую папку. Для определения последней версии без `--version` нужен `curl`.
 
 ### Обновление из приложения
 
@@ -81,28 +81,28 @@ sh install.sh
 ### AppImage без установки Flatpak
 
 ```sh
-sh install.sh --appimage --version v0.3.0
-./ar4ycommander-0.3.0-$(uname -m).AppImage
+sh install.sh --appimage --version v0.3.1
+./ar4ycommander-0.3.1-$(uname -m).AppImage
 ```
 
 Скрипт сохраняет исполняемый файл в текущую папку без изменения системы и создания ярлыка. Поддерживаются x86_64 и aarch64. Образ собран на Debian 12 и использует системные GTK 4, libsecret и библиотеки X11. Для сетевых папок нужен GVfs с соответствующими модулями. Если FUSE недоступен, добавьте аргумент `--appimage-extract-and-run`. Для сборки после `make build` нужны curl и squashfs-tools. Запустите `sh packaging/build-appimage.sh`.
 
 ### Debian и Ubuntu: пакет `.deb`
 
-Для Ubuntu 24.04 и Linux Mint 22.x x86-64 возьмите пакет `ar4ycommander_0.3.0_amd64.deb` из релиза. Для Debian 12 x86-64 используется вариант `ar4ycommander_0.3.0_debian12_amd64.deb`. Для Ubuntu 24.04 и Debian 12 на ARM64 выберите соответствующий пакет с окончанием `_arm64.deb`.
+Для Ubuntu 24.04 и Linux Mint 22.x x86-64 возьмите пакет `ar4ycommander_0.3.1_amd64.deb` из релиза. Для Debian 12 x86-64 используется вариант `ar4ycommander_0.3.1_debian12_amd64.deb`. Для Ubuntu 24.04 и Debian 12 на ARM64 выберите соответствующий пакет с окончанием `_arm64.deb`.
 
 ```sh
-sudo apt install ./ar4ycommander_0.3.0_amd64.deb
+sudo apt install ./ar4ycommander_0.3.1_amd64.deb
 ```
 
 Установка и запуск проверены на Debian 12 и Ubuntu 24.04. Удаление: `sudo apt remove ar4ycommander`. Нативный пакет видит обычный `/` и работает с правами вошедшего пользователя.
 
 ### Arch Linux: пакет pacman
 
-На Arch Linux x86-64 скачайте `ar4ycommander-0.3.0-1-x86_64.pkg.tar.zst`. Для установки или обновления выполните:
+На Arch Linux x86-64 скачайте `ar4ycommander-0.3.1-1-x86_64.pkg.tar.zst`. Для установки или обновления выполните:
 
 ```sh
-sudo pacman -U ./ar4ycommander-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./ar4ycommander-0.3.1-1-x86_64.pkg.tar.zst
 ```
 
 На Arch ARM установочный скрипт выбирает Flatpak.
@@ -138,7 +138,7 @@ Flatpak-версии нужен доступ на чтение и запись �
 Затем скачайте исходники релиза и соберите приложение от обычного пользователя. Чтобы проверить ещё не опубликованные функции, выполняйте `make build` в рабочей копии вместо клонирования тега.
 
 ```sh
-git clone --branch v0.3.0 --single-branch https://github.com/ar4y-dru/Ar4yCommand.git
+git clone --branch v0.3.1 --single-branch https://github.com/ar4y-dru/Ar4yCommand.git
 cd Ar4yCommand
 make build
 ./target/release/ar4ycommander

@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.1" date="2026-12-21">
+      <description>
+        <p>Fix the window layout after v0.3.0: file panes fill the window again when the embedded terminal is closed, and the open terminal stays height-limited instead of squeezing the panes.</p>
+        <p xml:lang="ru">Исправлена раскладка окна после v0.3.0: при закрытом встроенном терминале файловые панели снова занимают всю высоту, а открытый терминал ограничен по высоте и не сжимает панели чрезмерно.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-20">
       <description>
         <p>Open a built-in terminal in the active folder, connect through SMB, SFTP, FTP/FTPS, WebDAV, NFS and AFP, install WDX plugins from HTTPS catalogs, and use the interface in six languages.</p>

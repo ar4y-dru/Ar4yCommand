@@ -23,6 +23,18 @@ impl Panel {
             .reveal_child(false)
             .build();
         root.add_css_class("embedded-terminal");
+        // A hidden revealer still propagates its child's "expand" flag to the
+        // vertical window box. Keep the drawer out of the layout while closed
+        // and never let its terminal host compete with the file panes for
+        // extra height.
+        root.set_vexpand_set(true);
+        root.set_vexpand(false);
+        root.set_visible(false);
+        root.connect_child_revealed_notify(|root| {
+            if !root.reveals_child() && !root.is_child_revealed() {
+                root.set_visible(false);
+            }
+        });
 
         let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -48,7 +60,10 @@ impl Panel {
         let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
         host.set_height_request(TERMINAL_HEIGHT);
         host.set_hexpand(true);
-        host.set_vexpand(true);
+        // Keep the terminal at the drawer height instead of allowing its
+        // expand flag to compete with the file panes for the remaining space.
+        host.set_vexpand_set(true);
+        host.set_vexpand(false);
         host.add_css_class("terminal-host");
         frame.append(&host);
         root.set_child(Some(&frame));
@@ -105,15 +120,32 @@ impl Panel {
         };
         let terminal = Terminal::new();
         terminal.set_hexpand(true);
-        terminal.set_vexpand(true);
+        terminal.set_vexpand_set(true);
+        terminal.set_vexpand(false);
         terminal.set_scrollback_lines(10_000);
         terminal.set_mouse_autohide(true);
         terminal.set_allow_hyperlink(false);
         terminal.update_property(&[gtk::accessible::Property::Label(crate::tr!(
             "Встроенный терминал"
         ))]);
-        self.host.append(&terminal);
+        // VTE reports its natural height for a full default grid, which makes
+        // the drawer grow far beyond TERMINAL_HEIGHT. A scrolled window with
+        // non-propagated natural height bounds the terminal without changing
+        // how VTE manages its own scrollback.
+        let terminal_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .min_content_height(TERMINAL_HEIGHT)
+            .max_content_height(TERMINAL_HEIGHT)
+            .propagate_natural_height(false)
+            .hexpand(true)
+            .child(&terminal)
+            .build();
+        terminal_scroller.set_vexpand_set(true);
+        terminal_scroller.set_vexpand(false);
+        self.host.append(&terminal_scroller);
         self.location.set_text(directory);
+        self.root.set_visible(true);
         self.root.set_reveal_child(true);
 
         let shell = user_shell();
@@ -125,7 +157,7 @@ impl Panel {
         let env = environment.iter().map(String::as_str).collect::<Vec<_>>();
         let weak = std::rc::Rc::downgrade(state);
         let weak_host = self.host.downgrade();
-        let terminal_for_error = terminal.clone();
+        let terminal_scroller_for_error = terminal_scroller.clone();
         terminal.spawn_async(
             PtyFlags::DEFAULT,
             Some(directory),
@@ -138,7 +170,7 @@ impl Panel {
             move |result| {
                 if let Err(error) = result {
                     if let Some(host) = weak_host.upgrade() {
-                        host.remove(&terminal_for_error);
+                        host.remove(&terminal_scroller_for_error);
                     }
                     if let Some(state) = weak.upgrade() {
                         state.set_status(&crate::trf!(
