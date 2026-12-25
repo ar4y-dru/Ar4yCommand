@@ -67,16 +67,53 @@ fn make_swatch(size: i32, color: Option<&str>) -> gtk::Box {
     swatch
 }
 
-pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileIdentity) {
+#[derive(Debug, PartialEq, Eq)]
+enum CommonLabel {
+    None,
+    Uniform(String),
+    Mixed,
+}
+
+fn common_label(labels: &[Option<String>]) -> CommonLabel {
+    let Some(first) = labels.first() else {
+        return CommonLabel::None;
+    };
+    if labels.iter().all(|label| label == first) {
+        first
+            .clone()
+            .map_or(CommonLabel::None, CommonLabel::Uniform)
+    } else {
+        CommonLabel::Mixed
+    }
+}
+
+fn read_labels(items: &[(PathBuf, files::FileIdentity)]) -> std::io::Result<Vec<Option<String>>> {
+    items
+        .iter()
+        .map(|(path, identity)| files::read_label(path, *identity))
+        .collect()
+}
+
+fn write_labels(items: &[(PathBuf, files::FileIdentity)], color: &str) -> std::io::Result<()> {
+    for (path, identity) in items {
+        files::write_label(path, *identity, color)?;
+    }
+    Ok(())
+}
+
+pub(super) fn open(state: &Rc<Commander>, items: Vec<(PathBuf, files::FileIdentity)>) {
+    if items.is_empty() {
+        return;
+    }
     let weak = Rc::downgrade(state);
     glib::spawn_future_local(async move {
-        let query = path.clone();
-        let result = gio::spawn_blocking(move || files::read_label(&query, identity)).await;
+        let query = items.clone();
+        let result = gio::spawn_blocking(move || read_labels(&query)).await;
         let Some(state) = weak.upgrade() else {
             return;
         };
         let current = match result {
-            Ok(Ok(label)) => label,
+            Ok(Ok(labels)) => common_label(&labels),
             Ok(Err(error)) => {
                 state.show_error(crate::tr!("Цветовая метка"), &error.to_string(), true);
                 return;
@@ -88,6 +125,11 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
         };
         let Some(window) = state.window.upgrade() else {
             return;
+        };
+        let count = items.len();
+        let current_color = match &current {
+            CommonLabel::Uniform(color) => Some(color.as_str()),
+            CommonLabel::None | CommonLabel::Mixed => None,
         };
 
         let dialog = gtk::Dialog::builder()
@@ -112,8 +154,13 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
             .build();
         heading.add_css_class("dialog-title");
         content.append(&heading);
+        let name_text = if count == 1 {
+            path_label(&items[0].0)
+        } else {
+            crate::trf!("Объектов: {}", count)
+        };
         let name = gtk::Label::builder()
-            .label(path_label(&path))
+            .label(name_text)
             .xalign(0.0)
             .ellipsize(pango::EllipsizeMode::Middle)
             .build();
@@ -150,13 +197,17 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
             .xalign(0.0)
             .hexpand(true)
             .build();
-        let preview = make_swatch(22, current.as_deref());
+        let preview = make_swatch(22, current_color);
         let entry = gtk::Entry::builder()
-            .placeholder_text("#RRGGBB")
+            .placeholder_text(if current == CommonLabel::Mixed {
+                crate::tr!("Смешанная метка")
+            } else {
+                "#RRGGBB"
+            })
             .max_length(7)
             .width_chars(9)
             .build();
-        entry.set_text(current.as_deref().unwrap_or(""));
+        entry.set_text(current_color.unwrap_or(""));
         entry.update_property(&[gtk::accessible::Property::Label(crate::tr!(
             "Пользовательский цвет"
         ))]);
@@ -230,9 +281,9 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
                     file_menu::execute(
                         &state,
                         crate::tr!("Сохранить цветовую метку"),
-                        vec![(path.clone(), identity)],
-                        move |items| {
-                            files::write_label(&items[0].0, items[0].1, &label)?;
+                        items.clone(),
+                        move |selected| {
+                            write_labels(selected, &label)?;
                             Ok(if label.is_empty() {
                                 crate::tr!("Цветовая метка удалена.").into()
                             } else {
@@ -246,4 +297,79 @@ pub(super) fn open(state: &Rc<Commander>, path: PathBuf, identity: files::FileId
         });
         dialog.present();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CommonLabel, common_label, read_labels, write_labels};
+    use crate::files::{FileIdentity, write_label};
+    use std::{fs, io};
+
+    #[test]
+    fn common_label_keeps_a_shared_value_and_marks_a_mixed_selection() {
+        assert_eq!(common_label(&[]), CommonLabel::None);
+        assert_eq!(common_label(&[None]), CommonLabel::None);
+        assert_eq!(
+            common_label(&[Some("#FF667A".into()), Some("#FF667A".into())]),
+            CommonLabel::Uniform("#FF667A".into())
+        );
+        assert_eq!(
+            common_label(&[Some("#FF667A".into()), None]),
+            CommonLabel::Mixed
+        );
+        assert_eq!(
+            common_label(&[Some("#FF667A".into()), Some("#66A7FF".into())]),
+            CommonLabel::Mixed
+        );
+    }
+
+    #[test]
+    fn batch_label_save_writes_every_selected_object() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::write(&first, b"one")?;
+        fs::write(&second, b"two")?;
+        let items = [&first, &second]
+            .into_iter()
+            .map(|path| Ok((path.to_path_buf(), FileIdentity::from_path(path)?)))
+            .collect::<io::Result<Vec<_>>>()?;
+        write_labels(&items, "#65DD9B")?;
+        let refreshed = [&first, &second]
+            .into_iter()
+            .map(|path| Ok((path.to_path_buf(), FileIdentity::from_path(path)?)))
+            .collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(
+            read_labels(&refreshed)?,
+            [Some("#65DD9B".into()), Some("#65DD9B".into())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn batch_label_clear_removes_every_selected_label() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::write(&first, b"one")?;
+        fs::write(&second, b"two")?;
+        let items = [&first, &second]
+            .into_iter()
+            .map(|path| Ok((path.to_path_buf(), FileIdentity::from_path(path)?)))
+            .collect::<io::Result<Vec<_>>>()?;
+        for (path, identity) in &items {
+            write_label(path, *identity, "#B78AF5")?;
+        }
+        let items = [&first, &second]
+            .into_iter()
+            .map(|path| Ok((path.to_path_buf(), FileIdentity::from_path(path)?)))
+            .collect::<io::Result<Vec<_>>>()?;
+        write_labels(&items, "")?;
+        let refreshed = [&first, &second]
+            .into_iter()
+            .map(|path| Ok((path.to_path_buf(), FileIdentity::from_path(path)?)))
+            .collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(read_labels(&refreshed)?, [None, None]);
+        Ok(())
+    }
 }

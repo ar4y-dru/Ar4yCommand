@@ -323,6 +323,20 @@ pub fn normalize_label(value: &str) -> Option<String> {
     Some(format!("#{}", hex.to_ascii_uppercase()))
 }
 
+fn label_errno(error: rustix::io::Errno) -> io::Error {
+    if matches!(
+        error,
+        rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS
+    ) {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            crate::tr!("Файловая система не поддерживает цветовые метки."),
+        )
+    } else {
+        error.into()
+    }
+}
+
 pub fn read_label(path: &Path, identity: FileIdentity) -> io::Result<Option<String>> {
     let file = comment_file(path, identity)?;
     let mut bytes = [0; LABEL_LIMIT];
@@ -330,8 +344,10 @@ pub fn read_label(path: &Path, identity: FileIdentity) -> io::Result<Option<Stri
         Ok(size) => Ok(std::str::from_utf8(&bytes[..size])
             .ok()
             .and_then(normalize_label)),
-        Err(rustix::io::Errno::NODATA | rustix::io::Errno::OPNOTSUPP) => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(
+            rustix::io::Errno::NODATA | rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS,
+        ) => Ok(None),
+        Err(error) => Err(label_errno(error)),
     }
 }
 
@@ -356,12 +372,11 @@ pub fn write_label(path: &Path, identity: FileIdentity, color: &str) -> io::Resu
     };
     let file = comment_file(path, identity)?;
     if let Some(label) = label {
-        rx::fsetxattr(file, LABEL, label.as_bytes(), rx::XattrFlags::empty())?;
-        Ok(())
+        rx::fsetxattr(file, LABEL, label.as_bytes(), rx::XattrFlags::empty()).map_err(label_errno)
     } else {
         match rx::fremovexattr(file, LABEL) {
             Ok(()) | Err(rustix::io::Errno::NODATA) => Ok(()),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(label_errno(error)),
         }
     }
 }

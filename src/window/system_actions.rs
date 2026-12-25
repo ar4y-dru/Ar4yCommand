@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use super::*;
 
 mod network;
-pub(super) use update::{check_updates, open as update};
+pub(super) use update::{check_updates, installation_diagnostics, open as update};
 mod update;
 
 #[derive(Default)]

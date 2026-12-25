@@ -1,14 +1,19 @@
 use std::{
     fmt,
-    fs::File,
+    fs::{self, File},
     io::{self, Cursor, Read},
-    os::fd::AsRawFd,
-    path::Path,
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 use gtk::{gdk, glib, prelude::*};
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbaImage};
 use rustix::fs::{Mode, OFlags, open};
+use sha2::{Digest, Sha256};
 
 use crate::files::FileIdentity;
 
@@ -19,11 +24,17 @@ const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const THUMBNAIL_SIDE: u32 = 1280;
+const THUMBNAIL_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+const THUMBNAIL_CACHE_MAX_FILES: usize = 512;
 
 pub enum Content {
     Empty,
     Text {
+        // The gallery consumes images only; text previews remain covered by
+        // unit tests and are kept for a future unified viewer.
+        #[allow(dead_code)]
         text: String,
+        #[allow(dead_code)]
         truncated: bool,
     },
     Image {
@@ -57,6 +68,145 @@ pub fn thumbnail(
             .into_rgba8()),
         _ => Err(Error::Unsupported),
     }
+}
+
+fn thumbnail_cache_dir() -> PathBuf {
+    glib::user_cache_dir().join("ar4yCommander/thumbnails")
+}
+
+/// Decode a thumbnail from the on-disk cache when the source and requested
+/// dimensions still match. Cache I/O is best-effort: inability to use the
+/// cache never prevents an otherwise valid thumbnail from being shown.
+pub fn cached_thumbnail(
+    path: &Path,
+    expected: FileIdentity,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage, Error> {
+    cached_thumbnail_in(path, expected, width, height, &thumbnail_cache_dir())
+}
+
+fn cached_thumbnail_in(
+    path: &Path,
+    expected: FileIdentity,
+    width: u32,
+    height: u32,
+    dir: &Path,
+) -> Result<RgbaImage, Error> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || FileIdentity::from_metadata(&metadata) != expected {
+        return Err(Error::Changed);
+    }
+    let key = thumbnail_cache_key(path, expected, &metadata, width, height);
+    let cache_path = dir.join(format!("{key}.png"));
+    if let Ok(bytes) = fs::read(&cache_path) {
+        if let Some(pixels) = decode_cached_thumbnail(&bytes, width, height) {
+            // The file may have changed while the cache entry was being read.
+            if expected.verify(path).is_err() {
+                return Err(Error::Changed);
+            }
+            return Ok(pixels);
+        }
+    }
+
+    let pixels = thumbnail(path, expected, width, height)?;
+    if fs::create_dir_all(dir).is_ok() {
+        if let Ok(mut temp) = tempfile::NamedTempFile::new_in(dir) {
+            if pixels
+                .write_to(temp.as_file_mut(), ImageFormat::Png)
+                .is_ok()
+            {
+                let _ = std::io::Write::flush(temp.as_file_mut());
+                let _ = temp.persist(&cache_path);
+            }
+        }
+        let _ = enforce_cache_limit(dir, THUMBNAIL_CACHE_MAX_BYTES, THUMBNAIL_CACHE_MAX_FILES);
+    }
+    Ok(pixels)
+}
+
+fn thumbnail_cache_key(
+    path: &Path,
+    expected: FileIdentity,
+    metadata: &fs::Metadata,
+    width: u32,
+    height: u32,
+) -> String {
+    let mut hasher = Sha256::new();
+    let path_bytes = path.as_os_str().as_bytes();
+    hasher.update((path_bytes.len() as u64).to_le_bytes());
+    hasher.update(path_bytes);
+    let (device, inode, seconds, nanos) = expected.record();
+    for value in [device, inode] {
+        hasher.update(value.to_le_bytes());
+    }
+    for value in [seconds as u64, nanos as u64] {
+        hasher.update(value.to_le_bytes());
+    }
+    hasher.update(metadata.len().to_le_bytes());
+    hasher.update(metadata.mtime().to_le_bytes());
+    hasher.update(metadata.mtime_nsec().to_le_bytes());
+    hasher.update(width.to_le_bytes());
+    hasher.update(height.to_le_bytes());
+    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut key = String::with_capacity(64);
+    for byte in digest {
+        key.push(HEX[(byte >> 4) as usize] as char);
+        key.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    key
+}
+
+fn decode_cached_thumbnail(bytes: &[u8], width: u32, height: u32) -> Option<RgbaImage> {
+    let width = width.max(1);
+    let height = height.max(1);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(width.min(THUMBNAIL_SIDE));
+    limits.max_image_height = Some(height.min(THUMBNAIL_SIDE));
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    (image.width() <= width && image.height() <= height).then(|| image.into_rgba8())
+}
+
+fn enforce_cache_limit(dir: &Path, max_bytes: u64, max_files: usize) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("png") {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        files.push((
+            metadata.modified().unwrap_or(UNIX_EPOCH),
+            path,
+            metadata.len(),
+        ));
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    let mut count = files.len();
+    let mut bytes: u64 = files.iter().map(|(_, _, size)| *size).sum();
+    for (_, path, size) in files {
+        if count <= max_files && bytes <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            count -= 1;
+            bytes = bytes.saturating_sub(size);
+        }
+    }
+    Ok(())
 }
 
 /// Convert decoded pixels into a GTK texture without copying the pixel buffer.
@@ -332,6 +482,86 @@ mod tests {
             picture(b"\x89PNG\r\n\x1a\n", ImageFormat::Png),
             Err(Error::InvalidImage)
         ));
+    }
+
+    fn write_picture(path: &Path, color: [u8; 4]) {
+        RgbaImage::from_pixel(32, 24, image::Rgba(color))
+            .save_with_format(path, ImageFormat::Png)
+            .unwrap();
+    }
+
+    #[test]
+    fn disk_thumbnail_cache_hits_and_recovers_from_corruption() {
+        let source = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let path = source.path().join("picture.png");
+        write_picture(&path, [10, 20, 30, 255]);
+        let expected = FileIdentity::from_path(&path).unwrap();
+
+        let first = cached_thumbnail_in(&path, expected, 128, 96, cache.path()).unwrap();
+        assert_eq!(first.dimensions(), (128, 96));
+        let entries: Vec<_> = fs::read_dir(cache.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        let second = cached_thumbnail_in(&path, expected, 128, 96, cache.path()).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 1);
+
+        fs::write(&entries[0], b"damaged cache entry").unwrap();
+        let recovered = cached_thumbnail_in(&path, expected, 128, 96, cache.path()).unwrap();
+        assert_eq!(recovered, first);
+        assert!(
+            fs::read(&entries[0])
+                .unwrap()
+                .starts_with(b"\x89PNG\r\n\x1a\n")
+        );
+    }
+
+    #[test]
+    fn disk_thumbnail_cache_invalidates_when_source_changes() {
+        let source = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let path = source.path().join("picture.png");
+        write_picture(&path, [200, 0, 0, 255]);
+        let expected = FileIdentity::from_path(&path).unwrap();
+        let red = cached_thumbnail_in(&path, expected, 32, 24, cache.path()).unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_picture(&path, [0, 0, 200, 255]);
+        let changed = FileIdentity::from_path(&path).unwrap();
+        assert!(matches!(
+            cached_thumbnail_in(&path, expected, 32, 24, cache.path()),
+            Err(Error::Changed)
+        ));
+        let blue = cached_thumbnail_in(&path, changed, 32, 24, cache.path()).unwrap();
+        assert_ne!(red, blue);
+        assert_eq!(blue[(0, 0)], image::Rgba([0, 0, 200, 255]));
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn disk_thumbnail_cache_does_not_store_damaged_images() {
+        let source = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let path = source.path().join("broken.png");
+        fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let expected = FileIdentity::from_path(&path).unwrap();
+        assert!(cached_thumbnail_in(&path, expected, 128, 96, cache.path()).is_err());
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn disk_thumbnail_cache_enforces_file_count_and_byte_limits() {
+        let cache = tempfile::tempdir().unwrap();
+        for (name, data) in [("a.png", b"aaa"), ("b.png", b"bbb"), ("c.png", b"ccc")] {
+            fs::write(cache.path().join(name), data).unwrap();
+        }
+        enforce_cache_limit(cache.path(), 1024, 2).unwrap();
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 2);
+        enforce_cache_limit(cache.path(), 2, 10).unwrap();
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
     }
 
     #[test]

@@ -23,6 +23,8 @@ import gi
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, Gio, GLib
 
+MAIN = "ar4yCommander"
+
 
 def x(*args):
     return sp.check_output(("xdotool", *map(str, args)), text=True, timeout=5).strip()
@@ -49,7 +51,7 @@ def nodes(root):
             yield from nodes(root.get_child_at_index(i))
 
 
-def find(title, name=None, role=None, *, ready=False, focused=False, index=0, timeout=10):
+def find(title, name=None, role=None, *, ready=False, focused=False, index=0, timeout=10, query_only=False):
     def match():
         windows = (
             node
@@ -82,6 +84,8 @@ def find(title, name=None, role=None, *, ready=False, focused=False, index=0, ti
                 return node
         return None
 
+    if query_only:
+        return match()
     return wait_for(match, (title, name, role, index), timeout=timeout)
 
 
@@ -109,8 +113,23 @@ def window_id(title):
         raise
 
 
-def focus(title):
-    x("windowfocus", "--sync", window_id(title))
+def focus(title, *, attempts=4):
+    last = None
+    for attempt in range(attempts):
+        try:
+            target = window_id(title)
+            x("windowfocus", "--sync", target)
+            # Verify direct X11 input focus instead of the EWMH active window.
+            # The latter is unavailable on CI's bare Xvfb without a window
+            # manager, while getwindowfocus works in both environments.
+            focused = x("getwindowfocus")
+            if focused == target:
+                return
+            last = f"unexpected focused window: {focused} (wanted {target})"
+        except (sp.CalledProcessError, sp.TimeoutExpired, AssertionError) as error:
+            last = str(error)
+        time.sleep(0.15 * (attempt + 1))
+    raise AssertionError(f"Could not focus {title}: {last}")
 
 
 def point(title, node):
@@ -128,15 +147,16 @@ def click(title, node):
 
 
 def button(title, label):
-    click(title, find(title, label, Atspi.Role.PUSH_BUTTON, ready=True))
+    control = find(title, label, Atspi.Role.PUSH_BUTTON, ready=True)
+    if visible_window(title) is None:
+        focus(title)
+    click(title, control)
 
 
 def invoke(title, label):
     control = find(title, label, Atspi.Role.PUSH_BUTTON, ready=True)
     assert control.get_action_iface().do_action(0), label
 
-
-MAIN = "ar4yCommander"
 
 
 def cell(name, index=0):
@@ -813,8 +833,9 @@ def panel_flows(binary, base):
         finally:
             x("mouseup", 1)
         title = "Скопировать файлы?"
-        focus(title)
+        window_id(title)
         find(title, role=Atspi.Role.LABEL, name="Скопировать файлы?")
+        focus(title)
         button(title, "Скопировать")
         dest = right / "drag.txt"
         wait_for(dest.exists, "drag-and-drop copy")
@@ -926,87 +947,43 @@ def preview_flow(binary, base):
         + chunk(b"IDAT", zlib.compress((b"\0" + b"\x10\x87\xac" * 96) * 48))
         + chunk(b"IEND", b"")
     )
-    area = "Панель предпросмотра"
-    text_name = "Текст предпросмотра"
-    image_name = "Изображение предпросмотра"
-    hint = "Выберите локальный файл в активной панели."
+    retired = "Панель предпросмотра"
 
-    def showing(name):
-        for node in nodes(find(MAIN, MAIN, Atspi.Role.FRAME)):
-            if node.get_name() == name and node.get_state_set().contains(Atspi.StateType.SHOWING):
-                return node
-
-    def shows_text(expected):
-        def matches():
-            node = showing(text_name)
-            return node is not None and Atspi.Text.get_text(node, 0, -1) == expected
-
-        wait_for(matches, "matching inline text")
-        assert not showing(image_name)
+    def old_panel_visible():
+        return any(node.get_name() == retired and
+                   node.get_state_set().contains(Atspi.StateType.SHOWING)
+                   for node in nodes(find(MAIN, MAIN, Atspi.Role.FRAME)))
 
     app = start(binary, base, left, right)
     try:
         click(MAIN, cell(text))
-        assert not showing(area)
         key("Control_L", "p")
-        find(MAIN, area)
-        shows_text("left fixture\n")
+        wait_for(lambda: not old_panel_visible(), "inline preview remains retired")
 
         key("F3")
         title = str(left / text)
+        find(title, "Закрыть", Atspi.Role.PUSH_BUTTON, ready=True)
         button(title, "Закрыть")
         wait_for(lambda: visible_window(title) is None, "F3 viewer closed")
         focus(MAIN)
 
         click(MAIN, cell(text))
-        key("Insert")  # Advances the cursor even though the next row is not selected.
+        key("Insert")
         find(MAIN, "Выбрано: 0 из 5 · Курсор: " + image)
-        find(MAIN, image_name)
-        find(MAIN, "96 × 48 пикс.")
-        assert not showing(text_name)
         key("Down")
-        find(MAIN, "Доступны текст UTF-8 и изображения PNG, JPEG, GIF и WebP.")
-        assert not showing(image_name)
-
-        # Thumbnail rows can push the final fixture below the visible list; use keyboard navigation.
         key("Down")
-        find(MAIN, "Показано начало файла")
-        shows_text("x" * 4096)
-
+        find(MAIN, "Выбрано: 0 из 5 · Курсор: " + long_line)
         click(MAIN, cell(text))
-        shows_text("left fixture\n")
         click(MAIN, cell("right.txt"))
-        shows_text("right fixture\n")
         key("Tab")
-        shows_text("left fixture\n")
-
-        # The first row can be outside the visible list after preview and
-        # pane-tab navigation. Move the GTK cursor with the keyboard instead
-        # of clicking coordinates that may now belong to the header.
         key("Home")
-        find(MAIN, hint)
-        assert not showing(text_name)
-        assert not cell(text).get_state_set().contains(Atspi.StateType.SELECTED)
-        key("Control_L", "Down")  # Move GTK list focus without changing selection.
+        key("Control_L", "Down")
         key("space")
-        shows_text("left fixture\n")
         assert cell(text).get_state_set().contains(Atspi.StateType.SELECTED)
-
-        key("Control_L", "p")
-        wait_for(lambda: not showing(area), "inline preview hidden")
-        click(MAIN, cell("right.txt"))
-        assert not showing(text_name)
-        key("Control_L", "p")
-        shows_text("right fixture\n")
         key("Tab")
-        key("Home")
-        key("Return")
-        find(MAIN, "В этой папке нет видимых объектов")
-        find(MAIN, hint)
-        assert not showing(text_name)
+        cell("right.txt")
     finally:
         stop(app)
-
 
 PALETTE = "Палитра команд"
 PALETTE_EMPTY = "Совпадений нет. Попробуйте другое название или часть пути."
@@ -1378,6 +1355,54 @@ def linked_panels_flow(binary, base):
         status_starts("Связь выключена:")
         check_link_state(False)
         cell("right-nested")
+    finally:
+        stop(app)
+
+
+def layout_navigation_flow(binary, base):
+    left, right = base / "left", base / "right"
+    (left / "parent/child").mkdir(parents=True)
+    (right / "root").mkdir(parents=True)
+    (left / "parent/child/leaf.txt").write_text("leaf\n")
+    (left / "parent/step.txt").write_text("step\n")
+    (right / "root/right.txt").write_text("right\n")
+
+    app = start(binary, base, left, right)
+    try:
+        click(MAIN, cell("parent"))
+        key("Return")
+        click(MAIN, cell("child"))
+        key("Return")
+        cell("leaf.txt")
+        right_up = "На уровень выше (Alt+↑)"
+        assert find(MAIN, right_up, Atspi.Role.PUSH_BUTTON, ready=True)
+        # The up control is present and navigates from a nested directory.
+        up_buttons = [node for node in nodes(find(MAIN, MAIN, Atspi.Role.FRAME))
+                      if node.get_role() == Atspi.Role.PUSH_BUTTON
+                      and node.get_name() == right_up]
+        assert len(up_buttons) >= 2
+        # Click the left pane's up control itself rather than relying only on
+        # the keyboard shortcut. The first matching button belongs to the
+        # left pane; the right pane follows it in the accessible tree.
+        click(MAIN, find(MAIN, right_up, Atspi.Role.PUSH_BUTTON, index=0, ready=True))
+        cell("child")
+        click(MAIN, find(MAIN, right_up, Atspi.Role.PUSH_BUTTON, index=0, ready=True))
+        cell("parent")
+
+        # Opening and closing the terminal must restore the full-height panes.
+        terminal_button = find(MAIN, "Встроенный терминал", Atspi.Role.PUSH_BUTTON, query_only=True)
+        if terminal_button is None:
+            button(MAIN, "Показать файловые команды")
+            terminal_button = find(MAIN, "Встроенный терминал", Atspi.Role.PUSH_BUTTON, ready=True)
+        click(MAIN, terminal_button)
+        find(MAIN, "Закрыть терминал", Atspi.Role.PUSH_BUTTON, ready=True)
+        button(MAIN, "Закрыть терминал")
+        wait_for(lambda: not any(node.get_name() == "Закрыть терминал" and
+                                  node.get_state_set().contains(Atspi.StateType.SHOWING)
+                                  for node in nodes(find(MAIN, MAIN, Atspi.Role.FRAME))),
+                 "terminal closed")
+        # After the drawer is hidden, the file panels remain available.
+        cell("parent")
     finally:
         stop(app)
 
@@ -2578,7 +2603,7 @@ if __name__ == "__main__":
         else:
             tests = (file_flows, search_templates_flow, search_results_flow, queue_flow,
                      queue_write_failure_flow, recovery_flow, queue_cancel_conflict_flow,
-                     panel_flows, cross_volume_flow, preview_flow, command_palette_flow,
+                     panel_flows, layout_navigation_flow, cross_volume_flow, preview_flow, command_palette_flow,
                      command_palette_navigation_flow, workspace_flow, linked_panels_flow,
                      filter_panel_flow, refresh_address_flow, central_panel_flow, file_shelf_flow,
                      rename_undo_flow, settings_backup_flow, vault_flow, sync_flow)

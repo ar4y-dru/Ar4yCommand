@@ -281,6 +281,51 @@ fn comments_survive_rename_but_are_not_read_through_symlinks() -> io::Result<()>
 }
 
 #[test]
+fn color_labels_normalize_and_apply_in_batches() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    fs::write(&first, b"one")?;
+    fs::write(&second, b"two")?;
+    assert_eq!(normalize_label(" 42d9d0 "), Some("#42D9D0".into()));
+    assert_eq!(normalize_label("#ff667a"), Some("#FF667A".into()));
+    assert_eq!(normalize_label("#12345"), None);
+    assert_eq!(normalize_label("#GGGGGG"), None);
+
+    let objects = [&first, &second];
+    for path in objects {
+        let identity = FileIdentity::from_path(path)?;
+        write_label(path, identity, "42d9d0")?;
+    }
+    for path in objects {
+        let identity = FileIdentity::from_path(path)?;
+        assert_eq!(read_label(path, identity)?.as_deref(), Some("#42D9D0"));
+    }
+    for path in objects {
+        let identity = FileIdentity::from_path(path)?;
+        write_label(path, identity, "")?;
+        let identity = FileIdentity::from_path(path)?;
+        assert_eq!(read_label(path, identity)?, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn unsupported_label_errors_are_actionable() {
+    let unsupported = label_errno(rustix::io::Errno::OPNOTSUPP);
+    assert_eq!(unsupported.kind(), io::ErrorKind::Unsupported);
+    assert!(unsupported.to_string().contains("не поддерживает"));
+    assert_eq!(
+        label_errno(rustix::io::Errno::NOSYS).kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        label_errno(rustix::io::Errno::IO).raw_os_error(),
+        Some(rustix::io::Errno::IO.raw_os_error())
+    );
+}
+
+#[test]
 fn copying_a_tree_carries_only_its_commander_comments() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let source = root.path().join("source");

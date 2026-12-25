@@ -33,7 +33,7 @@ pub struct NetworkFavorite {
 
 pub const VIEW: &str = "Вид окна";
 pub const BEHAVIOR: &str = "Основные функции";
-pub(crate) const SEARCH_VALUE_COUNT: usize = 25;
+pub(crate) const SEARCH_VALUE_COUNT: usize = 26;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OptionId {
@@ -56,6 +56,7 @@ pub enum OptionId {
     FunctionKeys,
     Flat,
     SystemBackground,
+    Thumbnails,
     Unique,
     CheckUpdates,
     AutoInstall,
@@ -139,6 +140,7 @@ pub const VIEW_OPTIONS: &[(&str, &[Item])] = &[
                 false,
                 None,
             ),
+            (Thumbnails, "Миниатюры изображений", true, None),
         ],
     ),
 ];
@@ -294,6 +296,7 @@ impl OptionId {
             FunctionKeys => "function-keys",
             Flat => "flat",
             SystemBackground => "system-background",
+            Thumbnails => "thumbnails",
             Unique => "unique",
             AutoInstall => "auto-install-updates",
             CheckUpdates => "check-updates",
@@ -387,13 +390,15 @@ impl Settings {
         let _ = self.data.remove_group("Options");
         let _ = self.data.remove_group("Session");
         let _ = self.data.remove_group("Shortcuts");
+        let _ = self.data.remove_key("Interface", "language");
     }
 
-    pub fn language(&self) -> String {
+    pub fn explicit_language(&self) -> Option<String> {
         self.data
             .string("Interface", "language")
-            .map(|value| value.to_string())
-            .unwrap_or_else(|_| "ru".to_owned())
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
     }
 
     pub fn set_language(&self, language: &str) {
@@ -758,6 +763,9 @@ impl Settings {
         for index in 0..40 {
             let group = format!("Network favorite {index}");
             if let Some(item) = favorites.get(index) {
+                // Drop old indexed keys first: counts alone do not erase stale
+                // resource/dismissed entries when a favorite shrinks.
+                let _ = self.data.remove_group(&group);
                 self.data.set_string(&group, "name", &item.name);
                 self.data.set_string(&group, "root", item.root.as_str());
                 self.data.set_string(&group, "last", item.last.as_str());
@@ -909,6 +917,24 @@ impl Settings {
 
     pub fn save(&self) -> io::Result<()> {
         Self::save_at(&Self::path(), &self.data)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_serialized(text: &str) -> Self {
+        let data = glib::KeyFile::new();
+        data.load_from_data(text, glib::KeyFileFlags::NONE)
+            .expect("test settings data");
+        Self { data }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn serialized(&self) -> String {
+        self.data.to_data().to_string()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_key(&self, group: &str, key: &str) -> bool {
+        self.data.has_key(group, key).unwrap_or(false)
     }
 
     fn save_at(path: &Path, data: &glib::KeyFile) -> io::Result<()> {

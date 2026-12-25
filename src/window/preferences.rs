@@ -190,6 +190,9 @@ impl Preferences {
         if self.settings.get(KeepLayout) || self.settings.has_imported_layout() {
             self.apply_window_layout(window, panes);
         }
+        for pane in panes {
+            pane.set_thumbnails(self.settings.get(Thumbnails));
+        }
     }
 
     fn apply_window_layout(&self, window: &gtk::ApplicationWindow, panes: &[Panel; 2]) {
@@ -500,11 +503,11 @@ fn dialog(state: &Rc<Commander>, page: u32) {
         .map(|language| language.native_name())
         .collect();
     let language = gtk::DropDown::from_strings(&language_names);
-    let saved_language = crate::i18n::Language::from_code(&state.preferences.settings.language());
+    let active_language = crate::i18n::language();
     language.set_selected(
         crate::i18n::Language::ALL
             .iter()
-            .position(|candidate| *candidate == saved_language)
+            .position(|candidate| *candidate == active_language)
             .unwrap_or(0) as u32,
     );
     language.update_property(&[gtk::accessible::Property::Label(crate::tr!(
@@ -724,9 +727,7 @@ fn dialog(state: &Rc<Commander>, page: u32) {
                     .get(language.selected() as usize)
                     .copied()
                     .unwrap_or_default();
-                let language_changed =
-                    crate::i18n::Language::from_code(&state.preferences.settings.language())
-                        != selected_language;
+                let language_changed = crate::i18n::language() != selected_language;
                 state
                     .preferences
                     .settings
@@ -936,6 +937,7 @@ pub(super) fn apply(state: &Rc<Commander>) {
         p.pane[i].crumbs.set_visible(get(Breadcrumbs));
         p.pane[i].tabs.set_visible(get(Tabs));
         pane.set_parent_row(get(ParentRow));
+        pane.set_thumbnails(get(Thumbnails));
         pane.view.set_single_click_activate(get(SingleClick));
         pane.set_mouse_selection(get(RightSelection), get(IconSelection), get(TouchIcons));
         if let Some(header) = pane

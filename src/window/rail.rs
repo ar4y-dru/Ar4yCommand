@@ -234,22 +234,7 @@ impl Rail {
         if !is_smb_server_root(parent) {
             return;
         }
-        let discovered = listing
-            .entries
-            .iter()
-            .filter_map(|entry| {
-                if !matches!(entry.kind, Kind::Directory | Kind::Network) {
-                    return None;
-                }
-                let Location::Remote(uri) = &entry.location else {
-                    return None;
-                };
-                (uri != parent).then(|| NetworkResource {
-                    name: entry.name.clone(),
-                    uri: uri.clone(),
-                })
-            })
-            .collect::<Vec<_>>();
+        let discovered = smb_listing_resources(parent, listing);
 
         let settings = &state.preferences.settings;
         let mut favorites = settings.network_favorites();
@@ -502,8 +487,45 @@ fn remove_network_pinned(
 ) {
     let settings = &state.preferences.settings;
     let mut favorites = settings.network_favorites();
+    if !dismiss_network_pin(&mut favorites, favorite_root, resource) {
+        return;
+    }
+    settings.set_network_favorites(&favorites);
+    if let Err(error) = settings.save() {
+        state.set_status(&crate::trf!(
+            "Не удалось сохранить сетевые папки на центральной панели: {error}",
+            error = error
+        ));
+    }
+    state.rail.sync_pinned(state);
+}
+
+fn smb_listing_resources(parent: &RemoteUri, listing: &Listing) -> Vec<NetworkResource> {
+    listing
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            if !matches!(entry.kind, Kind::Directory | Kind::Network) {
+                return None;
+            }
+            let Location::Remote(uri) = &entry.location else {
+                return None;
+            };
+            (uri != parent).then(|| NetworkResource {
+                name: entry.name.clone(),
+                uri: uri.clone(),
+            })
+        })
+        .collect()
+}
+
+fn dismiss_network_pin(
+    favorites: &mut [crate::settings::NetworkFavorite],
+    favorite_root: &RemoteUri,
+    resource: Option<&RemoteUri>,
+) -> bool {
     let mut changed = false;
-    for favorite in &mut favorites {
+    for favorite in favorites {
         if favorite.root != *favorite_root {
             continue;
         }
@@ -523,17 +545,7 @@ fn remove_network_pinned(
             changed = true;
         }
     }
-    if !changed {
-        return;
-    }
-    settings.set_network_favorites(&favorites);
-    if let Err(error) = settings.save() {
-        state.set_status(&crate::trf!(
-            "Не удалось сохранить сетевые папки на центральной панели: {error}",
-            error = error
-        ));
-    }
-    state.rail.sync_pinned(state);
+    changed
 }
 
 fn visible_network_resources(
@@ -706,7 +718,133 @@ fn link_to_desktop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
     use std::fs;
+
+    fn network_favorite(
+        root: &str,
+        resources: Vec<NetworkResource>,
+        dismissed_resources: Vec<RemoteUri>,
+    ) -> crate::settings::NetworkFavorite {
+        let root = RemoteUri::parse(root).unwrap();
+        crate::settings::NetworkFavorite {
+            name: "Synology NAS".into(),
+            last: root.clone(),
+            root,
+            pinned: true,
+            suppressed: false,
+            resources,
+            dismissed_resources,
+        }
+    }
+
+    fn remote_entry(name: &str, uri: &str, kind: Kind) -> crate::locations::Entry {
+        crate::locations::Entry {
+            location: Location::Remote(RemoteUri::parse(uri).unwrap()),
+            name: name.into(),
+            kind,
+            size: None,
+            modified: None,
+            identity: None,
+            remote_identity: None,
+            label: None,
+        }
+    }
+
+    #[test]
+    fn discovers_synology_smb_folders_from_a_server_listing() {
+        let parent = RemoteUri::parse("smb://nas.local/").unwrap();
+        let listing = Listing {
+            location: Location::Remote(parent.clone()),
+            entries: vec![
+                remote_entry("Downloads", "smb://nas.local/Downloads", Kind::Directory),
+                remote_entry("Documents", "smb://nas.local/Documents", Kind::Network),
+                remote_entry("note.txt", "smb://nas.local/note.txt", Kind::File),
+            ],
+            vanished: 0,
+        };
+        let resources = smb_listing_resources(&parent, &listing);
+        assert_eq!(resources.len(), 2);
+        assert_eq!(resources[0].name, "Downloads");
+        assert_eq!(resources[1].uri.as_str(), "smb://nas.local/Documents");
+    }
+
+    #[test]
+    fn removing_one_network_resource_keeps_the_other_resource() {
+        let root = "smb://nas.local/";
+        let downloads = RemoteUri::parse("smb://nas.local/Downloads").unwrap();
+        let documents = RemoteUri::parse("smb://nas.local/Documents").unwrap();
+        let mut favorites = vec![network_favorite(
+            root,
+            vec![
+                NetworkResource {
+                    name: "Downloads".into(),
+                    uri: downloads.clone(),
+                },
+                NetworkResource {
+                    name: "Documents".into(),
+                    uri: documents.clone(),
+                },
+            ],
+            Vec::new(),
+        )];
+        assert!(dismiss_network_pin(
+            &mut favorites,
+            &RemoteUri::parse(root).unwrap(),
+            Some(&downloads)
+        ));
+        assert_eq!(favorites[0].resources.len(), 1);
+        assert_eq!(favorites[0].resources[0].uri, documents);
+        assert_eq!(favorites[0].dismissed_resources, vec![downloads]);
+        assert!(favorites[0].pinned);
+    }
+
+    #[test]
+    fn dismissed_resource_survives_settings_round_trip_and_stale_keys_are_cleared() {
+        let settings = Settings::from_serialized("");
+        let root = RemoteUri::parse("smb://nas.local/").unwrap();
+        let downloads = RemoteUri::parse("smb://nas.local/Downloads").unwrap();
+        let documents = RemoteUri::parse("smb://nas.local/Documents").unwrap();
+        settings.set_network_favorites(&[network_favorite(
+            root.as_str(),
+            vec![
+                NetworkResource {
+                    name: "Downloads".into(),
+                    uri: downloads.clone(),
+                },
+                NetworkResource {
+                    name: "Documents".into(),
+                    uri: documents.clone(),
+                },
+            ],
+            Vec::new(),
+        )]);
+        let mut favorites = settings.network_favorites();
+        favorites[0].resources.retain(|item| item.uri != downloads);
+        favorites[0].dismissed_resources.push(downloads.clone());
+        settings.set_network_favorites(&favorites);
+        assert!(!settings.has_key("Network favorite 0", "resource-1-uri"));
+
+        let restored = Settings::from_serialized(&settings.serialized());
+        let favorite = &restored.network_favorites()[0];
+        assert_eq!(favorite.resources.len(), 1);
+        assert_eq!(favorite.dismissed_resources, vec![downloads]);
+        let visible = visible_network_resources(
+            &[
+                NetworkResource {
+                    name: "Downloads".into(),
+                    uri: RemoteUri::parse("smb://nas.local/Downloads").unwrap(),
+                },
+                NetworkResource {
+                    name: "Documents".into(),
+                    uri: documents,
+                },
+            ],
+            &favorite.dismissed_resources,
+        );
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].name, "Documents");
+    }
 
     #[test]
     fn dismissed_network_resources_are_not_restored() {

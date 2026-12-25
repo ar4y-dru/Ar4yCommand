@@ -34,6 +34,7 @@ struct GalleryUi {
     items: Vec<GalleryItem>,
     current: Cell<usize>,
     generation: Cell<u64>,
+    alive: Rc<Cell<bool>>,
     dialog: glib::WeakRef<gtk::Dialog>,
     counter: gtk::Label,
     selected_name: gtk::Label,
@@ -141,15 +142,24 @@ fn load_current(ui: &Rc<GalleryUi>) {
     });
 }
 
-fn load_thumbnail(picture: gtk::Picture, item: GalleryItem) {
+fn load_thumbnail(picture: gtk::Picture, item: GalleryItem, alive: Rc<Cell<bool>>) {
+    if !alive.get() {
+        return;
+    }
     let weak = picture.downgrade();
     let path = item.path;
     let identity = item.identity;
     glib::spawn_future_local(async move {
         let result =
-            gio::spawn_blocking(move || preview::thumbnail(&path, identity, 176, 124)).await;
+            gio::spawn_blocking(move || preview::cached_thumbnail(&path, identity, 176, 124)).await;
+        if !alive.get() {
+            return;
+        }
         if let Ok(Ok(pixels)) = result {
             if let Some(picture) = weak.upgrade() {
+                if !alive.get() {
+                    return;
+                }
                 let texture = preview::texture(pixels);
                 picture.set_paintable(Some(&texture));
             }
@@ -421,6 +431,7 @@ fn present(
     root.append(&tape);
     content.append(&root);
 
+    let thumbs_alive = Rc::new(Cell::new(true));
     let start = initial
         .saturating_sub(4)
         .min(items.len().saturating_sub(THUMBNAIL_LIMIT));
@@ -465,6 +476,7 @@ fn present(
         items,
         current: Cell::new(initial),
         generation: Cell::new(0),
+        alive: thumbs_alive.clone(),
         dialog: dialog.downgrade(),
         counter,
         selected_name,
@@ -493,7 +505,7 @@ fn present(
             }
         });
         if let Some(item) = ui.items.get(thumb.index).cloned() {
-            load_thumbnail(thumb.picture.clone(), item);
+            load_thumbnail(thumb.picture.clone(), item, thumbs_alive.clone());
         }
     }
     {
@@ -584,7 +596,10 @@ fn present(
     load_current(&ui);
     let keep_ui = ui;
     dialog.connect_destroy(move |_| {
-        let _ = &keep_ui;
+        keep_ui.alive.set(false);
+        keep_ui
+            .generation
+            .set(keep_ui.generation.get().wrapping_add(1));
     });
     dialog.present();
 }

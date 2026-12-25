@@ -17,6 +17,18 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.3" date="2026-12-25">
+      <description>
+        <p>Cache image thumbnails on disk, select the interface language from the system locale, show installation diagnostics in About, and keep a sanitized update log with a safe in-app restart after installation. Color labels now offer a batch dialog and pin removal is available from the central rail context menu.</p>
+        <p xml:lang="ru">Кэшируйте миниатюры изображений на диске, выбирайте язык интерфейса по системной локали, смотрите диагностику установки в окне «О программе» и ведите журнал обновлений без секретов с безопасным перезапуском после установки. Цветовые метки получили пакетный диалог, а закреплённую папку теперь можно убрать из контекстного меню центральной панели.</p>
+      </description>
+    </release>
+    <release version="0.3.2" date="2026-12-21">
+      <description>
+        <p>Show the actual installation source, conflicting copies and PATH guidance in About, remove the retired inline preview panel, and stabilize GUI regression checks.</p>
+        <p xml:lang="ru">Показывайте фактический источник установки, конфликтующие копии и подсказки по PATH в окне «О программе», убрана устаревшая встроенная панель предпросмотра и стабилизированы GUI-проверки.</p>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-21">
       <description>
         <p>Fix the window layout after v0.3.0: file panes fill the window again when the embedded terminal is closed, and the open terminal stays height-limited instead of squeezing the panes.</p>

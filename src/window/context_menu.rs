@@ -208,6 +208,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
     };
     let selection: Vec<_> = selected_entries
         .iter()
+        .filter(|entry| matches!(entry.kind, Kind::File | Kind::Directory))
         .filter_map(|entry| Some((entry.location.local_path()?.to_owned(), entry.identity?)))
         .collect();
     let multiple = !single && selection.len() > 1;
@@ -545,11 +546,12 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         }
     }
     add_section(&root, &tools);
-    if let Some(path) = target
-        .filter(|_| !multiple)
-        .or_else(|| entry.is_none().then_some(folder).flatten())
+    let section = gio::Menu::new();
+    if !multiple
+        && let Some(path) = target
+            .clone()
+            .or_else(|| entry.is_none().then_some(folder).flatten())
     {
-        let section = gio::Menu::new();
         menu.with_state(
             &section,
             crate::tr!("Свойства"),
@@ -560,54 +562,52 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                 move |state| properties(state, path.clone())
             },
         );
-        if !state.file_operations_busy() {
-            if let Some(identity) = entry
-                .as_ref()
-                .filter(|entry| matches!(entry.kind, Kind::File | Kind::Directory))
-                .and_then(|entry| entry.identity)
-            {
-                menu.with_state(
-                    &section,
-                    crate::tr!("Цветовая метка…"),
-                    Some("mark-location-symbolic"),
-                    state,
-                    {
-                        let path = path.clone();
-                        move |state| super::labels::open(state, path.clone(), identity)
-                    },
-                );
-                menu.with_state(
-                    &section,
-                    crate::tr!("Комментарий…"),
-                    None,
-                    state,
-                    {
-                        let path = path.clone();
-                        move |state| {
-                            super::comments::open(state, path.clone(), identity);
-                        }
-                    },
-                );
-            }
+    }
+    if !state.file_operations_busy() {
+        if !selection.is_empty() {
+            let items = selection.clone();
+            menu.with_state(
+                &section,
+                crate::tr!("Цветовая метка…"),
+                Some("mark-location-symbolic"),
+                state,
+                move |state| super::labels::open(state, items.clone()),
+            );
         }
         if !multiple
-            && entry.as_ref().is_some_and(|entry| {
-                entry.kind == Kind::File && crate::preview::is_image_path(&path)
-            })
+            && let Some((path, identity)) = entry
+                .as_ref()
+                .filter(|entry| matches!(entry.kind, Kind::File | Kind::Directory))
+                .and_then(|entry| Some((entry.location.local_path()?.to_owned(), entry.identity?)))
         {
             menu.with_state(
                 &section,
-                crate::tr!("Открыть в галерее"),
-                Some("image-x-generic-symbolic"),
+                crate::tr!("Комментарий…"),
+                None,
                 state,
-                {
-                    let path = path.clone();
-                    move |state| super::gallery::open(state, i, path.clone())
-                },
+                move |state| super::comments::open(state, path.clone(), identity),
             );
         }
-        root.append_section(None, &section);
     }
+    if !multiple
+        && let Some(path) = target.as_ref().filter(|path| {
+            entry.as_ref().is_some_and(|entry| {
+                entry.kind == Kind::File && crate::preview::is_image_path(path)
+            })
+        })
+    {
+        menu.with_state(
+            &section,
+            crate::tr!("Открыть в галерее"),
+            Some("image-x-generic-symbolic"),
+            state,
+            {
+                let path = path.clone();
+                move |state| super::gallery::open(state, i, path.clone())
+            },
+        );
+    }
+    add_section(&root, &section);
     if root.n_items() == 0 {
         return;
     }
@@ -713,13 +713,7 @@ fn add_associations(menu: &mut Menu, section: &gio::Menu, state: &Rc<Commander>,
 
 pub(super) fn favorite(state: &Rc<Commander>, path: &Path, remove: bool) {
     let settings = &state.preferences.settings;
-    let mut paths: Vec<_> = settings
-        .favorites()
-        .filter(|favorite| favorite != path)
-        .collect();
-    if !remove {
-        paths.insert(0, path.to_path_buf());
-    }
+    let paths = favorite_paths(settings.favorites(), path, remove);
     settings.set_favorites(paths.iter().map(PathBuf::as_path));
     if !remove {
         settings.set(OptionId::History, true);
@@ -728,6 +722,21 @@ pub(super) fn favorite(state: &Rc<Commander>, path: &Path, remove: bool) {
         state.preferences.save_session(state, &window);
     }
     preferences::apply(state);
+}
+
+fn favorite_paths(
+    existing: impl IntoIterator<Item = PathBuf>,
+    path: &Path,
+    remove: bool,
+) -> Vec<PathBuf> {
+    let mut paths = existing
+        .into_iter()
+        .filter(|favorite| favorite != path)
+        .collect::<Vec<_>>();
+    if !remove {
+        paths.insert(0, path.to_path_buf());
+    }
+    paths
 }
 
 pub(super) fn key(state: &Rc<Commander>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
@@ -1182,6 +1191,16 @@ fn preview_image(state: &Commander, title: &str, data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_one_local_pin_keeps_the_other_pins() {
+        let first = PathBuf::from("/work/first");
+        let second = PathBuf::from("/work/second");
+        let remaining = favorite_paths([first.clone(), second.clone()], &first, true);
+        assert_eq!(remaining, vec![second.clone()]);
+        let added = favorite_paths(remaining, &first, false);
+        assert_eq!(added, vec![first.clone(), second]);
+    }
 
     #[test]
     fn parses_gnome_cut_and_uri_lists() {

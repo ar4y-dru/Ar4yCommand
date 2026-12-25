@@ -84,6 +84,7 @@ pub struct Query {
     pub until: Option<SystemTime>,
     pub kind: u32,
     pub property: ObjectProperty,
+    pub label: Option<String>,
     pub hidden: bool,
     pub readonly: bool,
     pub duplicates: u32,
@@ -449,6 +450,9 @@ pub fn run(query: Query, cancel: &AtomicBool) -> Result<Report, String> {
             || query
                 .until
                 .is_some_and(|time| meta.modified().map_or(true, |modified| modified >= time))
+            || query.label.as_deref().is_some_and(|expected| {
+                crate::files::read_label_path(&path).as_deref() != Some(expected)
+            })
         {
             continue;
         }
@@ -862,6 +866,44 @@ mod tests {
         .unwrap();
         assert_eq!(report.paths, [first, last]);
         assert!(!report.limited);
+    }
+
+    #[test]
+    fn label_filter_matches_only_the_requested_colour() {
+        let root = tempfile::tempdir().unwrap();
+        let matching = root.path().join("matching.txt");
+        let different = root.path().join("different.txt");
+        let unlabelled = root.path().join("unlabelled.txt");
+        for path in [&matching, &different, &unlabelled] {
+            fs::write(path, "content").unwrap();
+        }
+        for (path, color) in [(&matching, "#66A7FF"), (&different, "#FF667A")] {
+            let identity = crate::files::FileIdentity::from_path(path).unwrap();
+            crate::files::write_label(path, identity, color).unwrap();
+        }
+        let report = in_directory(
+            root.path(),
+            Query {
+                label: Some("#66A7FF".into()),
+                ..Query::default()
+            },
+        );
+        assert_eq!(report.paths, [matching]);
+    }
+
+    #[test]
+    fn absent_label_never_matches_a_label_filter() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("plain.txt");
+        fs::write(&path, "content").unwrap();
+        let report = in_directory(
+            root.path(),
+            Query {
+                label: Some("#65DD9B".into()),
+                ..Query::default()
+            },
+        );
+        assert!(report.paths.is_empty());
     }
 
     #[test]

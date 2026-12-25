@@ -300,12 +300,29 @@ as_root() {
     fi
 }
 
+warn_native_path() {
+    old_ifs=$IFS
+    IFS=:
+    # shellcheck disable=SC2086
+    set -- $PATH
+    IFS=$old_ifs
+    for dir in "$@"; do
+        [ -n "$dir" ] || dir=.
+        candidate="$dir/ar4ycommander"
+        if [ "$candidate" != /usr/bin/ar4ycommander ] && [ -x "$candidate" ]; then
+            printf 'Внимание: %s может перекрывать /usr/bin/ar4ycommander.\n' "$candidate" >&2
+        fi
+    done
+}
+
 warn_native_launchers() {
-    for binary in /usr/local/bin/ar4ycommander "$HOME/.local/bin/ar4ycommander"; do
+    for binary in /usr/local/bin/ar4ycommander "$HOME/.local/bin/ar4ycommander" \
+        "$HOME/.local/opt/ar4ycommander/ar4ycommander"; do
         if [ -x "$binary" ]; then
             printf 'Внимание: %s может перекрывать /usr/bin/ar4ycommander.\n' "$binary" >&2
         fi
     done
+    warn_native_path
     relative=applications/com.ar4y.Ar4yCommander.desktop
     for launcher in "$(user_data_dir)/$relative" "/usr/local/share/$relative"; do
         if [ -f "$launcher" ] && ! grep -Fxq 'Exec=/usr/bin/ar4ycommander' "$launcher"; then

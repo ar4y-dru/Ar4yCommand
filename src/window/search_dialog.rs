@@ -85,6 +85,7 @@ fn quantity(value: &str, units: &[(&str, u64)]) -> Result<Option<u64>, ()> {
 
 struct Form {
     fields: [gtk::Entry; 10],
+    label: gtk::Entry,
     flags: [gtk::CheckButton; 10],
     name_mode: gtk::DropDown,
     encoding: gtk::DropDown,
@@ -147,8 +148,16 @@ impl Form {
         let flags = FLAGS.map(|label| gtk::CheckButton::with_label(crate::tr!(label)));
         flags[SELECTED_ONLY].set_sensitive(selected);
         flags[INCLUDE_HIDDEN].set_active(hidden);
+        let label = gtk::Entry::builder()
+            .placeholder_text("#RRGGBB")
+            .max_length(7)
+            .build();
+        label.update_property(&[gtk::accessible::Property::Label(crate::tr!(
+            "Цветовая метка"
+        ))]);
         Self {
             fields,
+            label,
             flags,
             name_mode: gtk::DropDown::from_strings(&[
                 crate::tr!("Текст или одна маска"),
@@ -255,6 +264,15 @@ impl Form {
         if min_size.zip(max_size).is_some_and(|(min, max)| min > max) {
             return Err(crate::tr!("Нижняя граница размера больше верхней.").into());
         }
+        let label_text = self.label.text();
+        let label = if label_text.trim().is_empty() {
+            None
+        } else {
+            Some(
+                crate::files::normalize_label(&label_text)
+                    .ok_or_else(|| crate::tr!("Введите цвет в формате #RRGGBB.").to_owned())?,
+            )
+        };
         Ok(Query {
             roots,
             omit_root_directory: !selected_only,
@@ -275,6 +293,7 @@ impl Form {
             until,
             kind: self.kind.selected(),
             property: ObjectProperty::from_index(self.property.selected()),
+            label,
             hidden: check(INCLUDE_HIDDEN),
             readonly: check(8),
             duplicates: if check(9) {
@@ -315,6 +334,7 @@ impl Form {
                 ]
                 .map(|v| v.to_string()),
             )
+            .chain(std::iter::once(self.label.text().to_string()))
             .collect()
     }
 
@@ -342,6 +362,8 @@ impl Form {
         ] {
             selector.set_selected(selected(values.next(), count));
         }
+        self.label
+            .set_text(values.next().map_or("", String::as_str));
     }
 
     fn clear_plugin(&self) {
@@ -363,6 +385,7 @@ impl Form {
         for field in &self.fields[3..] {
             field.set_text("");
         }
+        self.label.set_text("");
         for (index, flag) in self.flags.iter().enumerate() {
             if !matches!(index, SELECTED_ONLY | INCLUDE_HIDDEN) {
                 flag.set_active(false);
@@ -454,6 +477,7 @@ pub(super) fn open(state: &Rc<Commander>) {
     }
     advanced.append(&row(crate::tr!("Тип объекта"), &form.kind));
     advanced.append(&row(crate::tr!("Свойство объекта"), &form.property));
+    advanced.append(&row(crate::tr!("Цветовая метка"), &form.label));
     advanced.append(&form.flags[8]);
     advanced.append(&row(crate::tr!("Группировать по"), &form.duplicates));
     advanced.append(&form.flags[9]);
@@ -476,8 +500,12 @@ pub(super) fn open(state: &Rc<Commander>) {
         Some(&gtk::Label::new(Some(crate::tr!("Шаблоны поиска")))),
     );
     let labels = gtk::StringList::new(&[]);
+    let result_colors = Rc::new(RefCell::new(Vec::<Option<String>>::new()));
     let selection = gtk::MultiSelection::new(Some(labels.clone()));
-    let results = gtk::ListView::new(Some(selection.clone()), Some(result_factory()));
+    let results = gtk::ListView::new(
+        Some(selection.clone()),
+        Some(result_factory(result_colors.clone())),
+    );
     results.update_property(&[gtk::accessible::Property::Label(crate::tr!(
         "Результаты поиска"
     ))]);
@@ -631,6 +659,7 @@ pub(super) fn open(state: &Rc<Commander>) {
             }
         };
         found.take();
+        result_colors.borrow_mut().clear();
         labels.splice(0, labels.n_items(), &[]);
         feed.set_sensitive(false);
         start.set_sensitive(false);
@@ -638,10 +667,11 @@ pub(super) fn open(state: &Rc<Commander>) {
         status.set_text(crate::tr!("Ищу файлы…"));
         let cancel = Arc::new(AtomicBool::new(false));
         running.replace(Some(cancel.clone()));
-        let (weak_dialog, status, labels, found, running, start, stop, feed, folder) = (
+        let (weak_dialog, status, labels, result_colors, found, running, start, stop, feed, folder) = (
             weak_dialog.clone(),
             status.clone(),
             labels.clone(),
+            result_colors.clone(),
             found.clone(),
             running.clone(),
             start.clone(),
@@ -664,7 +694,12 @@ pub(super) fn open(state: &Rc<Commander>) {
                     .iter()
                     .map(|path| path_label(path))
                     .collect::<Vec<_>>();
-                Ok::<_, String>((report, root, labels))
+                let colors = report
+                    .paths
+                    .iter()
+                    .map(|path| crate::files::read_label_path(path))
+                    .collect::<Vec<_>>();
+                Ok::<_, String>((report, root, labels, colors))
             })
             .await;
             running.replace(None);
@@ -677,7 +712,7 @@ pub(super) fn open(state: &Rc<Commander>) {
             start.set_sensitive(true);
             stop.set_sensitive(false);
             match report {
-                Ok(Ok((report, root, text))) => {
+                Ok(Ok((report, root, text, colors))) => {
                     status.set_text(&crate::trf!(
                         "Найдено: {}. Не прочитано: {}.{}{}",
                         report.paths.len(),
@@ -694,6 +729,7 @@ pub(super) fn open(state: &Rc<Commander>) {
                         }
                     ));
                     let strings: Vec<_> = text.iter().map(String::as_str).collect();
+                    *result_colors.borrow_mut() = colors;
                     if !strings.is_empty() {
                         found.replace(Some(Arc::new(SearchResults {
                             root,
@@ -711,23 +747,40 @@ pub(super) fn open(state: &Rc<Commander>) {
     dialog.present();
 }
 
-fn result_factory() -> gtk::SignalListItemFactory {
+fn result_factory(colors: Rc<RefCell<Vec<Option<String>>>>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let marker = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        marker.add_css_class("label-marker");
+        marker.set_halign(gtk::Align::Center);
+        marker.set_valign(gtk::Align::Center);
         let label = gtk::Label::builder()
             .xalign(0.0)
+            .hexpand(true)
             .ellipsize(pango::EllipsizeMode::Middle)
             .margin_top(4)
             .margin_bottom(4)
             .build();
-        item.set_child(Some(&label));
+        row.append(&marker);
+        row.append(&label);
+        item.set_child(Some(&row));
     });
     factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-        let label = item.child().and_downcast::<gtk::Label>().unwrap();
+        let row = item.child().and_downcast::<gtk::Box>().unwrap();
+        let marker = row.first_child().and_downcast::<gtk::Box>().unwrap();
+        let label = row.last_child().and_downcast::<gtk::Label>().unwrap();
         let path = item.item().and_downcast::<gtk::StringObject>().unwrap();
         label.set_text(&path.string());
+        let color = colors
+            .borrow()
+            .get(item.position() as usize)
+            .cloned()
+            .flatten();
+        super::labels::apply_color(&marker, color.as_deref());
+        marker.set_visible(color.is_some());
     });
     factory
 }

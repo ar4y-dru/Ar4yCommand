@@ -15,7 +15,6 @@ enum Target {
     Menu,
     Primary(Action),
     History,
-    Preview,
     Refresh,
     Hidden,
 }
@@ -74,7 +73,7 @@ impl Command {
             Target::Primary(action) => state.actions[Self::primary_index(action)].is_sensitive(),
             Target::Refresh => state.refresh.is_sensitive(),
             Target::Hidden => state.hidden.is_sensitive(),
-            Target::History | Target::Preview => true,
+            Target::History => true,
         }
     }
 
@@ -91,7 +90,6 @@ impl Command {
             }
             Target::Primary(action) => state.action(action),
             Target::History => state.show_job_history(),
-            Target::Preview => state.toggle_inline_preview(),
             Target::Refresh => state.refresh(),
             Target::Hidden => state.toggle_hidden(),
         }
@@ -146,13 +144,6 @@ const COMMANDS: &[Command] = &[
         "shelf add collect",
         Target::Menu,
     ),
-    Command::new(
-        "inline-preview",
-        "Встроенный предпросмотр",
-        "текст изображение inline preview",
-        Target::Preview,
-    )
-    .with_ctrl(gdk::Key::p),
     Command::new(
         "refresh-panels",
         "Обновить обе панели",

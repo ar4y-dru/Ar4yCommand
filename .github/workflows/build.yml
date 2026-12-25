@@ -28,6 +28,7 @@ jobs:
           rustup toolchain install 1.88.0 --profile minimal
           rustup component add rustfmt clippy --toolchain 1.88.0
           rustup default 1.88.0
+          sh packaging/verify-version.sh
           cargo fmt --check
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
@@ -211,9 +212,9 @@ jobs:
             cd /src
             cp -r Cargo.toml Cargo.lock LICENSE Makefile install.sh src data packaging /work/
             cd /work
-            sh install.sh --version v0.2.3 --print-plan | grep -Fx "flatpak com.ar4y.Ar4yCommander-x86_64.flatpak"
+            version=$(sed -n "s/^version = \"\([0-9][0-9.]*\)\"/\1/p" Cargo.toml | head -n 1)
+            sh install.sh --version "v$version" --flatpak --print-plan | grep -Fx "flatpak com.ar4y.Ar4yCommander-x86_64.flatpak"
             if [ "$TEST_DISTRO" = arch ]; then
-              version=$(sed -n "s/^version = \"\([0-9][0-9.]*\)\"/\1/p" Cargo.toml | head -n 1)
               sh install.sh --version "v$version" --print-plan | grep -Fx "arch ar4ycommander-$version-1-x86_64.pkg.tar.zst"
             fi
             sh packaging/verify-distribution.sh "$TEST_DISTRO"
@@ -242,6 +243,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' Cargo.toml | head -n1)
+          sh packaging/verify-version.sh "$GITHUB_REF_NAME"
           test "$GITHUB_REF_NAME" = "v$version"
           git archive --prefix="ar4ycommander-$version/" --format=tar.gz HEAD > "release/ar4ycommander-$version-source.tar.gz"
           cp LICENSE release/LICENSE

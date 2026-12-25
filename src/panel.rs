@@ -140,7 +140,6 @@ fn indices(bits: &gtk::Bitset) -> impl Iterator<Item = u32> + '_ {
 #[derive(Default)]
 struct RowCursor {
     position: Cell<Option<u32>>,
-    changed: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl RowCursor {
@@ -149,11 +148,7 @@ impl RowCursor {
     }
 
     fn set(&self, position: Option<u32>) {
-        if self.position.replace(position) != position {
-            if let Some(changed) = self.changed.borrow().as_ref() {
-                changed();
-            }
-        }
+        self.position.set(position);
     }
 }
 
@@ -173,14 +168,18 @@ type ContextHandler = Box<dyn Fn(Option<u32>, &gtk::Widget, f64, f64)>;
 #[derive(Clone)]
 struct NameCells {
     bound: Rc<RefCell<HashMap<glib::BoxedAnyObject, glib::WeakRef<gtk::Box>>>>,
+    items: Rc<RefCell<HashMap<glib::BoxedAnyObject, glib::WeakRef<gtk::ListItem>>>>,
     compact: Rc<Cell<bool>>,
+    thumbnails: Rc<Cell<bool>>,
 }
 
 impl Default for NameCells {
     fn default() -> Self {
         Self {
             bound: Rc::new(RefCell::new(HashMap::new())),
+            items: Rc::new(RefCell::new(HashMap::new())),
             compact: Rc::new(Cell::new(false)),
+            thumbnails: Rc::new(Cell::new(true)),
         }
     }
 }
@@ -188,13 +187,41 @@ impl Default for NameCells {
 impl NameCells {
     fn apply_compact(&self, compact: bool) {
         self.compact.set(compact);
+        let thumbnails = self.thumbnails.get();
         for cell in self
             .bound
             .borrow()
             .values()
             .filter_map(glib::WeakRef::upgrade)
         {
-            set_row_thumbnail_mode(&cell, compact);
+            set_row_thumbnail_mode(&cell, compact, thumbnails);
+        }
+    }
+
+    fn apply_thumbnails(&self, thumbnails: bool) {
+        self.thumbnails.set(thumbnails);
+        let compact = self.compact.get();
+        let rows: Vec<_> = self
+            .bound
+            .borrow()
+            .iter()
+            .filter_map(|(object, cell)| cell.upgrade().map(|cell| (object.clone(), cell)))
+            .collect();
+        for (object, cell) in rows {
+            set_row_thumbnail_mode(&cell, compact, thumbnails);
+            if !thumbnails || cell.has_css_class("has-thumbnail") {
+                continue;
+            }
+            let item = self
+                .items
+                .borrow()
+                .get(&object)
+                .and_then(glib::WeakRef::upgrade);
+            if let Some(item) = item {
+                if item.item().is_some_and(|current| current == object) {
+                    request_row_thumbnail(&item, &object, &cell, self);
+                }
+            }
         }
     }
 }
@@ -420,6 +447,10 @@ impl Panel {
             self.view.remove_css_class("compact-list");
         }
         self.name_cells.apply_compact(compact);
+    }
+
+    pub fn set_thumbnails(&self, thumbnails: bool) {
+        self.name_cells.apply_thumbnails(thumbnails);
     }
 
     pub fn is_compact(&self) -> bool {
@@ -805,10 +836,6 @@ impl Panel {
                 .any(|child| scroll(&child))
     }
 
-    pub fn connect_cursor_changed(&self, changed: impl Fn() + 'static) {
-        self.cursor.changed.replace(Some(Box::new(changed)));
-    }
-
     pub fn file_list_has_focus(&self) -> bool {
         self.view
             .root()
@@ -1103,19 +1130,19 @@ fn file_row_widgets(cell: &gtk::Box) -> (gtk::Image, gtk::Picture, gtk::Box, gtk
     (icon, thumbnail, marker, label)
 }
 
-fn set_row_thumbnail_mode(cell: &gtk::Box, compact: bool) {
+fn set_row_thumbnail_mode(cell: &gtk::Box, compact: bool, thumbnails: bool) {
     let (icon, thumbnail, _, _) = file_row_widgets(cell);
     let has_thumbnail = cell.has_css_class("has-thumbnail");
-    thumbnail.set_visible(!compact && has_thumbnail);
-    icon.set_visible(compact || !has_thumbnail);
+    thumbnail.set_visible(!compact && thumbnails && has_thumbnail);
+    icon.set_visible(compact || !thumbnails || !has_thumbnail);
 }
 
-fn apply_row_thumbnail(cell: &gtk::Box, texture: &gdk::Texture, compact: bool) {
+fn apply_row_thumbnail(cell: &gtk::Box, texture: &gdk::Texture, compact: bool, thumbnails: bool) {
     let (icon, thumbnail, _, _) = file_row_widgets(cell);
     cell.add_css_class("has-thumbnail");
     thumbnail.set_paintable(Some(texture));
-    thumbnail.set_visible(!compact);
-    icon.set_visible(compact);
+    thumbnail.set_visible(!compact && thumbnails);
+    icon.set_visible(compact || !thumbnails);
 }
 
 fn image_thumbnail_key(entry: &Entry) -> Option<ThumbnailKey> {
@@ -1125,6 +1152,68 @@ fn image_thumbnail_key(entry: &Entry) -> Option<ThumbnailKey> {
     let path = entry.location.local_path()?;
     let identity = entry.identity?;
     crate::preview::is_image_path(path).then(|| (path.to_path_buf(), identity))
+}
+
+fn request_row_thumbnail(
+    item: &gtk::ListItem,
+    object: &glib::BoxedAnyObject,
+    cell: &gtk::Box,
+    cells: &NameCells,
+) {
+    if !cells.thumbnails.get() {
+        return;
+    }
+    let key = {
+        let row = object.borrow::<Row>();
+        row.entry().and_then(image_thumbnail_key)
+    };
+    let Some(key) = key else {
+        return;
+    };
+    let cached = THUMBNAIL_CACHE.with(|cache| cache.borrow().get(&key).cloned());
+    if let Some(cached) = cached {
+        if let Some(texture) = cached {
+            apply_row_thumbnail(cell, &texture, cells.compact.get(), cells.thumbnails.get());
+        }
+        return;
+    }
+
+    let weak_item = item.downgrade();
+    let weak_cell = cell.downgrade();
+    let object = object.clone();
+    let cells = cells.clone();
+    glib::spawn_future_local(async move {
+        let (path, identity) = key.clone();
+        let result =
+            gio::spawn_blocking(move || crate::preview::cached_thumbnail(&path, identity, 128, 96))
+                .await;
+        let texture = result
+            .ok()
+            .and_then(Result::ok)
+            .map(crate::preview::texture);
+        THUMBNAIL_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(key, texture.clone());
+        });
+        let Some(item) = weak_item.upgrade() else {
+            return;
+        };
+        if item.item().is_none_or(|current| current != object) {
+            return;
+        }
+        let Some(cell) = weak_cell.upgrade() else {
+            return;
+        };
+        if !cells.thumbnails.get() {
+            return;
+        }
+        if let Some(texture) = texture {
+            apply_row_thumbnail(&cell, &texture, cells.compact.get(), true);
+        }
+    });
 }
 
 fn attach_icon_selection(
@@ -1299,7 +1388,6 @@ fn name_factory(
     });
     let rows = mouse.clone();
     let bound = cells.clone();
-    let compact = cells.clone();
     factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
@@ -1332,57 +1420,19 @@ fn name_factory(
             crate::window::labels::apply_color(&marker, entry.label.as_deref());
             marker.set_visible(entry.label.is_some());
         }
-        let thumbnail_key = entry.and_then(image_thumbnail_key);
         paint_row(item, &rows);
         drop(row);
         bound
             .bound
             .borrow_mut()
             .insert(object.clone(), cell.downgrade());
-
-        let Some(key) = thumbnail_key else {
-            return;
-        };
-        let cached = THUMBNAIL_CACHE.with(|cache| cache.borrow().get(&key).cloned());
-        if let Some(cached) = cached {
-            if let Some(texture) = cached {
-                apply_row_thumbnail(&cell, &texture, compact.compact.get());
-            }
-            return;
+        bound
+            .items
+            .borrow_mut()
+            .insert(object.clone(), item.downgrade());
+        if bound.thumbnails.get() {
+            request_row_thumbnail(item, &object, &cell, &bound);
         }
-
-        let weak_item = item.downgrade();
-        let weak_cell = cell.downgrade();
-        let compact = compact.clone();
-        glib::spawn_future_local(async move {
-            let (path, identity) = key.clone();
-            let result =
-                gio::spawn_blocking(move || crate::preview::thumbnail(&path, identity, 128, 96))
-                    .await;
-            let texture = result
-                .ok()
-                .and_then(Result::ok)
-                .map(crate::preview::texture);
-            THUMBNAIL_CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                if cache.len() >= 512 {
-                    cache.clear();
-                }
-                cache.insert(key, texture.clone());
-            });
-            let Some(item) = weak_item.upgrade() else {
-                return;
-            };
-            if item.item().is_none_or(|current| current != object) {
-                return;
-            }
-            let Some(cell) = weak_cell.upgrade() else {
-                return;
-            };
-            if let Some(texture) = texture {
-                apply_row_thumbnail(&cell, &texture, compact.compact.get());
-            }
-        });
     });
     let unbound = cells.clone();
     factory.connect_unbind(move |_, item| {
@@ -1392,6 +1442,7 @@ fn name_factory(
             .and_downcast::<glib::BoxedAnyObject>()
         {
             unbound.bound.borrow_mut().remove(&object);
+            unbound.items.borrow_mut().remove(&object);
         }
     });
     factory

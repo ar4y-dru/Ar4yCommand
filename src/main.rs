@@ -27,8 +27,12 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     let settings = settings::Settings::load();
-    let language = settings.language();
-    i18n::set_language(i18n::Language::from_code(&language));
+    let language = settings
+        .explicit_language()
+        .as_deref()
+        .and_then(i18n::Language::from_code)
+        .unwrap_or_else(i18n::system_language);
+    i18n::set_language(language);
     let flags = if settings.get(settings::OptionId::Unique) {
         gio::ApplicationFlags::empty()
     } else {
