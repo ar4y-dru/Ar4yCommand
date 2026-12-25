@@ -7,7 +7,7 @@ use crate::{
 };
 use gtk::{gio, glib, prelude::*};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ffi::OsStr,
     io,
     path::{Path, PathBuf},
@@ -437,19 +437,36 @@ fn install_pinned_menu(button: &gtk::Button, state: &Rc<Commander>, removal: Pin
     popover.set_has_arrow(false);
     let actions = gio::SimpleActionGroup::new();
     let action = gio::SimpleAction::new("remove", None);
-    let weak = Rc::downgrade(state);
+    let pending_removal = Rc::new(Cell::new(false));
+    let pending_for_action = Rc::clone(&pending_removal);
+    let popover_for_action = popover.downgrade();
     action.connect_activate(move |_, _| {
-        if let Some(state) = weak.upgrade() {
-            remove_pinned(&state, &removal);
+        pending_for_action.set(true);
+        if let Some(popover) = popover_for_action.upgrade() {
+            popover.popdown();
         }
     });
     actions.add_action(&action);
     popover.insert_action_group("pinned", Some(&actions));
-    popover.connect_closed(|popover| {
-        let weak = popover.downgrade();
+
+    let weak = Rc::downgrade(state);
+    let removal = removal.clone();
+    popover.connect_closed(move |popover| {
+        let weak_popover = popover.downgrade();
+        let weak_state = weak.clone();
+        let pending_removal = Rc::clone(&pending_removal);
+        let removal = removal.clone();
         glib::idle_add_local_once(move || {
-            if let Some(popover) = weak.upgrade().filter(|popover| popover.parent().is_some()) {
+            if let Some(popover) = weak_popover
+                .upgrade()
+                .filter(|popover| popover.parent().is_some())
+            {
                 popover.unparent();
+            }
+            if pending_removal.replace(false) {
+                if let Some(state) = weak_state.upgrade() {
+                    remove_pinned(&state, &removal);
+                }
             }
         });
     });
