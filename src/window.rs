@@ -32,7 +32,6 @@ mod disk_usage;
 mod file_menu;
 mod file_shelf;
 mod gallery;
-mod inline_preview;
 pub(crate) mod labels;
 mod live_panels;
 mod network_copy;
@@ -435,7 +434,6 @@ struct Commander {
     pause: gtk::Button,
     cancel: gtk::Button,
     active: Cell<usize>,
-    preview: inline_preview::InlinePreview,
     hidden: gtk::ToggleButton,
     refresh: gtk::Button,
     busy: Cell<bool>,
@@ -557,8 +555,7 @@ pub async fn build(app: &gtk::Application) {
         }
         glib::ControlFlow::Break
     });
-    let preview = inline_preview::InlinePreview::new(&split);
-    content.append(&preview.layout);
+    content.append(&split);
 
     let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     strip.set_homogeneous(true);
@@ -659,7 +656,6 @@ pub async fn build(app: &gtk::Application) {
         pause,
         cancel,
         active: Cell::new(0),
-        preview,
         hidden,
         refresh,
         busy: Cell::new(false),
@@ -808,7 +804,6 @@ async fn read_location(
 
 impl Commander {
     fn connect(self: &Rc<Self>, window: &gtk::ApplicationWindow) {
-        inline_preview::connect(self);
         rail::connect(self);
         // The window owns this handler and thereby keeps the controller alive. All other handlers use weak refs.
         let state = self.clone();
@@ -1056,7 +1051,6 @@ impl Commander {
                 self.panes[i].address.select_region(0, -1);
             }
             (K::r | K::R, M::CONTROL_MASK) => self.refresh(),
-            (K::p | K::P, M::CONTROL_MASK) => self.toggle_inline_preview(),
             (K::h | K::H, M::CONTROL_MASK)
                 if self.can_navigate() && self.panes.iter().all(|pane| !pane.loading.get()) =>
             {
@@ -1075,9 +1069,7 @@ impl Commander {
     }
 
     fn set_active(self: &Rc<Self>, i: usize) {
-        if self.active.replace(i) != i {
-            inline_preview::schedule(self, i);
-        }
+        self.active.replace(i);
         for (index, panel) in self.panes.iter().enumerate() {
             panel.set_active(i == index);
         }
@@ -1092,11 +1084,6 @@ impl Commander {
     fn set_status(&self, text: &str) {
         self.status.set_text(text);
         self.status.set_tooltip_text(Some(text));
-    }
-
-    fn toggle_inline_preview(&self) {
-        let toggle = &self.preview.toggle;
-        toggle.set_active(!toggle.is_active());
     }
 
     fn toggle_hidden(&self) {
@@ -1182,7 +1169,6 @@ impl Commander {
 
     fn set_loading(self: &Rc<Self>, i: usize, loading: bool) {
         self.panes[i].loading.set(loading);
-        inline_preview::schedule(self, i);
     }
 
     fn open_place(self: &Rc<Self>, index: usize) {

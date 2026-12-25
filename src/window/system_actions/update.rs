@@ -7,6 +7,212 @@ const LATEST: &str = "https://github.com/ar4y-dru/Ar4yCommand/releases/latest";
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 
 const INSTALLER: &str = include_str!("../../../install.sh");
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::window) struct InstallDiagnostics {
+    pub source: String,
+    pub executable: String,
+    pub conflict: Option<String>,
+    pub path_note: String,
+    pub update_guidance: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct InstallInfo {
+    source: &'static str,
+    executable: PathBuf,
+    conflict: Option<PathBuf>,
+    path_note: String,
+}
+
+fn is_flatpak() -> bool {
+    Path::new("/.flatpak-info").is_file()
+}
+
+fn executable_version(path: &Path) -> Option<String> {
+    let output = Command::new(path).arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .strip_prefix("ar4yCommander ")
+        .map(str::to_owned)
+}
+
+fn install_info_for(
+    exe: &Path,
+    home: &Path,
+    path_var: Option<&OsStr>,
+    flatpak: bool,
+    appimage: Option<&Path>,
+    probe: impl Fn(&Path) -> Option<String>,
+) -> InstallInfo {
+    let exe = if exe.is_absolute() {
+        exe.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|dir| dir.join(exe))
+            .unwrap_or_else(|_| exe.to_path_buf())
+    };
+    let exe_display = exe.display().to_string();
+    let current_version = probe(&exe);
+    let source = if flatpak {
+        "Flatpak"
+    } else if appimage.is_some() {
+        "AppImage"
+    } else if exe == Path::new("/usr/bin/ar4ycommander") {
+        "системный пакет (/usr/bin)"
+    } else if exe == Path::new("/usr/local/bin/ar4ycommander") {
+        "пользовательская копия (/usr/local/bin)"
+    } else if exe == home.join(".local/bin/ar4ycommander") {
+        "пользовательская копия (~/.local/bin)"
+    } else if exe == home.join(".local/opt/ar4ycommander/ar4ycommander") {
+        "пользовательская копия (~/.local/opt)"
+    } else if exe_display.ends_with("/target/release/ar4ycommander")
+        || exe_display.ends_with("/target/debug/ar4ycommander")
+    {
+        "локальная сборка (target)"
+    } else {
+        "запуск из другого пути"
+    };
+
+    let path_candidates: Vec<PathBuf> = path_var
+        .into_iter()
+        .flat_map(|value| {
+            value
+                .to_string_lossy()
+                .split(':')
+                .filter(|entry| !entry.is_empty())
+                .map(|entry| PathBuf::from(entry).join("ar4ycommander"))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let first_path_copy = path_candidates
+        .iter()
+        .find(|candidate| **candidate == exe || probe(candidate).is_some())
+        .cloned();
+    let path_shadowed = first_path_copy
+        .clone()
+        .filter(|candidate| candidate != &exe);
+    let mut fixed: Vec<PathBuf> = Vec::new();
+    for candidate in [
+        PathBuf::from("/usr/bin/ar4ycommander"),
+        PathBuf::from("/usr/local/bin/ar4ycommander"),
+        home.join(".local/bin/ar4ycommander"),
+        home.join(".local/opt/ar4ycommander/ar4ycommander"),
+    ] {
+        if candidate != exe && probe(&candidate).is_some() && !fixed.contains(&candidate) {
+            fixed.push(candidate);
+        }
+    }
+    let path_conflicts: Vec<PathBuf> = path_candidates
+        .iter()
+        .filter(|candidate| **candidate != exe && probe(candidate).is_some())
+        .cloned()
+        .collect();
+    let conflict = fixed
+        .iter()
+        .chain(path_conflicts.iter())
+        .find(|candidate| {
+            let version = probe(candidate);
+            version.is_some() && version != current_version
+        })
+        .cloned()
+        .or_else(|| path_conflicts.first().cloned())
+        .or_else(|| fixed.first().cloned());
+    let path_note = if flatpak {
+        "Flatpak изолирует приложение; системные копии не влияют на запуск.".to_owned()
+    } else if first_path_copy.as_ref().is_some_and(|first| first == &exe) {
+        format!(
+            "В PATH первым находится {}; это текущий запущенный файл.",
+            exe.display()
+        )
+    } else if let Some(shadowed) = path_shadowed {
+        format!(
+            "Команда ar4ycommander в PATH запускает другую копию: {}.",
+            shadowed.display()
+        )
+    } else if let Some(path_var) = path_var {
+        let entries: Vec<_> = path_var
+            .to_string_lossy()
+            .split(':')
+            .map(str::to_owned)
+            .collect();
+        if entries.iter().any(|entry| entry.is_empty() || entry == ".") {
+            "В PATH есть относительный элемент (.). Проверьте, какая копия запускается.".to_owned()
+        } else {
+            "PATH не содержит отдельной копии ar4ycommander.".to_owned()
+        }
+    } else {
+        "PATH не задан.".to_owned()
+    };
+
+    InstallInfo {
+        source,
+        executable: exe,
+        conflict,
+        path_note,
+    }
+}
+
+pub(in crate::window) fn installation_diagnostics() -> InstallDiagnostics {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ar4ycommander"));
+    let home = glib::home_dir();
+    let path_var = std::env::var_os("PATH");
+    let appimage = appimage_path();
+    let info = install_info_for(
+        &exe,
+        &home,
+        path_var.as_deref(),
+        is_flatpak(),
+        appimage.as_deref(),
+        executable_version,
+    );
+    let channel = if is_flatpak() {
+        Channel::Flatpak
+    } else if info.source == "AppImage" {
+        Channel::AppImage
+    } else if info.executable == Path::new("/usr/bin/ar4ycommander") {
+        channel_for_system(&info.executable)
+    } else if info.executable == home.join(".local/bin/ar4ycommander") {
+        Channel::User
+    } else {
+        Channel::Source
+    };
+    let update_guidance = match channel {
+        Channel::Deb
+        | Channel::Rpm
+        | Channel::Suse
+        | Channel::Arch
+        | Channel::User
+        | Channel::AppImage
+        | Channel::Flatpak => channel.method().to_owned(),
+        Channel::Source => format!(
+            "Автоматическое обновление недоступно для пути {}. Откройте страницу релизов GitHub или установите пакет DEB/RPM/pacman/Flatpak.",
+            info.executable.display()
+        ),
+    };
+    InstallDiagnostics {
+        source: info.source.to_owned(),
+        executable: info.executable.display().to_string(),
+        conflict: info.conflict.map(|path| {
+            let version = executable_version(&path)
+                .map(|version| format!(" · версия {version}"))
+                .unwrap_or_default();
+            format!("{}{}", path.display(), version)
+        }),
+        path_note: info.path_note,
+        update_guidance,
+    }
+}
+
+fn channel_for_system(exe: &Path) -> Channel {
+    if exe != Path::new("/usr/bin/ar4ycommander") {
+        return Channel::Source;
+    }
+    Channel::installed("v999.0.0")
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Channel {
     Deb,
@@ -653,6 +859,78 @@ mod tests {
             assert!(release_tag(&format!("{REPO}/releases/tag/{value}")).is_none());
         }
         assert!(release_tag("https://example.com/releases/tag/v0.2.4").is_none());
+    }
+
+    #[test]
+    fn installation_diagnostics_detect_path_shadowing_and_sources() {
+        let home = Path::new("/home/test");
+        let exe = home.join(".local/bin/ar4ycommander");
+        let path = OsStr::new("/home/test/.local/bin:/usr/local/bin:/usr/bin");
+        let versions = |path: &Path| match path.to_string_lossy().as_ref() {
+            "/home/test/.local/bin/ar4ycommander" => Some("0.3.2".to_owned()),
+            "/usr/local/bin/ar4ycommander" => Some("0.2.14".to_owned()),
+            _ => None,
+        };
+        let info = install_info_for(&exe, home, Some(path), false, None, versions);
+        assert_eq!(info.source, "пользовательская копия (~/.local/bin)");
+        assert!(info.path_note.contains("текущий запущенный файл"));
+        assert_eq!(
+            info.conflict.as_deref(),
+            Some(Path::new("/usr/local/bin/ar4ycommander"))
+        );
+
+        let system = Path::new("/usr/bin/ar4ycommander");
+        let info = install_info_for(
+            system,
+            home,
+            Some(OsStr::new("/home/test/.local/bin:/usr/bin")),
+            false,
+            None,
+            |path| match path.to_string_lossy().as_ref() {
+                "/usr/bin/ar4ycommander" => Some("0.3.2".to_owned()),
+                "/home/test/.local/bin/ar4ycommander" => Some("0.2.14".to_owned()),
+                _ => None,
+            },
+        );
+        assert_eq!(info.source, "системный пакет (/usr/bin)");
+        assert!(info.path_note.contains("другую копию"));
+
+        let appimage = Path::new("/opt/ar4ycommander-0.3.2-x86_64.AppImage");
+        let info = install_info_for(
+            appimage,
+            home,
+            Some(OsStr::new("/usr/bin")),
+            false,
+            Some(appimage),
+            |_| None,
+        );
+        assert_eq!(info.source, "AppImage");
+        let flatpak = install_info_for(
+            Path::new("/app/bin/ar4ycommander"),
+            home,
+            None,
+            true,
+            None,
+            |_| None,
+        );
+        assert_eq!(flatpak.source, "Flatpak");
+        assert!(flatpak.path_note.contains("изолирует"));
+    }
+
+    #[test]
+    fn installation_diagnostics_report_local_build_guidance() {
+        let home = Path::new("/home/test");
+        let exe = Path::new("/workspace/target/release/ar4ycommander");
+        let info = install_info_for(
+            exe,
+            home,
+            Some(OsStr::new("/workspace/target/release:/usr/bin")),
+            false,
+            None,
+            |path| (path == exe).then(|| "0.3.2".to_owned()),
+        );
+        assert_eq!(info.source, "локальная сборка (target)");
+        assert!(info.path_note.contains("текущий запущенный файл"));
     }
 
     #[test]

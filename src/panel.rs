@@ -140,7 +140,6 @@ fn indices(bits: &gtk::Bitset) -> impl Iterator<Item = u32> + '_ {
 #[derive(Default)]
 struct RowCursor {
     position: Cell<Option<u32>>,
-    changed: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl RowCursor {
@@ -149,11 +148,7 @@ impl RowCursor {
     }
 
     fn set(&self, position: Option<u32>) {
-        if self.position.replace(position) != position {
-            if let Some(changed) = self.changed.borrow().as_ref() {
-                changed();
-            }
-        }
+        self.position.set(position);
     }
 }
 
@@ -803,10 +798,6 @@ impl Panel {
         scroll(self.view.upcast_ref())
             || std::iter::successors(self.view.first_child(), |child| child.next_sibling())
                 .any(|child| scroll(&child))
-    }
-
-    pub fn connect_cursor_changed(&self, changed: impl Fn() + 'static) {
-        self.cursor.changed.replace(Some(Box::new(changed)));
     }
 
     pub fn file_list_has_focus(&self) -> bool {

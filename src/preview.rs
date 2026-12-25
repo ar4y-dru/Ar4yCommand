@@ -23,7 +23,11 @@ const THUMBNAIL_SIDE: u32 = 1280;
 pub enum Content {
     Empty,
     Text {
+        // The gallery consumes images only; text previews remain covered by
+        // unit tests and are kept for a future unified viewer.
+        #[allow(dead_code)]
         text: String,
+        #[allow(dead_code)]
         truncated: bool,
     },
     Image {
