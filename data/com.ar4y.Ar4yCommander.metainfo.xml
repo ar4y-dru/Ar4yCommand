@@ -17,12 +17,19 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.10" date="2026-12-30">
+      <description>
+        <p>Apply PR 17 stability and security fixes: bound command and plugin output, limit plugin packages and unpacked data, serialize registry changes, verify the exact installed bytes, cancel long-running commands, reduce panel refresh work, and preserve Tab behavior outside the file list.</p>
+        <p xml:lang="ru">Применены исправления стабильности и безопасности PR 17: ограничены вывод команд и плагинов, размеры пакетов и распакованных данных, изменения реестра сериализованы, SHA-256 и подпись проверяются на устанавливаемых байтах, длительные команды можно отменить, обновление панелей оптимизировано, а Tab корректно работает вне списка файлов.</p>
+      </description>
+    </release>
     <release version="0.3.9" date="2026-12-30">
       <description>
         <p>Apply the 0.3.8 audit fixes: keep terminal shortcuts inside VTE, search archive members separately, cancel searches promptly, keep duplicate groups together, use current shortcut labels, recover from shell-start failures, and compare plugin versions by SemVer precedence.</p>
         <p xml:lang="ru">Применены исправления аудита 0.3.8: клавиши терминала остаются в VTE, архив ищется по отдельным записям, поиск быстро отменяется, группы дубликатов не разделяются, подсказки используют актуальные сочетания, ошибка запуска оболочки корректно закрывает панель, а версии плагинов сравниваются по приоритету SemVer.</p>
       </description>
     </release>
+
     <release version="0.3.8" date="2026-12-30">
       <description>
         <p>Add WCX, WLX, and WFX plugin support: manage all four plugin types, use WCX plugins for archive listing and extraction, and run WLX/WFX plugins in isolated ABI workers. Consolidate shared plugin loading, encoding, worker, and network-validation code and expand regression coverage.</p>

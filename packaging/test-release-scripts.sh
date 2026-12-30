@@ -79,11 +79,11 @@ expect_fail sh "$scripts/verify-checksums.sh" "$release"
 rm "$release/listed-link"
 
 notes="$work/release-notes.md"
-sh "$scripts/render-release-notes.sh" v0.3.9 >"$notes"
-grep -F '# ar4yCommander v0.3.9' "$notes" >/dev/null
+sh "$scripts/render-release-notes.sh" v0.3.10 >"$notes"
+grep -F '# ar4yCommander v0.3.10' "$notes" >/dev/null
 grep -F 'https://raw.githubusercontent.com/ar4y-dru/Ar4yCommand/main/docs/icons/ubuntu.svg' "$notes" >/dev/null
-grep -F 'https://github.com/ar4y-dru/Ar4yCommand/releases/download/v0.3.9/ar4ycommander_0.3.9_amd64.deb' "$notes" >/dev/null
-grep -F 'ar4ycommander-0.3.9-1.opensuse.tumbleweed.x86_64.rpm' "$notes" >/dev/null
+grep -F 'https://github.com/ar4y-dru/Ar4yCommand/releases/download/v0.3.10/ar4ycommander_0.3.10_amd64.deb' "$notes" >/dev/null
+grep -F 'ar4ycommander-0.3.10-1.opensuse.tumbleweed.x86_64.rpm' "$notes" >/dev/null
 expect_fail sh "$scripts/render-release-notes.sh"
 expect_fail sh "$scripts/render-release-notes.sh" v0.3
 

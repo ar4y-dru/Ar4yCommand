@@ -12,7 +12,7 @@
   <img src="docs/screenshots/hero.png" alt="ar4yCommander — двухпанельный файловый менеджер для Linux">
 </p>
 
-**Новое в v0.3.9** — исправления по аудиту 0.3.9: клавиши внутри встроенного терминала больше не перехватываются файловым менеджером, архивный поиск проверяет записи по отдельности, отмена поиска срабатывает быстрее, группы дубликатов не разделяются лимитом, подсказки следуют переназначенным клавишам, ошибка запуска оболочки корректно закрывает панель, а версии плагинов сравниваются по SemVer.
+**Новое в v0.3.10** — исправления PR №17: ограничены вывод внешних команд и ответы плагинов, размеры пакетов и распакованных данных, изменения реестра плагинов сериализованы, SHA-256 и подпись проверяются на тех же байтах, которые устанавливаются, длительную команду можно отменить, обновление панелей и сортировка кэша ускорены, а Tab больше не перехватывается вне списка файлов.
 
 ### Скриншоты
 
@@ -62,17 +62,17 @@
 
 | Пакет | Дистрибутивы | Архитектура |
 | --- | --- | --- |
-| <img src="docs/icons/ubuntu.svg" width="20" height="20" alt="Ubuntu" title="Ubuntu"> <img src="docs/icons/linuxmint.svg" width="20" height="20" alt="Linux Mint" title="Linux Mint"> <img src="docs/icons/debian.svg" width="20" height="20" alt="Debian" title="Debian"> <img src="docs/icons/popos.svg" width="20" height="20" alt="Pop!_OS" title="Pop!_OS"> <img src="docs/icons/zorin.svg" width="20" height="20" alt="Zorin OS" title="Zorin OS"> **DEB · Ubuntu 24.04 / Debian 13**<br>`ar4ycommander_0.3.9_amd64.deb`<br>`ar4ycommander_0.3.9_arm64.deb` | Ubuntu 24.04, Linux Mint 22.x, Debian 13, LMDE 7, Pop!_OS 24.04, Zorin OS 18.x | x86-64, ARM64 |
-| <img src="docs/icons/debian.svg" width="20" height="20" alt="Debian" title="Debian"> <img src="docs/icons/ubuntu.svg" width="20" height="20" alt="Ubuntu" title="Ubuntu"> <img src="docs/icons/linuxmint.svg" width="20" height="20" alt="Linux Mint" title="Linux Mint"> **DEB · Debian 12 ABI**<br>`ar4ycommander_0.3.9_debian12_amd64.deb`<br>`ar4ycommander_0.3.9_debian12_arm64.deb` | Debian 12, Ubuntu 22.04, Linux Mint 21.x, LMDE 6 | x86-64, ARM64 |
-| <img src="docs/icons/fedora.svg" width="20" height="20" alt="Fedora" title="Fedora"> **RPM · Fedora 44**<br>`ar4ycommander-0.3.9-1.fc44.x86_64.rpm`<br>`ar4ycommander-0.3.9-1.fc44.aarch64.rpm` | Fedora 44 | x86-64, ARM64 |
-| <img src="docs/icons/opensuse.svg" width="20" height="20" alt="openSUSE" title="openSUSE"> **RPM · openSUSE Leap 16**<br>`ar4ycommander-0.3.9-1.opensuse.leap.x86_64.rpm` | openSUSE Leap 16.0 | x86-64 |
-| <img src="docs/icons/opensuse.svg" width="20" height="20" alt="openSUSE" title="openSUSE"> **RPM · openSUSE Tumbleweed**<br>`ar4ycommander-0.3.9-1.opensuse.tumbleweed.x86_64.rpm` | openSUSE Tumbleweed | x86-64 |
-| <img src="docs/icons/archlinux.svg" width="20" height="20" alt="Arch Linux" title="Arch Linux"> <img src="docs/icons/manjaro.svg" width="20" height="20" alt="Manjaro" title="Manjaro"> <img src="docs/icons/endeavouros.svg" width="20" height="20" alt="EndeavourOS" title="EndeavourOS"> <img src="docs/icons/cachyos.svg" width="20" height="20" alt="CachyOS" title="CachyOS"> **Pacman**<br>`ar4ycommander-0.3.9-1-x86_64.pkg.tar.zst` | Arch Linux, Manjaro, EndeavourOS, CachyOS | x86-64 |
+| <img src="docs/icons/ubuntu.svg" width="20" height="20" alt="Ubuntu" title="Ubuntu"> <img src="docs/icons/linuxmint.svg" width="20" height="20" alt="Linux Mint" title="Linux Mint"> <img src="docs/icons/debian.svg" width="20" height="20" alt="Debian" title="Debian"> <img src="docs/icons/popos.svg" width="20" height="20" alt="Pop!_OS" title="Pop!_OS"> <img src="docs/icons/zorin.svg" width="20" height="20" alt="Zorin OS" title="Zorin OS"> **DEB · Ubuntu 24.04 / Debian 13**<br>`ar4ycommander_0.3.10_amd64.deb`<br>`ar4ycommander_0.3.10_arm64.deb` | Ubuntu 24.04, Linux Mint 22.x, Debian 13, LMDE 7, Pop!_OS 24.04, Zorin OS 18.x | x86-64, ARM64 |
+| <img src="docs/icons/debian.svg" width="20" height="20" alt="Debian" title="Debian"> <img src="docs/icons/ubuntu.svg" width="20" height="20" alt="Ubuntu" title="Ubuntu"> <img src="docs/icons/linuxmint.svg" width="20" height="20" alt="Linux Mint" title="Linux Mint"> **DEB · Debian 12 ABI**<br>`ar4ycommander_0.3.10_debian12_amd64.deb`<br>`ar4ycommander_0.3.10_debian12_arm64.deb` | Debian 12, Ubuntu 22.04, Linux Mint 21.x, LMDE 6 | x86-64, ARM64 |
+| <img src="docs/icons/fedora.svg" width="20" height="20" alt="Fedora" title="Fedora"> **RPM · Fedora 44**<br>`ar4ycommander-0.3.10-1.fc44.x86_64.rpm`<br>`ar4ycommander-0.3.10-1.fc44.aarch64.rpm` | Fedora 44 | x86-64, ARM64 |
+| <img src="docs/icons/opensuse.svg" width="20" height="20" alt="openSUSE" title="openSUSE"> **RPM · openSUSE Leap 16**<br>`ar4ycommander-0.3.10-1.opensuse.leap.x86_64.rpm` | openSUSE Leap 16.0 | x86-64 |
+| <img src="docs/icons/opensuse.svg" width="20" height="20" alt="openSUSE" title="openSUSE"> **RPM · openSUSE Tumbleweed**<br>`ar4ycommander-0.3.10-1.opensuse.tumbleweed.x86_64.rpm` | openSUSE Tumbleweed | x86-64 |
+| <img src="docs/icons/archlinux.svg" width="20" height="20" alt="Arch Linux" title="Arch Linux"> <img src="docs/icons/manjaro.svg" width="20" height="20" alt="Manjaro" title="Manjaro"> <img src="docs/icons/endeavouros.svg" width="20" height="20" alt="EndeavourOS" title="EndeavourOS"> <img src="docs/icons/cachyos.svg" width="20" height="20" alt="CachyOS" title="CachyOS"> **Pacman**<br>`ar4ycommander-0.3.10-1-x86_64.pkg.tar.zst` | Arch Linux, Manjaro, EndeavourOS, CachyOS | x86-64 |
 | <img src="docs/icons/flatpak.svg" width="20" height="20" alt="Flatpak" title="Flatpak"> <img src="docs/icons/linux.svg" width="20" height="20" alt="Linux" title="Linux"> **Flatpak bundle**<br>`com.ar4y.Ar4yCommander-x86_64.flatpak`<br>`com.ar4y.Ar4yCommander-aarch64.flatpak` | Дистрибутивы с Flatpak | x86-64, ARM64 |
-| <img src="docs/icons/appimage.svg" width="20" height="20" alt="AppImage" title="AppImage"> <img src="docs/icons/linux.svg" width="20" height="20" alt="Linux" title="Linux"> **AppImage**<br>`ar4ycommander-0.3.9-x86_64.AppImage`<br>`ar4ycommander-0.3.9-aarch64.AppImage` | Дистрибутивы с FUSE или `--appimage-extract-and-run` | x86-64, ARM64 |
+| <img src="docs/icons/appimage.svg" width="20" height="20" alt="AppImage" title="AppImage"> <img src="docs/icons/linux.svg" width="20" height="20" alt="Linux" title="Linux"> **AppImage**<br>`ar4ycommander-0.3.10-x86_64.AppImage`<br>`ar4ycommander-0.3.10-aarch64.AppImage` | Дистрибутивы с FUSE или `--appimage-extract-and-run` | x86-64, ARM64 |
 | <img src="docs/icons/linux.svg" width="20" height="20" alt="Linux" title="Linux"> **Linux binary**<br>`ar4ycommander-linux-x86_64` и `.tar.gz`<br>`ar4ycommander-linux-aarch64` и `.tar.gz` | Независимый исполняемый файл и архив | x86-64, ARM64 |
 | <img src="docs/icons/debian.svg" width="20" height="20" alt="Debian" title="Debian"> <img src="docs/icons/linux.svg" width="20" height="20" alt="Linux" title="Linux"> **Portable binary · Debian 12 ABI**<br>`ar4ycommander-debian12-x86_64.tar.gz`<br>`ar4ycommander-debian12-aarch64.tar.gz` | Системы с библиотеками Debian 12 | x86-64, ARM64 |
-| <img src="docs/icons/linux.svg" width="20" height="20" alt="Linux" title="Linux"> **Source archive**<br>`ar4ycommander-0.3.9-source.tar.gz` | Сборка из исходников | Любая |
+| <img src="docs/icons/linux.svg" width="20" height="20" alt="Linux" title="Linux"> **Source archive**<br>`ar4ycommander-0.3.10-source.tar.gz` | Сборка из исходников | Любая |
 
 ### ⚡ Установочный скрипт
 
@@ -99,7 +99,7 @@
 | Manjaro, EndeavourOS и CachyOS | Пакет Arch | Проверяется выбор пакета по os-release |
 | Другие дистрибутивы | Flatpak при наличии совместимой среды выполнения | Установка Flatpak на Ubuntu, проверка ярлыка, запуск на X11 и Wayland |
 
-Чтобы увидеть выбранный пакет без установки, выполните `sh install.sh --version v0.3.9 --print-plan`. Флаг `--flatpak` выбирает Flatpak принудительно, `--download-only` сохраняет проверенный пакет в текущую папку. Для определения последней версии без `--version` нужен `curl`.
+Чтобы увидеть выбранный пакет без установки, выполните `sh install.sh --version v0.3.10 --print-plan`. Флаг `--flatpak` выбирает Flatpak принудительно, `--download-only` сохраняет проверенный пакет в текущую папку. Для определения последней версии без `--version` нужен `curl`.
 
 ### Обновление из приложения
 
@@ -118,28 +118,28 @@
 ### AppImage без установки Flatpak
 
 ```sh
-sh install.sh --appimage --version v0.3.9
-./ar4ycommander-0.3.9-$(uname -m).AppImage
+sh install.sh --appimage --version v0.3.10
+./ar4ycommander-0.3.10-$(uname -m).AppImage
 ```
 
 Скрипт сохраняет исполняемый файл в текущую папку без изменения системы и создания ярлыка. Поддерживаются x86_64 и aarch64. Образ собран на Debian 12 и использует системные GTK 4, libsecret и библиотеки X11. Для сетевых папок нужен GVfs с соответствующими модулями. Если FUSE недоступен, добавьте аргумент `--appimage-extract-and-run`. Для сборки после `make build` нужны curl и squashfs-tools. Запустите `sh packaging/build-appimage.sh`.
 
 ### Debian и Ubuntu: пакет `.deb`
 
-Для Ubuntu 24.04 и Linux Mint 22.x x86-64 возьмите пакет `ar4ycommander_0.3.9_amd64.deb` из релиза. Для Debian 12 x86-64 используется вариант `ar4ycommander_0.3.9_debian12_amd64.deb`. Для Ubuntu 24.04 и Debian 12 на ARM64 выберите соответствующий пакет с окончанием `_arm64.deb`.
+Для Ubuntu 24.04 и Linux Mint 22.x x86-64 возьмите пакет `ar4ycommander_0.3.10_amd64.deb` из релиза. Для Debian 12 x86-64 используется вариант `ar4ycommander_0.3.10_debian12_amd64.deb`. Для Ubuntu 24.04 и Debian 12 на ARM64 выберите соответствующий пакет с окончанием `_arm64.deb`.
 
 ```sh
-sudo apt install ./ar4ycommander_0.3.9_amd64.deb
+sudo apt install ./ar4ycommander_0.3.10_amd64.deb
 ```
 
 Установка и запуск проверены на Debian 12 и Ubuntu 24.04. Удаление: `sudo apt remove ar4ycommander`. Нативный пакет видит обычный `/` и работает с правами вошедшего пользователя.
 
 ### Arch Linux: пакет pacman
 
-На Arch Linux x86-64 скачайте `ar4ycommander-0.3.9-1-x86_64.pkg.tar.zst`. Для установки или обновления выполните:
+На Arch Linux x86-64 скачайте `ar4ycommander-0.3.10-1-x86_64.pkg.tar.zst`. Для установки или обновления выполните:
 
 ```sh
-sudo pacman -U ./ar4ycommander-0.3.9-1-x86_64.pkg.tar.zst
+sudo pacman -U ./ar4ycommander-0.3.10-1-x86_64.pkg.tar.zst
 ```
 
 На Arch ARM установочный скрипт выбирает Flatpak.
@@ -175,7 +175,7 @@ Flatpak-версии нужен доступ на чтение и запись �
 Затем скачайте исходники релиза и соберите приложение от обычного пользователя. Чтобы проверить ещё не опубликованные функции, выполняйте `make build` в рабочей копии вместо клонирования тега.
 
 ```sh
-git clone --branch v0.3.9 --single-branch https://github.com/ar4y-dru/Ar4yCommand.git
+git clone --branch v0.3.10 --single-branch https://github.com/ar4y-dru/Ar4yCommand.git
 cd Ar4yCommand
 make build
 ./target/release/ar4ycommander
