@@ -377,7 +377,31 @@ impl Index {
         progress: &mut files::CopyProgress<'_>,
         record_stage: Option<&files::StageRecorder<'_>>,
     ) -> io::Result<tempfile::TempDir> {
+        self.stage_limited(
+            member,
+            directory,
+            cancel,
+            progress,
+            record_stage,
+            MAX_EXPANDED,
+        )
+    }
+
+    fn stage_limited(
+        &self,
+        member: &Path,
+        directory: &Path,
+        cancel: &dyn Fn() -> bool,
+        progress: &mut files::CopyProgress<'_>,
+        record_stage: Option<&files::StageRecorder<'_>>,
+        max_expanded: u64,
+    ) -> io::Result<tempfile::TempDir> {
         if let Backend::Wcx(plugin) = &self.backend {
+            if max_expanded != MAX_EXPANDED {
+                return Err(invalid(crate::tr!(
+                    "Архив превышает допустимый размер распаковки."
+                )));
+            }
             return self.stage_wcx(plugin, member, directory, cancel, record_stage);
         }
         let all = member.as_os_str().is_empty();
@@ -392,7 +416,7 @@ impl Index {
                 }
             };
         if self.gzip_checked.get().is_none() {
-            verify_gzip(&self.path, self.identity, cancel)?;
+            verify_gzip(&self.path, self.identity, cancel, max_expanded)?;
             let _ = self.gzip_checked.set(());
         }
         let private = files::staging_dir(directory, ".ar4y-extract-", record_stage)?;
@@ -456,7 +480,7 @@ impl Index {
                 &mut reader,
                 &mut output,
                 header.size,
-                MAX_EXPANDED - extracted,
+                max_expanded - extracted,
                 cancel,
                 |written| {
                     progress(name, written, header.size.unwrap_or(0));
@@ -662,7 +686,12 @@ pub(crate) fn matches_content(
     Ok(found)
 }
 
-fn verify_gzip(path: &Path, identity: FileIdentity, cancel: &dyn Fn() -> bool) -> io::Result<()> {
+fn verify_gzip(
+    path: &Path,
+    identity: FileIdentity,
+    cancel: &dyn Fn() -> bool,
+    max_expanded: u64,
+) -> io::Result<()> {
     let file = regular(path)?;
     same_file(&file, identity)?;
     let mut input = BufReader::new(file);
@@ -673,7 +702,7 @@ fn verify_gzip(path: &Path, identity: FileIdentity, cancel: &dyn Fn() -> bool) -
             &mut flate2::bufread::MultiGzDecoder::new(&mut input),
             &mut io::sink(),
             None,
-            MAX_EXPANDED,
+            max_expanded,
             cancel,
             |_| (),
         )
@@ -699,7 +728,7 @@ pub fn verify(path: &Path, identity: FileIdentity) -> io::Result<()> {
         identity.verify(path)?;
         return Ok(());
     }
-    verify_gzip(path, identity, &|| false)?;
+    verify_gzip(path, identity, &|| false, MAX_EXPANDED)?;
     let api = Library::open()?;
     let mut reader = open_reader(&api, path, identity)?;
     let mut total = 0;
@@ -726,14 +755,31 @@ pub fn verify(path: &Path, identity: FileIdentity) -> io::Result<()> {
 }
 
 pub fn extract(path: &Path, identity: FileIdentity, target: &Path) -> io::Result<()> {
+    extract_limited(path, identity, target, MAX_EXPANDED)
+}
+
+pub(crate) fn extract_limited(
+    path: &Path,
+    identity: FileIdentity,
+    target: &Path,
+    max_expanded: u64,
+) -> io::Result<()> {
     let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let directory = DirectoryIdentity::from_path(parent)?;
-    let stage = Index::open(path.to_owned(), identity)?.stage(
+    if max_expanded != MAX_EXPANDED {
+        verify_gzip(path, identity, &|| false, max_expanded)?;
+    }
+    let index = Index::open(path.to_owned(), identity)?;
+    if max_expanded != MAX_EXPANDED {
+        let _ = index.gzip_checked.set(());
+    }
+    let stage = index.stage_limited(
         Path::new(""),
         parent,
         &|| false,
         &mut |_, _, _| (),
         None,
+        max_expanded,
     )?;
     directory.verify(parent)?;
     files::publish(&stage.path().join("item"), target)

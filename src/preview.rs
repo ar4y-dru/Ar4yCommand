@@ -99,8 +99,16 @@ fn cached_thumbnail_in(
     }
     let key = thumbnail_cache_key(path, expected, &metadata, width, height);
     let cache_path = dir.join(format!("{key}.png"));
-    if let Ok(bytes) = fs::read(&cache_path) {
-        if let Some(pixels) = decode_cached_thumbnail(&bytes, width, height) {
+    let cached = (|| -> io::Result<Vec<u8>> {
+        let file = crate::file_commands::regular(&cache_path)?;
+        let mut bytes = Vec::new();
+        file.take(IMAGE_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })();
+    if let Ok(bytes) = cached {
+        if bytes.len() <= IMAGE_LIMIT
+            && let Some(pixels) = decode_cached_thumbnail(&bytes, width, height)
+        {
             // The file may have changed while the cache entry was being read.
             if expected.verify(path).is_err() {
                 return Err(Error::Changed);
@@ -194,9 +202,14 @@ fn enforce_cache_limit(dir: &Path, max_bytes: u64, max_files: usize) -> io::Resu
             metadata.len(),
         ));
     }
-    files.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
     let mut count = files.len();
-    let mut bytes: u64 = files.iter().map(|(_, _, size)| *size).sum();
+    let mut bytes = files
+        .iter()
+        .fold(0u64, |total, (_, _, size)| total.saturating_add(*size));
+    if count <= max_files && bytes <= max_bytes {
+        return Ok(());
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
     for (_, path, size) in files {
         if count <= max_files && bytes <= max_bytes {
             break;

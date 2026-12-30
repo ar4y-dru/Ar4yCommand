@@ -218,6 +218,7 @@ pub fn scan_within(path: &Path, show_hidden: bool, anchor: Option<&Path>) -> io:
         rows.push((
             sort_key,
             Entry {
+                label: read_label_path(&item_path),
                 location: Location::Local(item_path),
                 name: label,
                 kind,
@@ -225,7 +226,6 @@ pub fn scan_within(path: &Path, show_hidden: bool, anchor: Option<&Path>) -> io:
                 modified: metadata.modified().ok(),
                 identity: Some(FileIdentity::from_metadata(&metadata)),
                 remote_identity: None,
-                label: read_label_path(&item.path()),
             },
         ));
     }

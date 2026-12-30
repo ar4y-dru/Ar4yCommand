@@ -1,6 +1,6 @@
 use std::{
     ffi::OsString,
-    fs,
+    io::Read,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -62,7 +62,21 @@ pub(crate) fn run_worker<T>(
             }
         }
     };
-    let data = fs::read_to_string(&result_path).unwrap_or_default();
+    // A WCX listing can contain 32 MiB of names; JSON escaping can
+    // expand them sixfold. Bound the reply even for a broken worker.
+    const MAX_REPLY: u64 = 256 * 1024 * 1024;
+    let data = match crate::file_commands::regular(&result_path) {
+        Ok(file) => {
+            let mut data = String::new();
+            if file.take(MAX_REPLY + 1).read_to_string(&mut data).is_err()
+                || data.len() as u64 > MAX_REPLY
+            {
+                return Err(messages.invalid_response.to_owned());
+            }
+            data
+        }
+        Err(_) => String::new(),
+    };
     let (kind, value) = data.split_once('\n').unwrap_or((data.as_str(), ""));
     match (kind, status.success()) {
         ("ok", true) => parse(value),

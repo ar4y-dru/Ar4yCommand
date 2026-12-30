@@ -646,12 +646,7 @@ fn scan_images(folder: &Path, show_hidden: bool) -> io::Result<Vec<GalleryItem>>
             label: files::read_label_path(&path),
         });
     }
-    items.sort_unstable_by(|left, right| {
-        left.name
-            .to_lowercase()
-            .cmp(&right.name.to_lowercase())
-            .then_with(|| left.path.cmp(&right.path))
-    });
+    items.sort_by_cached_key(|item| (item.name.to_lowercase(), item.path.clone()));
     Ok(items)
 }
 

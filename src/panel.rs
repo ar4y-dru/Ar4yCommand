@@ -47,14 +47,14 @@ pub struct Panel {
 
 enum Row {
     Parent,
-    File(Rc<Entry>),
+    File(Rc<Entry>, String),
 }
 
 impl Row {
     fn entry(&self) -> Option<&Entry> {
         match self {
             Self::Parent => None,
-            Self::File(entry) => Some(entry),
+            Self::File(entry, _) => Some(entry),
         }
     }
 
@@ -74,7 +74,7 @@ struct StoredRow {
 impl StoredRow {
     fn new(entry: Entry) -> Self {
         let entry = Rc::new(entry);
-        let object = glib::BoxedAnyObject::new(Row::File(entry.clone()));
+        let object = glib::BoxedAnyObject::new(Row::File(entry.clone(), entry.name.to_lowercase()));
         Self { entry, object }
     }
 }
@@ -275,10 +275,9 @@ impl Panel {
         let query = filter_query.clone();
         let filter = gtk::CustomFilter::new(move |item| {
             item.downcast_ref::<glib::BoxedAnyObject>()
-                .is_some_and(|item| {
-                    item.borrow::<Row>().entry().is_none_or(|entry| {
-                        entry.name.to_lowercase().contains(query.borrow().as_str())
-                    })
+                .is_some_and(|item| match &*item.borrow::<Row>() {
+                    Row::Parent => true,
+                    Row::File(_, name) => name.contains(query.borrow().as_str()),
                 })
         });
         let filtered = gtk::FilterListModel::new(Some(store.clone()), None::<gtk::Filter>);
@@ -361,8 +360,21 @@ impl Panel {
         let model = filtered.downgrade();
         filter_entry.connect_changed(move |entry| {
             let next = entry.text().to_lowercase();
+            let change = {
+                let previous = query.borrow();
+                if next == *previous {
+                    return;
+                }
+                if next.contains(previous.as_str()) {
+                    gtk::FilterChange::MoreStrict
+                } else if previous.contains(next.as_str()) {
+                    gtk::FilterChange::LessStrict
+                } else {
+                    gtk::FilterChange::Different
+                }
+            };
+            let empty = next.is_empty();
             let previous = query.replace(next);
-            let empty = query.borrow().is_empty();
             marks.marked.borrow_mut().clear();
             current.set(None);
             if let Some(model) = model.upgrade() {
@@ -371,7 +383,7 @@ impl Panel {
                 } else if previous.is_empty() {
                     model.set_filter(Some(&filter));
                 } else {
-                    filter.changed(gtk::FilterChange::Different);
+                    filter.changed(change);
                 }
             }
         });

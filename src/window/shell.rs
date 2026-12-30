@@ -17,7 +17,7 @@ use crate::{
 };
 
 pub async fn build(app: &gtk::Application) {
-    let loaded = gio::spawn_blocking(|| {
+    let loading = gio::spawn_blocking(|| {
         let (store, mut queue) = copy_queue::Store::open()?;
         let restore_warning = store.restore_active(&mut queue).err().map(|error| {
             crate::trf!(
@@ -29,9 +29,12 @@ pub async fn build(app: &gtk::Application) {
             recovery::read_notes(&store.recovery(), store.active_id().as_deref());
         let warning = restore_warning.or(warning);
         Ok::<_, io::Error>((store, queue, notes, warning))
-    })
-    .await
-    .unwrap_or_else(|_| {
+    });
+    let panes = [
+        Panel::new(crate::tr!("Левая панель")),
+        Panel::new(crate::tr!("Правая панель")),
+    ];
+    let loaded = loading.await.unwrap_or_else(|_| {
         Err(io::Error::other(crate::tr!(
             "Сбой фонового чтения очереди."
         )))
@@ -74,10 +77,6 @@ pub async fn build(app: &gtk::Application) {
     header.pack_end(&hidden);
     window.set_titlebar(Some(&header));
 
-    let panes = [
-        Panel::new(crate::tr!("Левая панель")),
-        Panel::new(crate::tr!("Правая панель")),
-    ];
     let home = glib::home_dir();
     let destinations = Place::ALL.map(|place| place.location(&home));
     let rail = rail::Rail::new(window.upcast_ref());

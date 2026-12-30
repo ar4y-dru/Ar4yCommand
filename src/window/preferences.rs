@@ -1,10 +1,15 @@
 use std::{
     cell::{Cell, Ref, RefCell},
     collections::VecDeque,
-    io::{Read, Seek},
+    io::Read,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use super::{Commander, LoadIntent, workspaces};
@@ -1229,32 +1234,99 @@ fn run_command(state: &Rc<Commander>, entry: &gtk::Entry) {
     entry.set_text("");
     state.update_buttons();
     state.set_status(crate::tr!("Выполняется команда…"));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancelled.clone();
+    let cancel_flag = cancelled.clone();
+    state.cancel.set_sensitive(true);
+    state.cancel.set_visible(true);
+    let cancel_handler = state.cancel.connect_clicked(move |button| {
+        cancel_flag.store(true, Ordering::Relaxed);
+        button.set_sensitive(false);
+    });
     let weak = Rc::downgrade(state);
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(
             move || -> std::io::Result<(std::process::ExitStatus, String)> {
-                let mut output = tempfile::tempfile()?;
-                let status = Command::new(program)
+                const OUTPUT_LIMIT: usize = 128 * 1024;
+                // Drain both streams while retaining only the displayed prefix.
+                let (mut output, writer) = UnixStream::pair()?;
+                output.set_nonblocking(true)?;
+                let stderr = writer.try_clone()?;
+                let mut child = Command::new(program)
                     .args(args)
                     .current_dir(directory)
                     .stdin(Stdio::null())
-                    .stdout(output.try_clone()?)
-                    .stderr(output.try_clone()?)
-                    .status()?;
-                output.rewind()?;
-                let mut bytes = Vec::new();
-                output.take(128 * 1024).read_to_end(&mut bytes)?;
-                Ok((status, String::from_utf8_lossy(&bytes).replace('\0', "�")))
+                    .stdout(Stdio::from(OwnedFd::from(writer)))
+                    .stderr(Stdio::from(OwnedFd::from(stderr)))
+                    .spawn()?;
+                let result = (|| -> std::io::Result<_> {
+                    let mut bytes = Vec::new();
+                    let mut buffer = [0; 8192];
+                    let mut truncated = false;
+                    let mut exited = None;
+                    loop {
+                        if worker_cancel.load(Ordering::Relaxed) {
+                            return Err(std::io::ErrorKind::Interrupted.into());
+                        }
+                        match output.read(&mut buffer) {
+                            Ok(0) => {
+                                if let Some(status) = exited {
+                                    break Ok((status, bytes, truncated));
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                            Ok(count) => {
+                                let keep = count.min(OUTPUT_LIMIT - bytes.len());
+                                bytes.extend_from_slice(&buffer[..keep]);
+                                truncated |= keep < count;
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                                continue;
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                if let Some(status) = exited {
+                                    break Ok((status, bytes, truncated));
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                            Err(error) => break Err(error),
+                        }
+                        if exited.is_none() {
+                            exited = child.try_wait()?;
+                        }
+                        // Descendants may keep the inherited socket open.
+                        if let Some(status) = exited
+                            && truncated
+                        {
+                            break Ok((status, bytes, true));
+                        }
+                    }
+                })();
+                if result.is_err() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                let (status, bytes, truncated) = result?;
+                let mut text = String::from_utf8_lossy(&bytes).replace('\0', "�");
+                if truncated {
+                    text.push_str(crate::tr!("\n… Показаны первые 128 КиБ.\n"));
+                }
+                Ok((status, text))
             },
         )
         .await;
         let Some(state) = weak.upgrade() else {
             return;
         };
+        state.cancel.disconnect(cancel_handler);
+        state.cancel.set_visible(false);
         state.busy.set(false);
         state.update_buttons();
         state.refresh();
         match result {
+            _ if cancelled.load(Ordering::Relaxed) => {
+                state.set_status(crate::tr!("Команда прервалась."))
+            }
             Ok(Ok((status, output))) => {
                 state.set_status(if status.success() {
                     crate::tr!("Команда выполнена.")

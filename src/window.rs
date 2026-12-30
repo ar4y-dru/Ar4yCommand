@@ -432,7 +432,9 @@ impl Commander {
                 }
             }
             (K::f | K::F, M::CONTROL_MASK) => self.panes[i].focus_filter(),
-            (K::Tab, mask) if mask.is_empty() => self.focus_pane(1 - i),
+            (K::Tab, mask) if mask.is_empty() && self.panes[i].file_list_has_focus() => {
+                self.focus_pane(1 - i);
+            }
             (K::l | K::L, M::CONTROL_MASK) => {
                 self.panes[i].address.grab_focus();
                 self.panes[i].address.select_region(0, -1);

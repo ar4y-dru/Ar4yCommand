@@ -59,7 +59,7 @@ row.palette-destination:selected .dim-label { opacity: 1; }
 .file-list .file-name-cell { padding: 3px 6px; }
 .file-list.compact-list .file-name-cell { padding-top: 0; padding-bottom: 0; }
 .file-list .file-name-label { font-weight: 500; }
-.file-icon { color: alpha(@theme_fg_color, 0.72); }
+.file-icon { color: inherit; }
 .file-thumbnail {
   border-radius: 8px;
   background-color: alpha(@theme_fg_color, 0.08);

@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
@@ -9,6 +10,7 @@ use std::{
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use gtk::glib;
+use rustix::fs::{FlockOperation, OFlags, flock};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -16,6 +18,7 @@ use crate::files::FileIdentity;
 
 const MAX_CATALOG_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PLUGIN_EXPANDED_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_SCAN_FILES: usize = 4096;
 const MAX_PLUGIN_DEPTH: usize = 8;
 const WDX_EXTENSIONS: [&str; 3] = ["wdx", "so", "lua"];
@@ -537,6 +540,7 @@ fn download(url: &str, destination: &Path, max_bytes: u64) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(test)]
 fn sha256(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|error| {
         crate::trf!(
@@ -716,6 +720,30 @@ fn verify_package_signature(
         })
 }
 
+fn lock_registry(root: &Path) -> Result<fs::File, String> {
+    let result = (|| -> io::Result<fs::File> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+            .open(root.join(".registry.lock"))?;
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+        Ok(file)
+    })();
+    result.map_err(|error| {
+        crate::trf!(
+            "Не удалось подготовить реестр плагинов: {error}",
+            error = error
+        )
+    })
+}
+
 pub fn install_from_source(
     plugin: &Plugin,
     source: &str,
@@ -724,6 +752,7 @@ pub fn install_from_source(
 ) -> Result<PathBuf, String> {
     validate_install_policy(plugin, source, allowlist)?;
     let root = plugins_dir()?;
+    let _lock = lock_registry(&root)?;
     install_in(&root, plugin, source, allowlist, trusted_keys)
 }
 
@@ -898,7 +927,25 @@ fn install_package_with(
         package,
         work,
     } = installation;
-    let actual = sha256(package)?;
+    let mut package_bytes = Vec::new();
+    crate::file_commands::regular(package)
+        .and_then(|file| {
+            file.take(MAX_PACKAGE_BYTES + 1)
+                .read_to_end(&mut package_bytes)
+        })
+        .map_err(|error| {
+            crate::trf!(
+                "Не удалось прочитать пакет для проверки подписи: {error}",
+                error = error
+            )
+        })?;
+    if package_bytes.is_empty() || package_bytes.len() as u64 > MAX_PACKAGE_BYTES {
+        return Err(crate::tr!("Загруженный файл пуст или превышает допустимый размер.").into());
+    }
+    let actual: String = Sha256::digest(&package_bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     if !actual.eq_ignore_ascii_case(&plugin.sha256) {
         return Err(crate::trf!(
             "SHA-256 не совпадает. Ожидалось {expected}, получено {actual}. Установка отменена.",
@@ -906,23 +953,22 @@ fn install_package_with(
             actual = actual
         ));
     }
-    let package_bytes = fs::read(package).map_err(|error| {
-        crate::trf!(
-            "Не удалось прочитать пакет для проверки подписи: {error}",
-            error = error
-        )
-    })?;
     verify_package_signature(plugin, &package_bytes, trusted_keys)?;
+    let verified = work.join("verified-package");
+    fs::write(&verified, &package_bytes).map_err(|error| error.to_string())?;
+    drop(package_bytes);
+    let package = verified.as_path();
 
     let final_dir = root.join(&plugin.id);
     let staged_root = if plugin.is_archive() {
         let extracted = work.join("extracted");
-        crate::archive::extract(
+        crate::archive::extract_limited(
             package,
             FileIdentity::from_path(package).map_err(|error| {
                 crate::trf!("Не удалось проверить архив: {error}", error = error)
             })?,
             &extracted,
+            MAX_PLUGIN_EXPANDED_BYTES,
         )
         .map_err(|error| {
             crate::trf!(
@@ -1189,12 +1235,18 @@ fn load_registry(root: &Path) -> Result<PluginRegistry, String> {
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 1024 * 1024 {
         return Err(crate::tr!("Реестр плагинов имеет недопустимый размер или тип.").into());
     }
-    let text = fs::read_to_string(&path).map_err(|error| {
-        crate::trf!(
-            "Не удалось прочитать реестр плагинов: {error}",
-            error = error
-        )
-    })?;
+    let mut text = String::new();
+    crate::file_commands::regular(&path)
+        .and_then(|file| file.take(1024 * 1024 + 1).read_to_string(&mut text))
+        .map_err(|error| {
+            crate::trf!(
+                "Не удалось прочитать реестр плагинов: {error}",
+                error = error
+            )
+        })?;
+    if text.len() > 1024 * 1024 {
+        return Err(crate::tr!("Реестр плагинов имеет недопустимый размер или тип.").into());
+    }
     let mut registry = serde_json::from_str::<PluginRegistry>(&text).map_err(|error| {
         crate::trf!(
             "Не удалось разобрать реестр плагинов: {error}",
@@ -1340,6 +1392,7 @@ fn ensure_dependencies_enabled(
 }
 
 pub fn set_enabled(root: &Path, id: &str, enabled: bool) -> Result<Option<PathBuf>, String> {
+    let _lock = lock_registry(root)?;
     if !valid_id(id) {
         return Err(crate::tr!("Недопустимый идентификатор плагина.").into());
     }
@@ -1363,6 +1416,7 @@ pub fn set_enabled(root: &Path, id: &str, enabled: bool) -> Result<Option<PathBu
 }
 
 pub fn rollback(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let _lock = lock_registry(root)?;
     if !valid_id(id) {
         return Err(crate::tr!("Недопустимый идентификатор плагина.").into());
     }
@@ -1465,6 +1519,7 @@ pub fn rollback(root: &Path, id: &str) -> Result<PathBuf, String> {
 }
 
 pub fn remove_installed(root: &Path, id: &str) -> Result<bool, String> {
+    let _lock = lock_registry(root)?;
     remove_installed_with_save(root, id, save_registry)
 }
 
@@ -2131,6 +2186,16 @@ mod tests {
         assert!(compare_versions("1.0.0", "1.0.0-rc.1").is_gt());
         assert!(compare_versions("1.0.0+a", "1.0.0+b").is_eq());
         assert!(compare_versions("v1.2", "1.2.0").is_eq());
+    }
+
+    #[test]
+    fn registry_lock_serializes_mutations() -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let first = lock_registry(root.path())?;
+        assert!(lock_registry(root.path()).is_err());
+        drop(first);
+        assert!(lock_registry(root.path()).is_ok());
+        Ok(())
     }
 
     #[test]
