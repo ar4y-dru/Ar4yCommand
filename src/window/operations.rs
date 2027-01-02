@@ -522,6 +522,11 @@ impl Commander {
         let copying = job.copy_destination().is_some();
         let transferring = copying || matches!(&job, Job::Move { .. });
         let remote_changed = copying || matches!(&job, Job::Remote(_));
+        let wfx = match &job {
+            Job::Wfx(operation) => Some(operation.client.clone()),
+            _ => None,
+        };
+        let wfx_changed = wfx.is_some();
         self.copying.set(copying);
         self.transfer_menu.set_visible(transferring);
         self.power_after.set_sensitive(copying);
@@ -537,6 +542,7 @@ impl Commander {
             Job::NetworkCopy { target, .. } => crate::trf!("Копирование в {}", target.label()),
             Job::ArchiveCopy { target, .. } => crate::trf!("Извлечение в {}", path_label(target)),
             Job::Remote(action) => action.description(),
+            Job::Wfx(operation) => operation.description(),
             Job::Move { target, .. } => crate::trf!("Перемещение в {}", path_label(target)),
             Job::Trash => crate::tr!("В корзину").into(),
             Job::NewFolder { .. } => crate::tr!("Создание папки").into(),
@@ -548,6 +554,10 @@ impl Commander {
         self.update_buttons();
         let durable = active.is_some();
         let progress = Arc::new(JobProgress {
+            cancelled: wfx
+                .as_ref()
+                .map(|client| client.cancelled.clone())
+                .unwrap_or_default(),
             rate_limit: self.rate_limit.clone(),
             verify_copy: self
                 .preferences
@@ -590,7 +600,7 @@ impl Commander {
             cancellation.cancel();
             button.set_sensitive(false);
             if let Some(state) = weak.upgrade() {
-                state.set_status(if transferring {
+                state.set_status(if transferring || wfx_changed {
                     crate::tr!("Останавливаю операцию…")
                 } else {
                     crate::tr!("Отмена после завершения текущего объекта…")
@@ -625,6 +635,16 @@ impl Commander {
                 ));
             }
             state.progress.set_text(Some(&summary));
+            if let Some(client) = &wfx {
+                let percent = client.percent.load(Ordering::Relaxed);
+                state.file_progress.set_visible(percent >= 0);
+                if percent >= 0 {
+                    state.file_progress.set_fraction(f64::from(percent) / 100.0);
+                    state
+                        .file_progress
+                        .set_text(Some(&format!("WFX · {percent}%")));
+                }
+            }
             let elapsed = sample.0.elapsed().as_secs_f64();
             if elapsed >= 0.5 {
                 let bytes = updates.transferred.load(Ordering::Relaxed);
@@ -824,6 +844,14 @@ impl Commander {
                     }
                 }
                 state.update_queue();
+                // A later local queue item has no knowledge of virtual folders.
+                if wfx_changed {
+                    for (i, pane) in state.panes.iter().enumerate() {
+                        if matches!(*pane.location.borrow(), Some(Location::Wfx(_))) {
+                            state.refresh_panel(i);
+                        }
+                    }
+                }
                 if !state.start_next_copy().await {
                     if !state.has_waiting_copy() && state.power_after.is_active() {
                         state.power_after.set_active(false);

@@ -75,7 +75,6 @@ pub async fn build(app: &gtk::Application) {
     )));
     header.pack_start(&refresh);
     header.pack_end(&hidden);
-    window.set_titlebar(Some(&header));
 
     let home = glib::home_dir();
     let destinations = Place::ALL.map(|place| place.location(&home));
@@ -187,7 +186,7 @@ pub async fn build(app: &gtk::Application) {
     let workspaces = workspaces::Controls::new(&preferences.settings);
     let bindings = RefCell::new(shortcuts::load(&preferences.settings));
     preferences.restore_layout(&window, &panes);
-    window.set_child(Some(&content));
+    let viewer = super::viewer::Panel::new(&window, &header, &content);
 
     let restored = queue.len();
     let queue_paused = restored != 0
@@ -234,12 +233,16 @@ pub async fn build(app: &gtk::Application) {
         clipboard_transfer: RefCell::new(None),
         shelf: Default::default(),
         terminal,
+        viewer,
         operation_history: Default::default(),
         directory_watches: Default::default(),
         reveal: Default::default(),
+        wfx: Default::default(),
+        loading_wfx: Default::default(),
         home,
     });
     workspaces::connect(&state, &window);
+    super::viewer::connect(&state);
     let file_menu = file_menu::build(&state, &window);
     style_menu(&file_menu);
     header.pack_start(&file_menu);

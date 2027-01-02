@@ -24,7 +24,12 @@ fn validate(roots: &[Location; 2]) -> Result<(), String> {
             || b.starts_with(&a)
             || files::DirectoryIdentity::from_path(&a).is_ok_and(|id| id.verify(&b).is_ok())
     } else {
-        let [a, b] = roots.each_ref().map(Location::file);
+        let [Some(a), Some(b)] = roots.each_ref().map(Location::file) else {
+            return Err(crate::tr!(
+                "Операция доступна только для локальных и сетевых GIO-расположений."
+            )
+            .into());
+        };
         a.equal(&b) || a.has_prefix(&b) || b.has_prefix(&a)
     };
     if overlap {
@@ -404,20 +409,21 @@ fn snapshot(roots: [Location; 2], name: &str) -> Result<QueuedCopy, String> {
     let parent = source.parent().ok_or(crate::tr!(
         "Для копии выберите отдельную папку, не корень диска."
     ))?;
-    let basename = source
-        .file()
+    let source_file = source.file().ok_or(crate::tr!(
+        "Операция доступна только для локальных и сетевых GIO-расположений."
+    ))?;
+    let basename = source_file
         .basename()
         .ok_or(crate::tr!("У папки нет имени."))?;
-    if source
-        .file()
-        .query_file_type(NO_LINKS, gio::Cancellable::NONE)
-        != gio::FileType::Directory
-    {
+    if source_file.query_file_type(NO_LINKS, gio::Cancellable::NONE) != gio::FileType::Directory {
         return Err(crate::tr!("Источник должен быть папкой.").into());
     }
     let folder = child(&target, Path::new(name)).ok_or(crate::tr!("Недопустимый путь."))?;
     folder
         .file()
+        .ok_or(crate::tr!(
+            "Операция доступна только для локальных и сетевых GIO-расположений."
+        ))?
         .make_directory(gio::Cancellable::NONE)
         .map_err(|e| e.to_string())?;
     let item = plan(
@@ -427,7 +433,13 @@ fn snapshot(roots: [Location; 2], name: &str) -> Result<QueuedCopy, String> {
         0,
         &gio::Cancellable::new(),
     )
-    .filter(|item| item.source.0.file().equal(&source.file()))
+    .filter(|item| {
+        item.source
+            .0
+            .file()
+            .zip(source.file())
+            .is_some_and(|(a, b)| a.equal(&b))
+    })
     .ok_or(crate::tr!(
         "Не удалось подготовить копию. Проверьте доступ к обеим папкам."
     ))?;

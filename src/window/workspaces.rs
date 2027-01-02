@@ -265,6 +265,7 @@ fn restore(state: &Rc<Commander>, name: &str) {
     let hidden = state.hidden.is_active();
     let credentials = state.network_credentials.clone();
     let settings = state.preferences.settings.clone();
+    let wfx = state.wfx.clone();
     let task = glib::spawn_future_local(async move {
         let read = async {
             let [left, right] = set.panes.each_ref().map(|pane| pane.current().location());
@@ -275,10 +276,11 @@ fn restore(state: &Rc<Commander>, name: &str) {
                 None,
                 credentials.clone(),
                 settings.clone(),
+                wfx.clone(),
             )
             .await
             .map_err(|error| crate::trf!("Левая панель: {error}", error = error))?;
-            let right = read_location(right, hidden, window, None, credentials, settings)
+            let right = read_location(right, hidden, window, None, credentials, settings, wfx)
                 .await
                 .map_err(|error| crate::trf!("Правая панель: {error}", error = error))?;
             Ok::<_, String>([left, right])

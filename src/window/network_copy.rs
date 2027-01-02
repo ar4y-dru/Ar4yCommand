@@ -340,8 +340,12 @@ pub(super) fn copy(
         Ok::<(), String>(())
     };
     verify_target()?;
-    let source_file = source.file();
-    let target_file = target.file();
+    let source_file = source.file().ok_or(crate::tr!(
+        "Операция доступна только для локальных и сетевых GIO-расположений."
+    ))?;
+    let target_file = target.file().ok_or(crate::tr!(
+        "Операция доступна только для локальных и сетевых GIO-расположений."
+    ))?;
     let name = source_file
         .basename()
         .ok_or(crate::tr!("У файла отсутствует имя."))?;

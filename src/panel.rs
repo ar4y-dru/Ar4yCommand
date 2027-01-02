@@ -9,7 +9,7 @@ use std::{
 
 use gtk::{gdk, gio, glib, pango, prelude::*};
 
-use crate::locations::{Entry, Kind, Listing, Location, RemoteUri};
+use crate::locations::{Entry, Kind, Listing, Location, RemoteUri, WfxLocation};
 
 pub struct Panel {
     pub name: &'static str,
@@ -120,6 +120,7 @@ enum RowPath<'a> {
     Local(&'a Path),
     Remote(&'a RemoteUri),
     Archive(&'a Path),
+    Wfx(&'a WfxLocation),
 }
 
 fn row_path(entry: &Entry) -> Option<RowPath<'_>> {
@@ -127,6 +128,7 @@ fn row_path(entry: &Entry) -> Option<RowPath<'_>> {
         Location::Local(path) => Some(RowPath::Local(path)),
         Location::Remote(uri) => Some(RowPath::Remote(uri)),
         Location::Archive(_, path) => Some(RowPath::Archive(path)),
+        Location::Wfx(location) => Some(RowPath::Wfx(location)),
         Location::Results(_) => None,
     }
 }
@@ -481,8 +483,7 @@ impl Panel {
                 .location
                 .borrow()
                 .as_ref()
-                .and_then(Location::parent)
-                .is_some();
+                .is_some_and(Location::has_parent);
         if had_parent == has_parent {
             return;
         }
@@ -510,7 +511,7 @@ impl Panel {
     pub fn set_listing(&self, listing: Listing) {
         let same = self.location.borrow().as_ref() == Some(&listing.location);
         let had_parent = self.is_parent_row(0);
-        let has_parent = self.show_parent.get() && listing.location.parent().is_some();
+        let has_parent = self.show_parent.get() && listing.location.has_parent();
         let prefix = u32::from(has_parent);
         let unchanged_edges =
             (same && matches!(listing.location, Location::Local(_)) && had_parent == has_parent)
@@ -756,6 +757,26 @@ impl Panel {
             .selection_in_range(start, self.filtered.n_items() - start)
     }
 
+    pub fn selected_kinds(&self, selected: &gtk::Bitset) -> impl Iterator<Item = Kind> {
+        // Select All can cover a large directory. Use the row cache whenever
+        // its indices match the visible model, without cloning paths or names.
+        let cached = (!self.applying_listing.get() && self.filter_query.borrow().is_empty())
+            .then(|| (self.rows.borrow(), u32::from(self.is_parent_row(0))));
+        indices(selected).map(move |index| {
+            if let Some((rows, prefix)) = &cached {
+                return index
+                    .checked_sub(*prefix)
+                    .and_then(|i| rows.get(i as usize))
+                    .map_or(Kind::Other, |row| row.entry.kind);
+            }
+            self.filtered
+                .item(index)
+                .and_downcast::<glib::BoxedAnyObject>()
+                .and_then(|object| object.borrow::<Row>().entry().map(|entry| entry.kind))
+                .unwrap_or(Kind::Other)
+        })
+    }
+
     pub fn item(&self, index: u32) -> Option<Entry> {
         let item = self
             .filtered
@@ -955,6 +976,10 @@ impl Panel {
                 continue;
             };
             if entry.kind != Kind::Directory && !include_files {
+                continue;
+            }
+            if entry.location.wfx().is_some() && entry.kind == Kind::Directory {
+                model.insert_with_values(None, &[(0, &entry.location.label())]);
                 continue;
             }
             let Some(path) = entry.location.local_path().and_then(|path| path.to_str()) else {

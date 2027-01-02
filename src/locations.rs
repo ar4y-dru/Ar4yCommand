@@ -15,6 +15,84 @@ pub enum Location {
     Remote(RemoteUri),
     Results(Arc<SearchResults>),
     Archive(Arc<crate::archive::Index>, PathBuf),
+    Wfx(WfxLocation),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WfxLocation {
+    pub plugin: PathBuf,
+    pub id: String,
+    pub path: String,
+    pub capabilities: crate::wfx::Capabilities,
+}
+
+impl WfxLocation {
+    pub fn root(plugin: PathBuf, id: String) -> Self {
+        Self {
+            plugin,
+            id,
+            path: "/".into(),
+            capabilities: Default::default(),
+        }
+    }
+
+    pub fn normalize(path: &str) -> Option<String> {
+        if path.contains(['\0', '\\']) || path.len() >= 32_768 {
+            return None;
+        }
+        let mut components = Vec::new();
+        for component in path.split('/') {
+            match component {
+                "" | "." => {}
+                ".." => {
+                    components.pop();
+                }
+                value if crate::wfx::valid_name(value) => components.push(value),
+                _ => return None,
+            }
+        }
+        if components.is_empty() {
+            Some("/".into())
+        } else {
+            Some(format!("/{}", components.join("/")))
+        }
+    }
+
+    pub fn resolve(&self, value: &str) -> Option<Self> {
+        let raw = if value.starts_with('/') {
+            value.to_owned()
+        } else if self.path == "/" {
+            format!("/{value}")
+        } else {
+            format!("{}/{}", self.path, value)
+        };
+        Some(Self {
+            path: Self::normalize(&raw)?,
+            ..self.clone()
+        })
+    }
+
+    pub fn child(&self, name: &str) -> Option<Self> {
+        if !crate::wfx::valid_name(name) {
+            return None;
+        }
+        self.resolve(name)
+    }
+
+    pub fn parent(&self) -> Option<Self> {
+        if self.path == "/" {
+            return None;
+        }
+        let parent = self
+            .path
+            .rsplit_once('/')
+            .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
+            .unwrap_or("/");
+        Some(Self {
+            path: parent.into(),
+            ..self.clone()
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,12 +106,15 @@ impl Location {
         matches!(self, Self::Local(_) | Self::Results(_))
     }
 
-    pub fn file(&self) -> gio::File {
+    /// Return a real GIO file for locations backed by GIO. WFX paths are
+    /// virtual and must never be turned into fabricated `file://` objects.
+    pub fn file(&self) -> Option<gio::File> {
         match self {
-            Self::Local(path) => gio::File::for_path(path),
-            Self::Remote(uri) => uri.file(),
-            Self::Results(results) => gio::File::for_path(&results.root),
-            Self::Archive(index, _) => gio::File::for_path(index.path()),
+            Self::Local(path) => Some(gio::File::for_path(path)),
+            Self::Remote(uri) => Some(uri.file()),
+            Self::Results(results) => Some(gio::File::for_path(&results.root)),
+            Self::Archive(index, _) => Some(gio::File::for_path(index.path())),
+            Self::Wfx(_) => None,
         }
     }
 
@@ -78,6 +159,10 @@ impl Location {
                 files::display(index.path().as_os_str()),
                 files::display(path.as_os_str()),
             ),
+            Self::Wfx(location) => {
+                let path = glib::uri_escape_string(&location.path, Some("/"), true);
+                format!("wfx://{}{path}", location.id)
+            }
         }
     }
 
@@ -86,6 +171,18 @@ impl Location {
             Self::Local(path) => Some(path),
             _ => None,
         }
+    }
+
+    pub fn wfx(&self) -> Option<&WfxLocation> {
+        match self {
+            Self::Wfx(location) => Some(location),
+            _ => None,
+        }
+    }
+
+    pub fn has_parent(&self) -> bool {
+        // Going up from a plugin root returns the pane to its previous folder.
+        matches!(self, Self::Wfx(_)) || self.parent().is_some()
     }
 
     pub fn parent(&self) -> Option<Self> {
@@ -106,6 +203,7 @@ impl Location {
                     .and_then(|file| RemoteUri::parse(&file.uri()))
                     .unwrap_or_else(RemoteUri::network),
             )),
+            Self::Wfx(location) => location.parent().map(Self::Wfx),
         }
     }
 

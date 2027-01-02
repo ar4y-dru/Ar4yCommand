@@ -28,12 +28,14 @@ mod navigation;
 use navigation::*;
 pub(super) use navigation::{
     capture_tabs, location_changed, open_in_tab, refresh_navigation, restore_tabs,
-    select_loaded_tab, switch_tab,
+    select_loaded_tab, switch_tab, wfx_return,
 };
 
 struct Navigation {
     tabs: gtk::MenuButton,
     paths: RefCell<Vec<Location>>,
+    // Only live tabs have a WFX return path. It is never saved to settings.
+    wfx_returns: RefCell<Vec<Option<Location>>>,
     tab: Cell<usize>,
     history: RefCell<VecDeque<Location>>,
     shortcuts: gtk::MenuButton,
@@ -165,6 +167,7 @@ impl Preferences {
                 .unwrap_or(0);
             Navigation {
                 tabs,
+                wfx_returns: RefCell::new(vec![None; paths.len()]),
                 paths: RefCell::new(paths),
                 tab: Cell::new(active),
                 history: RefCell::new(history),

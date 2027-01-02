@@ -196,8 +196,8 @@ const COMMANDS: &[Command] = &[
     ),
     Command::new(
         "view",
-        "Просмотр файла в отдельном окне",
-        "читать изображение viewer",
+        "Встроенный просмотр файла",
+        "читать изображение viewer HTML WLX",
         Target::Primary(Action::View),
     ),
     Command::new(
@@ -223,6 +223,12 @@ const COMMANDS: &[Command] = &[
         "Новая папка",
         "создать каталог mkdir new folder",
         Target::Primary(Action::NewFolder),
+    ),
+    Command::new(
+        "wfx",
+        "Виртуальные файловые системы (WFX)…",
+        "плагины виртуальные WFX plugins filesystem",
+        Target::Menu,
     ),
     Command::new(
         "trash",
@@ -332,6 +338,9 @@ struct Palette {
 }
 
 pub(super) fn open(state: &Rc<Commander>) {
+    if state.viewer.visible() {
+        return;
+    }
     let Some(window) = state.window.upgrade() else {
         return;
     };
@@ -614,7 +623,16 @@ impl Palette {
         };
         match item {
             Item::Command(command) => {
-                content.append(&title(crate::tr!(command.title)));
+                let caption = if matches!(command.target, Target::Primary(Action::Trash))
+                    && matches!(
+                        *state.panes[state.active.get()].location.borrow(),
+                        Some(crate::locations::Location::Wfx(_))
+                    ) {
+                    crate::tr!("Удалить без корзины")
+                } else {
+                    crate::tr!(command.title)
+                };
+                content.append(&title(caption));
                 if let Some((key, modifiers)) = command.shortcut(state) {
                     let shortcut =
                         gtk::Label::new(Some(&gtk::accelerator_get_label(key, modifiers)));

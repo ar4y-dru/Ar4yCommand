@@ -17,6 +17,12 @@
   <launchable type="desktop-id">com.ar4y.Ar4yCommander.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.0" date="2027-01-02">
+      <description>
+        <p>Open a WFX file system in either panel and copy files between panels with progress and cancellation. Press F3 to view text, images and HTML, search the document, follow links or select a WLX plugin. Interactive WLX controls are available in a separate window.</p>
+        <p xml:lang="ru">Открывайте файловые системы WFX в любой панели, следите за ходом копирования и отменяйте передачу. По F3 можно просматривать текст, изображения и HTML, искать по документу, переходить по ссылкам и выбирать плагин WLX. Для управления плагином доступно отдельное окно.</p>
+      </description>
+    </release>
     <release version="0.3.10" date="2026-12-30">
       <description>
         <p>Apply PR 17 stability and security fixes: bound command and plugin output, limit plugin packages and unpacked data, serialize registry changes, verify the exact installed bytes, cancel long-running commands, reduce panel refresh work, and preserve Tab behavior outside the file list.</p>

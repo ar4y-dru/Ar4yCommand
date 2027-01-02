@@ -131,7 +131,7 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
     let search = gio::SimpleAction::new("search-files", None);
     let weak = Rc::downgrade(state);
     search.connect_activate(move |_, _| {
-        if let Some(state) = weak.upgrade() {
+        if let Some(state) = weak.upgrade().filter(|state| !state.viewer.visible()) {
             super::search_dialog::open(&state);
         }
     });
@@ -164,6 +164,11 @@ pub(super) fn build(state: &Rc<Commander>, window: &gtk::ApplicationWindow) -> g
             "backup-directory",
             crate::tr!("Резервная копия папки…"),
             super::compare_dirs::backup,
+        ),
+        (
+            "wfx",
+            crate::tr!("Виртуальные файловые системы (WFX)…"),
+            super::wfx_panel::open,
         ),
     ] {
         let action = gio::SimpleAction::new(id, None);
@@ -242,6 +247,15 @@ pub(super) fn activate(state: &Rc<Commander>, command: Command) {
     let active = state.active.get();
     let pane = &state.panes[active];
     if pane.loading.get() {
+        return;
+    }
+    if matches!(command, Rename | RenameOne)
+        && matches!(
+            *pane.location.borrow(),
+            Some(crate::locations::Location::Wfx(_))
+        )
+    {
+        super::wfx_panel::rename(state, active, command == RenameOne);
         return;
     }
     if matches!(command, Rename | RenameOne)
@@ -514,7 +528,7 @@ fn prompt(
     });
 }
 
-fn input_prompt(
+pub(super) fn input_prompt(
     state: &Rc<Commander>,
     title: &str,
     label: &str,

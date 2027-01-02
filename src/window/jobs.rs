@@ -43,6 +43,7 @@ pub(super) enum Job {
     },
     Trash,
     Remote(remote_actions::Operation),
+    Wfx(Arc<crate::wfx::Job>),
     NewFolder {
         parent: PathBuf,
         name: String,
@@ -125,6 +126,12 @@ impl Job {
                 .map(JobDone::completed)
                 .map_err(|error| JobError::Other(error.to_string()));
         }
+        if let Self::Wfx(operation) = self {
+            return operation
+                .run(source, identity)
+                .map(|()| JobDone::without_undo())
+                .map_err(JobError::Other);
+        }
         if let Self::Remote(action) = self {
             return action
                 .run(source, &progress.cancellable)
@@ -187,7 +194,10 @@ impl Job {
             Self::NewFolder { parent, name } => files::make_dir_recorded(parent, name)
                 .map(|record| JobDone::with_undo(UndoAction::directory(record)))
                 .map_err(|error| JobError::Other(error.to_string())),
-            Self::NetworkCopy { .. } | Self::ArchiveCopy { .. } | Self::Remote(_) => unreachable!(),
+            Self::NetworkCopy { .. }
+            | Self::ArchiveCopy { .. }
+            | Self::Remote(_)
+            | Self::Wfx(_) => unreachable!(),
         }
     }
 }
@@ -253,7 +263,7 @@ pub(super) struct JobProgress {
     pub(super) transferred: std::sync::atomic::AtomicU64,
     pub(super) pace: Mutex<Option<std::time::Instant>>,
     pub(super) verify_copy: bool,
-    pub(super) cancelled: AtomicBool,
+    pub(super) cancelled: Arc<AtomicBool>,
     pub(super) pause: Mutex<bool>,
     pub(super) pause_changed: Condvar,
     pub(super) cancellable: gio::Cancellable,

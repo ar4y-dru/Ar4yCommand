@@ -64,7 +64,7 @@ fn read_dir(
     relative: &Path,
     cancel: &gio::Cancellable,
 ) -> Option<BTreeMap<OsString, gio::FileInfo>> {
-    let folder = child(root, relative)?.file();
+    let folder = child(root, relative)?.file()?;
     if folder.query_file_type(NO_LINKS, Some(cancel)) != gio::FileType::Directory {
         return None;
     }
@@ -90,7 +90,10 @@ fn compare_remote(
 ) -> Vec<(PathBuf, Difference)> {
     use gio::FileType::{Directory, Regular, SymbolicLink};
     let mut result = Vec::new();
-    if roots[0].file().equal(&roots[1].file()) {
+    let [Some(left_root), Some(right_root)] = roots.each_ref().map(Location::file) else {
+        return result;
+    };
+    if left_root.equal(&right_root) {
         return result;
     }
     let mut pending = vec![PathBuf::new()];
@@ -131,7 +134,7 @@ fn compare_remote(
                     (Regular, Regular) if a.size() == b.size() => {
                         if contents {
                             let digest = |root: &Location| {
-                                let file = child(root, &relative)?.file();
+                                let file = child(root, &relative)?.file()?;
                                 if file.query_file_type(NO_LINKS, Some(cancel))
                                     != gio::FileType::Regular
                                 {
@@ -216,12 +219,15 @@ fn plan(
         .map(files::DirectoryIdentity::from_path)
         .transpose()
         .ok()?;
-    if target.file().query_file_type(NO_LINKS, Some(cancel)) != gio::FileType::Directory {
+    let target_file = target.file()?;
+    let source_file = source.file()?;
+    let other_file = other.file()?;
+    if target_file.query_file_type(NO_LINKS, Some(cancel)) != gio::FileType::Directory {
         return None;
     }
     if diff == Difference::Changed
-        && (source.file().query_file_type(NO_LINKS, Some(cancel)) != gio::FileType::Regular
-            || other.file().query_file_type(NO_LINKS, Some(cancel)) != gio::FileType::Regular)
+        && (source_file.query_file_type(NO_LINKS, Some(cancel)) != gio::FileType::Regular
+            || other_file.query_file_type(NO_LINKS, Some(cancel)) != gio::FileType::Regular)
     {
         return None;
     }
@@ -246,14 +252,13 @@ fn plan(
         }
     } else if network_copy::accepts_network_copy(Some(&source), Some(&target))
         && matches!(
-            source.file().query_file_type(NO_LINKS, Some(cancel)),
+            source_file.query_file_type(NO_LINKS, Some(cancel)),
             gio::FileType::Regular | gio::FileType::Directory
         )
     {
         let mut snapshots = HashMap::new();
         if let Location::Remote(uri) = &source {
-            let info = source
-                .file()
+            let info = source_file
                 .query_info(
                     locations::REMOTE_IDENTITY_ATTRIBUTES,
                     NO_LINKS,

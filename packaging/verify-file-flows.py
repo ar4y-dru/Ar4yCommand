@@ -163,6 +163,17 @@ def cell(name, index=0):
     return find(MAIN, name, Atspi.Role.TABLE_CELL, index=index)
 
 
+def viewer_text(title, expected):
+    find(MAIN, str(title), Atspi.Role.LABEL)
+    view = find(MAIN, role=Atspi.Role.TEXT, focused=True)
+    assert Atspi.Text.get_text(view, 0, -1) == expected, title
+
+
+def close_viewer():
+    button(MAIN, "Вернуться к панелям (Esc)")
+    find(MAIN, "Левая панель", Atspi.Role.LABEL)
+
+
 def key(*keys):
     sp.run([send_keys, *keys], check=True, timeout=5)
 
@@ -215,12 +226,20 @@ def activate_action(action, arguments="[]"):
     window_action_call("Activate", action, arguments, "{}")
 
 
-def navigate_from(marker, destination):
-    focus(MAIN)
-    click(MAIN, cell(marker))
+def enter_address(destination):
     key("Control_L", "l")
+    find(MAIN, "Путь к каталогу (Ctrl+L)", Atspi.Role.TEXT, focused=True)
     x("type", "--", destination)
     key("Return")
+
+
+def navigate_from(marker, destination, *, new_tab=False):
+    focus(MAIN)
+    click(MAIN, cell(marker))
+    if new_tab:
+        key("Control_L", "t")
+        cell(marker)
+    enter_address(destination)
 
 
 def status_starts(prefix):
@@ -378,9 +397,8 @@ def file_flows(binary, base):
         # Two rows now have the same name. Right-hand one is inside the ZIP.
         click(MAIN, cell(renamed.name, index=1))
         key("F3")
-        title = renamed.name
-        button(title, "Закрыть")
-        wait_for(lambda: visible_window(title) is None, "preview closed")
+        viewer_text(f"{archive}! /{renamed.name}", "archive fixture\n")
+        close_viewer()
         focus(MAIN)
         click(MAIN, cell(unpacked.name))
         key("Return")
@@ -932,7 +950,8 @@ def preview_flow(binary, base):
     right.mkdir()
     (left / "folder").mkdir()
     text, image, binary_file, long_line = "a-text.txt", "b-picture.dat", "c-binary.dat", "d-long.txt"
-    (left / text).write_text("left fixture\n")
+    content = "Привет!\nleft fixture\n"
+    (left / text).write_text(content, encoding="utf-8")
     (right / "right.txt").write_text("right fixture\n")
     (left / binary_file).write_bytes(b"not\0text")
     (left / long_line).write_bytes(b"x" * (160 * 1024))
@@ -961,14 +980,32 @@ def preview_flow(binary, base):
         wait_for(lambda: not old_panel_visible(), "inline preview remains retired")
 
         key("F3")
-        title = str(left / text)
-        find(title, "Закрыть", Atspi.Role.PUSH_BUTTON, ready=True)
-        button(title, "Закрыть")
-        wait_for(lambda: visible_window(title) is None, "F3 viewer closed")
-        focus(MAIN)
+        viewer_text(left / text, content)
+        key("Control_L", "f")
+        find(MAIN, "Закрыть поиск (Esc)", Atspi.Role.PUSH_BUTTON, ready=True)
+        x("type", "fixture")
+        find(MAIN, "Строка 2", Atspi.Role.LABEL)
+        key("Escape")
+        viewer_text(left / text, content)
+        key("Control_L", "equal")
+        find(MAIN, "120%", Atspi.Role.PUSH_BUTTON)
+        key("Control_L", "0")
+        find(MAIN, "100%", Atspi.Role.PUSH_BUTTON)
+        key("Escape")
+        cell(text)
 
-        click(MAIN, cell(text))
+        # Reopen immediately, without moving the cursor or changing focus.
+        # GTK can still have a pending layout pass for the previous document.
+        key("F3")
+        viewer_text(left / text, content)
+        key("Escape")
+        cell(text)
         key("Insert")
+        find(MAIN, "Выбрано: 0 из 5 · Курсор: " + image)
+        key("F3")
+        find(MAIN, str(left / image), Atspi.Role.LABEL)
+        find(MAIN, "96 × 48  ·  Ctrl+− / Ctrl++", Atspi.Role.LABEL)
+        key("Control_L", "w")
         find(MAIN, "Выбрано: 0 из 5 · Курсор: " + image)
         key("Down")
         key("Down")
@@ -984,6 +1021,86 @@ def preview_flow(binary, base):
         cell("right.txt")
     finally:
         stop(app)
+
+
+def html_preview_flow(binary, base):
+    left, right = base / "left", base / "right"
+    left.mkdir()
+    right.mkdir()
+    page, target = left / "page.html", left / "next.txt"
+    source = (
+        '<h1>Документ</h1><p>Текст &amp; <b>ссылки</b></p>'
+        '<a href="next.txt">Далее</a> <a href="#end">В конец</a> '
+        '<a href="https://example.org/">Сайт</a>'
+        + "<p>Строка</p>" * 80 + '<h2 id="end">Конец</h2>'
+    )
+    page.write_text(source, encoding="utf-8")
+    target.write_text("По ссылке\n", encoding="utf-8")
+
+    def rendered(*, anchor=None):
+        find(MAIN, str(page), Atspi.Role.LABEL)
+        find(MAIN, "HTML  ·  Просмотр  ·  Ctrl+F", Atspi.Role.LABEL)
+        view = find(MAIN, role=Atspi.Role.TEXT, focused=True)
+        text = Atspi.Text.get_text(view, 0, -1)
+        assert "Текст & ссылки" in text and "<b>" not in text
+        # GTK can move the caret while leaving the destination off screen.
+        scroll = find(MAIN, role=Atspi.Role.SCROLL_BAR).get_value_iface()
+        if anchor is None:
+            wait_for(lambda: scroll.get_current_value() == 0, "top of HTML page visible")
+            return
+        offset = Atspi.Text.get_caret_offset(view)
+        assert offset == text.index(anchor), (offset, anchor)
+        height = view.get_component_iface().get_extents(Atspi.CoordType.WINDOW).height
+        wait_for(lambda: 0 < scroll.get_maximum_value() - height <= scroll.get_current_value() + 1,
+                 "last HTML heading visible")
+
+    app = start(binary, base, left, right)
+    try:
+        click(MAIN, cell(page.name))
+        key("F3")
+        rendered()
+        key("Control_L", "u")
+        viewer_text(page, source)
+        key("Control_L", "u")
+        rendered()
+        key("Tab")
+        find(MAIN, target.name, Atspi.Role.LABEL)
+        key("Return")
+        viewer_text(target, "По ссылке\n")
+        key("Alt_L", "Left")
+        rendered()
+        key("Alt_L", "Right")
+        viewer_text(target, "По ссылке\n")
+        key("Alt_L", "Left")
+        rendered()
+        key("Tab")
+        key("Tab")
+        find(MAIN, "#end", Atspi.Role.LABEL)
+        key("Return")
+        rendered(anchor="Конец")
+        key("Alt_L", "Left")
+        rendered()
+        key("Alt_L", "Right")
+        rendered(anchor="Конец")
+        key("Alt_L", "Left")
+        rendered()
+        for _ in range(3):
+            key("Tab")
+        find(MAIN, "https://example.org/", Atspi.Role.LABEL)
+        key("Return")
+        title = "Открыть ссылку в браузере?"
+        focus(title)
+        button(title, "Отмена")
+        wait_for(lambda: not visible_window(title), "browser prompt closed")
+        focus(MAIN)
+        # Exit while GTK is still animating the jump to the last heading.
+        key("Alt_L", "Right")
+        find(MAIN, "HTML  ·  Просмотр  ·  Ctrl+F", Atspi.Role.LABEL)
+        key("Escape")
+        cell(page.name)
+    finally:
+        stop(app)
+
 
 PALETTE = "Палитра команд"
 PALETTE_EMPTY = "Совпадений нет. Попробуйте другое название или часть пути."
@@ -1154,9 +1271,7 @@ def command_palette_navigation_flow(binary, base):
 
     app = start(binary, base, left, right)
     try:
-        click(MAIN, cell("left-home.txt"))
-        key("Control_L", "t")
-        navigate_from("left-home.txt", tab)
+        navigate_from("left-home.txt", tab, new_tab=True)
         cell("blue.txt")
         open_tabs(0)
         tab_button("Закрыть вкладку")
@@ -1239,9 +1354,7 @@ def workspace_flow(binary, base):
             ("left-root", project, "project-file"),
             ("right-root", server, "server-file"),
         ]:
-            click(MAIN, cell(marker))
-            key("Control_L", "t")
-            navigate_from(marker, folder)
+            navigate_from(marker, folder, new_tab=True)
             cell(new_marker)
             open_tabs(int(marker == "right-root"))
             tab_button("Закрыть вкладку")
@@ -1691,7 +1804,8 @@ def file_shelf_flow(binary, base):
         add(first)
         activate_action("file-shelf-add")
         find(MAIN, "Добавлено на полку: 0. Уже на полке: 1.", Atspi.Role.LABEL)
-        navigate_from(first.name, second_folder)
+        # add() already focused the panel. A second click can open the file.
+        enter_address(second_folder)
         cell(remove.name)
         add(second)
         add(remove)
@@ -2334,8 +2448,8 @@ def settings_backup_flow(binary, base):
         find(MAIN, "F9", Atspi.Role.LABEL)
         click(MAIN, find(MAIN, file.name))
         key("F9")
-        button(str(file), "Закрыть")
-        wait_for(lambda: visible_window(str(file)) is None, "F9 viewer closed")
+        viewer_text(file, "preview fixture")
+        close_viewer()
 
     dimensions = (1010, 560)
     app = start(binary, profile, left, right, chooser_cwd=True)
@@ -2617,7 +2731,8 @@ if __name__ == "__main__":
         else:
             tests = (file_flows, search_templates_flow, search_results_flow, queue_flow,
                      queue_write_failure_flow, recovery_flow, queue_cancel_conflict_flow,
-                     panel_flows, layout_navigation_flow, cross_volume_flow, preview_flow, command_palette_flow,
+                     panel_flows, layout_navigation_flow, cross_volume_flow, preview_flow, html_preview_flow,
+                     command_palette_flow,
                      command_palette_navigation_flow, workspace_flow, linked_panels_flow,
                      filter_panel_flow, refresh_address_flow, central_panel_flow, file_shelf_flow,
                      rename_undo_flow, settings_backup_flow, vault_flow, sync_flow)

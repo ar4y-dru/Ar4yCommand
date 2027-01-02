@@ -732,6 +732,21 @@ fn plugin_row(
     let install = gtk::Button::with_label(install_label);
     install.add_css_class("suggested-action");
     action_row.append(&status);
+    if let Some(plugin) = installed_plugin.filter(|p| p.plugin_type == PluginType::Wfx && p.enabled)
+    {
+        let open = gtk::Button::with_label(crate::tr!("Открыть в панели"));
+        let id = plugin.id.clone();
+        let weak = Rc::downgrade(state);
+        open.connect_clicked(move |button| {
+            if let Some(state) = weak.upgrade() {
+                if let Some(window) = button.root().and_downcast::<gtk::Window>() {
+                    window.close();
+                }
+                super::wfx_panel::enter(&state, state.active.get(), &id);
+            }
+        });
+        action_row.append(&open);
+    }
     action_row.append(&install);
 
     let toggle =
@@ -787,6 +802,7 @@ fn plugin_row(
             let installed_snapshot = installed_snapshot.clone();
             let allowlist = state.preferences.settings.plugin_sha256_allowlist();
             let trusted_keys = state.preferences.settings.plugin_trusted_public_keys();
+            let wfx = state.wfx.clone();
             let weak_ui = Rc::downgrade(&ui);
             let weak_state = Rc::downgrade(&state);
             glib::spawn_future_local(async move {
@@ -799,6 +815,7 @@ fn plugin_row(
                             sources.get(&item.id).map_or("", String::as_str)
                         };
                         plugins::install_from_source(item, item_source, &allowlist, &trusted_keys)?;
+                        wfx.forget(&item.id);
                     }
                     Ok::<_, String>(plan.len())
                 })
@@ -849,6 +866,7 @@ fn plugin_row(
             };
             button.set_sensitive(false);
             let id = id.clone();
+            let wfx = state.wfx.clone();
             let weak_ui = Rc::downgrade(&ui);
             let weak_state = Rc::downgrade(&state);
             glib::spawn_future_local(async move {
@@ -856,6 +874,9 @@ fn plugin_row(
                 let result = gio::spawn_blocking(move || {
                     let root = plugins::plugins_dir()?;
                     plugins::set_enabled(&root, &id_for_worker, enable)?;
+                    if !enable {
+                        wfx.forget(&id_for_worker);
+                    }
                     Ok::<_, String>(root)
                 })
                 .await;
@@ -901,6 +922,7 @@ fn plugin_row(
             };
             button.set_sensitive(false);
             let id = id.clone();
+            let wfx = state.wfx.clone();
             let weak_ui = Rc::downgrade(&ui);
             let weak_state = Rc::downgrade(&state);
             glib::spawn_future_local(async move {
@@ -908,6 +930,7 @@ fn plugin_row(
                 let result = gio::spawn_blocking(move || {
                     let root = plugins::plugins_dir()?;
                     let path = plugins::rollback(&root, &id_for_worker)?;
+                    wfx.forget(&id_for_worker);
                     Ok::<_, String>((root, path))
                 })
                 .await;
@@ -950,6 +973,7 @@ fn plugin_row(
             };
             button.set_sensitive(false);
             let id = id.clone();
+            let wfx = state.wfx.clone();
             let weak_ui = Rc::downgrade(&ui);
             let weak_state = Rc::downgrade(&state);
             glib::spawn_future_local(async move {
@@ -957,6 +981,7 @@ fn plugin_row(
                 let result = gio::spawn_blocking(move || {
                     let root = plugins::plugins_dir()?;
                     plugins::remove_installed(&root, &id_for_worker)?;
+                    wfx.forget(&id_for_worker);
                     Ok::<_, String>(root)
                 })
                 .await;

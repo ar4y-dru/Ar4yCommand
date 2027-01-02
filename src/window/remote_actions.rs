@@ -78,7 +78,12 @@ impl Operation {
                     )
                     .into());
                 }
-                let directory = target.file();
+                let Some(directory) = target.file() else {
+                    return Err(crate::tr!(
+                        "Перемещение доступно только для локальных и сетевых GIO-расположений."
+                    )
+                    .into());
+                };
                 let basename = file.basename().ok_or(crate::tr!("У объекта нет имени."))?;
                 let basename = basename
                     .file_name()

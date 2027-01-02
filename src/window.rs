@@ -51,6 +51,8 @@ mod shell;
 mod shortcuts;
 mod system_actions;
 mod terminal;
+mod viewer;
+mod wfx_panel;
 mod workspaces;
 
 use network_copy::accepts_network_copy;
@@ -127,9 +129,12 @@ struct Commander {
     clipboard_transfer: RefCell<Option<context_menu::Transfer>>,
     shelf: file_shelf::Shelf,
     terminal: terminal::Panel,
+    viewer: viewer::Panel,
     operation_history: RefCell<crate::file_commands::OperationHistory>,
     directory_watches: [RefCell<Option<live_panels::Watch>>; 2],
     reveal: [RefCell<Option<PathBuf>>; 2],
+    wfx: crate::wfx::Pool,
+    loading_wfx: [Cell<bool>; 2],
     home: PathBuf,
 }
 
@@ -144,6 +149,7 @@ async fn read_location(
     linked: Option<Folder>,
     credentials: Rc<network_credentials::Manager>,
     settings: crate::settings::Settings,
+    wfx: crate::wfx::Pool,
 ) -> Result<locations::Listing, String> {
     match location {
         Location::Local(path) => gio::spawn_blocking(move || match linked {
@@ -161,6 +167,13 @@ async fn read_location(
                 .await
                 .map_err(|_| crate::tr!("Не удалось прочитать папку внутри архива.").to_owned())?
                 .map_err(|error| error.to_string())
+        }
+        Location::Wfx(location) => {
+            let client = wfx_panel::client(&wfx, window);
+            let _cancel = wfx_panel::CancelOnDrop(client.cancelled.clone());
+            gio::spawn_blocking(move || client.scan(location, hidden))
+                .await
+                .map_err(|_| crate::tr!("Сбой фонового чтения каталога.").to_owned())?
         }
         Location::Remote(uri) => {
             let first = locations::scan_remote(uri.clone(), hidden).await;
@@ -370,6 +383,9 @@ impl Commander {
 
     fn key(self: &Rc<Self>, key: gdk::Key, modifiers: gdk::ModifierType) -> glib::Propagation {
         use gdk::{Key as K, ModifierType as M};
+        if self.viewer.visible() {
+            return viewer::key(self, key, modifiers);
+        }
         // Capture runs before VTE. Let the shell handle Tab, Ctrl+R and function keys.
         if self.terminal.has_focus() {
             return glib::Propagation::Proceed;
@@ -377,8 +393,22 @@ impl Commander {
         let relevant = modifiers
             & (M::CONTROL_MASK | M::SHIFT_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK);
         let i = self.active.get();
-        if key == K::Escape && relevant.is_empty() && workspaces::cancel_restore(self) {
-            return glib::Propagation::Stop;
+        if key == K::Escape && relevant.is_empty() {
+            if workspaces::cancel_restore(self) {
+                return glib::Propagation::Stop;
+            }
+            if self.loading_wfx[i].get() {
+                self.invalidate_load(i);
+                self.set_loading(i, false);
+                let pane = &self.panes[i];
+                if let Some(location) = pane.location.borrow().as_ref() {
+                    pane.address.set_text(&location.label());
+                }
+                pane.update_info();
+                self.update_buttons();
+                self.set_status(crate::tr!("Операция прервана."));
+                return glib::Propagation::Stop;
+            }
         }
         if (key.to_lower(), relevant) == command_palette::BINDING {
             command_palette::open(self);
@@ -497,7 +527,11 @@ impl Commander {
         let ready = can_navigate
             && !panel.loading.get()
             && current.as_ref().is_some_and(Location::is_local_source);
-        let has_selection = !panel.selected_rows().is_empty();
+        let rows = panel.selected_rows();
+        let has_selection = !rows.is_empty();
+        let wfx_selection = std::cell::LazyCell::new(|| {
+            wfx_panel::Selection::from_kinds(panel.selected_kinds(&rows))
+        });
         let selected = ready && has_selection;
         let transfer = selected && !peer.loading.get() && local(&other) && *current != *other;
         let file = !panel.loading.get() && panel.document_target().is_some();
@@ -506,6 +540,17 @@ impl Commander {
             !panel.loading.get() && current.as_ref().is_some_and(Location::is_transfer_remote);
         let remote_selection = remote && has_selection;
         for (action, button) in &self.actions {
+            if *action == Action::Trash {
+                shortcuts::update_delete_button(
+                    self,
+                    button,
+                    matches!(*current, Some(Location::Wfx(_))),
+                );
+            }
+            if wfx_panel::handles(current.as_ref(), other.as_ref(), *action) {
+                button.set_sensitive(wfx_panel::enabled(self, *action, *wfx_selection));
+                continue;
+            }
             button.set_sensitive(match action {
                 Action::View => file || archive && panel.document_entry().is_some(),
                 Action::Edit => idle && file,
@@ -537,8 +582,7 @@ impl Commander {
                 .location
                 .borrow()
                 .as_ref()
-                .and_then(Location::parent)
-                .is_some();
+                .is_some_and(Location::has_parent);
             p.up.set_sensitive(can_navigate && !p.loading.get() && has_parent);
         }
         self.rail.update_buttons(self, current.as_ref());
@@ -572,6 +616,7 @@ impl Commander {
 
     fn set_loading(self: &Rc<Self>, i: usize, loading: bool) {
         self.panes[i].loading.set(loading);
+        self.loading_wfx[i].set(false);
     }
 
     fn open_place(self: &Rc<Self>, index: usize) {
@@ -637,6 +682,7 @@ impl Commander {
             self.invalidate_load(i)
         };
         self.set_loading(i, true);
+        self.loading_wfx[i].set(location.wfx().is_some());
         pane.update_info();
         self.update_buttons();
         let hidden = self.hidden.is_active();
@@ -645,13 +691,14 @@ impl Commander {
         let window = self.window.clone();
         let credentials = self.network_credentials.clone();
         let settings = self.preferences.settings.clone();
+        let wfx = self.wfx.clone();
         let task = glib::spawn_future_local(async move {
             let linked = match &intent {
                 LoadIntent::Linked(root) => Some(root.clone()),
                 _ => None,
             };
             let result =
-                read_location(location, hidden, window, linked, credentials, settings).await;
+                read_location(location, hidden, window, linked, credentials, settings, wfx).await;
             let Some(state) = weak.upgrade() else {
                 return;
             };
@@ -704,7 +751,13 @@ impl Commander {
 
     fn install_listing(self: &Rc<Self>, i: usize, listing: locations::Listing, refresh: bool) {
         let pane = &self.panes[i];
-        if listing.vanished != 0 {
+        if listing.location.wfx().is_some() {
+            if listing.vanished != 0 {
+                self.set_status(crate::tr!(
+                    "WFX вернул неполный список. Операции с такими каталогами ограничены."
+                ));
+            }
+        } else if listing.vanished != 0 {
             self.set_status(crate::tr!(
                 "Во время чтения каталог изменился. Ctrl+R — обновить."
             ));
@@ -755,6 +808,9 @@ impl Commander {
             .unwrap_or_else(|| Location::Local(self.home.clone()));
         let dest = if entered == current.label() {
             current
+        } else if let Some(address) = entered.strip_prefix("wfx://") {
+            wfx_panel::enter(self, i, address);
+            return;
         } else if let Some(uri) = RemoteUri::parse(entered) {
             Location::Remote(uri)
         } else if entered == "~" {
@@ -763,6 +819,12 @@ impl Commander {
             Location::Local(self.home.join(rest.trim_start_matches('/')))
         } else if Path::new(entered).is_absolute() {
             Location::Local(PathBuf::from(entered))
+        } else if let Some(at) = current.wfx().filter(|_| !entered.contains("://")) {
+            let Some(folder) = at.resolve(entered) else {
+                self.set_status(crate::tr!("Недопустимый путь WFX."));
+                return;
+            };
+            Location::Wfx(folder)
         } else if entered.contains("://") || current.local_path().is_none() {
             self.set_status(crate::tr!(
                 "Введите полный путь или сетевой адрес, например smb://сервер/папка, sftp://… или dav://… (без пароля)."
@@ -818,7 +880,14 @@ impl Commander {
             .location
             .borrow()
             .as_ref()
-            .and_then(Location::parent);
+            .and_then(|location| {
+                location.parent().or_else(|| {
+                    location.wfx().map(|_| {
+                        preferences::wfx_return(self, i)
+                            .unwrap_or_else(|| Location::Local(self.home.clone()))
+                    })
+                })
+            });
         if let Some(parent) = parent {
             self.navigate(i, parent);
             self.focus_pane(i);
@@ -840,7 +909,7 @@ impl Commander {
             Location::Archive(index, path) => {
                 match entry.kind {
                     Kind::Directory => self.navigate(i, Location::Archive(index, path)),
-                    Kind::File => archive_panel::preview(self, index, path),
+                    Kind::File => viewer::open_archive(self, index, path),
                     _ => self.set_status(crate::tr!("Этот объект архива нельзя открыть.")),
                 }
                 return;
@@ -862,6 +931,10 @@ impl Commander {
                     return;
                 }
                 path
+            }
+            Location::Wfx(_) => {
+                wfx_panel::activate(self, i, entry);
+                return;
             }
             Location::Results(_) => return,
         };
@@ -905,29 +978,43 @@ impl Commander {
                 gio::AppInfo::launch_default_for_uri_future(&file.uri(), context.as_ref()).await
             {
                 if let Some(state) = weak.upgrade() {
-                    state.set_status(&crate::trf!(
+                    let message = crate::trf!(
                         "Не удалось открыть {label}: {error}",
                         label = label,
                         error = error
-                    ));
+                    );
+                    if state.viewer.visible() {
+                        state.viewer.set_status(&message);
+                    } else {
+                        state.set_status(&message);
+                    }
                 }
             }
         });
     }
 
     fn action(self: &Rc<Self>, action: Action) {
+        let i = self.active.get();
+        if wfx_panel::handles(
+            self.panes[i].location.borrow().as_ref(),
+            self.panes[1 - i].location.borrow().as_ref(),
+            action,
+        ) {
+            wfx_panel::start(self, action);
+            return;
+        }
         if matches!(action, Action::View | Action::Edit) {
             if action == Action::Edit && self.file_operations_busy() {
                 return;
             }
             let panel = &self.panes[self.active.get()];
             if !panel.loading.get() {
-                if let Some((path, identity)) = panel.document_target() {
-                    context_menu::document(self, path, identity, action == Action::Edit);
-                } else if let (Action::View, Some(Location::Archive(index, path))) =
-                    (action, panel.document_entry().map(|entry| entry.location))
+                if action == Action::View
+                    && let Some(entry) = panel.document_entry()
                 {
-                    archive_panel::preview(self, index, path);
+                    viewer::open(self, entry);
+                } else if let Some((path, identity)) = panel.document_target() {
+                    context_menu::edit(self, path, identity);
                 } else {
                     self.set_status(crate::tr!("Поставьте курсор на локальный файл."));
                 }

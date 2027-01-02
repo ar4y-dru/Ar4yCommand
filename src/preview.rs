@@ -27,14 +27,17 @@ const THUMBNAIL_SIDE: u32 = 1280;
 const THUMBNAIL_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 const THUMBNAIL_CACHE_MAX_FILES: usize = 512;
 
+// A downloaded/extracted file lives as long as its viewer or WLX worker.
+pub struct Document {
+    pub path: PathBuf,
+    pub identity: FileIdentity,
+    pub temporary: Option<tempfile::TempDir>,
+}
+
 pub enum Content {
     Empty,
     Text {
-        // The gallery consumes images only; text previews remain covered by
-        // unit tests and are kept for a future unified viewer.
-        #[allow(dead_code)]
         text: String,
-        #[allow(dead_code)]
         truncated: bool,
     },
     Image {
@@ -274,6 +277,14 @@ impl From<io::Error> for Error {
 }
 
 pub fn read(path: &Path, expected: FileIdentity) -> Result<Content, Error> {
+    read_with_limit(path, expected, THUMBNAIL_SIDE)
+}
+
+pub fn read_document(file: &Document) -> Result<Content, Error> {
+    read_with_limit(&file.path, file.identity, MAX_SIDE)
+}
+
+fn read_with_limit(path: &Path, expected: FileIdentity, max_side: u32) -> Result<Content, Error> {
     // Pin the selected inode without opening it for I/O. A file replaced with a
     // symlink, FIFO or device cannot redirect the automatic read.
     let pinned = File::from(
@@ -315,7 +326,7 @@ pub fn read(path: &Path, expected: FileIdentity) -> Result<Content, Error> {
         if bytes.len() > IMAGE_LIMIT {
             return Err(Error::ImageLimit);
         }
-        picture(&bytes, format)
+        picture(&bytes, format, max_side)
     } else {
         text(bytes)
     };
@@ -375,7 +386,7 @@ fn image_error(error: ImageError) -> Error {
     }
 }
 
-fn picture(data: &[u8], format: ImageFormat) -> Result<Content, Error> {
+fn picture(data: &[u8], format: ImageFormat, max_side: u32) -> Result<Content, Error> {
     let mut reader = ImageReader::with_format(Cursor::new(data), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
@@ -392,8 +403,8 @@ fn picture(data: &[u8], format: ImageFormat) -> Result<Content, Error> {
     }
     // Decode only a still image, also for animated formats.
     let image = DynamicImage::from_decoder(decoder).map_err(image_error)?;
-    let pixels = if width.max(height) > THUMBNAIL_SIDE {
-        image.thumbnail(THUMBNAIL_SIDE, THUMBNAIL_SIDE)
+    let pixels = if width.max(height) > max_side {
+        image.thumbnail(max_side, max_side)
     } else {
         image
     }
@@ -488,11 +499,11 @@ mod tests {
             .write_to(&mut data, ImageFormat::Png)
             .unwrap();
         assert!(matches!(
-            picture(data.get_ref(), ImageFormat::Png),
+            picture(data.get_ref(), ImageFormat::Png, THUMBNAIL_SIDE),
             Err(Error::ImageLimit)
         ));
         assert!(matches!(
-            picture(b"\x89PNG\r\n\x1a\n", ImageFormat::Png),
+            picture(b"\x89PNG\r\n\x1a\n", ImageFormat::Png, THUMBNAIL_SIDE),
             Err(Error::InvalidImage)
         ));
     }

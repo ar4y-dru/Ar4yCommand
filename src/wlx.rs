@@ -13,6 +13,10 @@ use crate::{
     plugin_worker::{self, WorkerMessages},
 };
 
+mod display;
+mod protocol;
+pub use display::{Display, Event, Frame};
+
 const WORKER: &str = "--wlx-worker";
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_DETECT_STRING: usize = 2048;
@@ -39,20 +43,16 @@ pub struct WlxProbe {
 }
 
 fn default_params() -> ListDefaultParamStruct {
-    let mut params = ListDefaultParamStruct {
+    ListDefaultParamStruct {
         size: std::mem::size_of::<ListDefaultParamStruct>() as c_int,
         plugin_interface_version_low: 0,
         plugin_interface_version_high: 2,
         default_ini_name: [0; 260],
-    };
-    let ini = b"/tmp/ar4ycommander-wlx.ini";
-    for (destination, source) in params.default_ini_name.iter_mut().zip(ini) {
-        *destination = *source as c_char;
     }
-    params
 }
 
 fn native_probe(plugin: &Path) -> Result<WlxProbe, String> {
+    let dir;
     let library = Library::open(plugin, crate::tr!("Не удалось открыть WLX-плагин."))?;
     let (wide_load, close, detect, set_defaults) = unsafe {
         let load = library.symbol::<ListLoad>(c"ListLoad");
@@ -66,7 +66,23 @@ fn native_probe(plugin: &Path) -> Result<WlxProbe, String> {
         (wide_load, close, detect, set_defaults)
     };
     if let Some(set_defaults) = set_defaults {
+        use std::os::unix::ffi::OsStrExt;
+        dir = tempfile::Builder::new()
+            .prefix(".ar4y-wlx-ini-")
+            .tempdir()
+            .map_err(|e| e.to_string())?;
+        let ini = dir.path().join("ar4ycommander.ini");
         let mut params = default_params();
+        if ini.as_os_str().len() >= params.default_ini_name.len() {
+            return Err(crate::tr!("Слишком длинный путь к файлу настроек плагина.").into());
+        }
+        for (to, &byte) in params
+            .default_ini_name
+            .iter_mut()
+            .zip(ini.as_os_str().as_bytes())
+        {
+            *to = byte as c_char;
+        }
         unsafe {
             set_defaults(&mut params);
         }
@@ -89,19 +105,14 @@ fn native_probe(plugin: &Path) -> Result<WlxProbe, String> {
     })
 }
 
-#[allow(dead_code)]
-pub fn probe(plugin: &Path) -> Result<WlxProbe, String> {
-    run_worker(plugin)
-}
-
-fn run_worker(plugin: &Path) -> Result<WlxProbe, String> {
+fn probe(plugin: &Path, cancelled: &dyn Fn() -> bool) -> Result<WlxProbe, String> {
     let args = [OsString::from("probe"), plugin.as_os_str().to_owned()];
     plugin_worker::run_worker(
         ".ar4y-wlx-",
         WORKER,
         &args,
         TIMEOUT,
-        None,
+        Some(cancelled),
         WorkerMessages {
             create_dir: crate::tr!("Не удалось создать временную папку WLX: {error}"),
             spawn: crate::tr!("Не удалось запустить WLX-плагин: {error}"),

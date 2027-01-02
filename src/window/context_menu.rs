@@ -1,15 +1,14 @@
 use std::{
     cell::Cell,
-    io::Read,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
-use gtk::{gdk, gdk_pixbuf, gio, glib, graphene, prelude::*};
+use gtk::{gdk, gio, glib, graphene, prelude::*};
 
 use super::{Action, Commander, Job, file_menu, file_shelf, path_label, preferences};
 use crate::{
-    file_commands::{self, Selected},
+    file_commands::Selected,
     files,
     locations::{Entry, Kind, Location},
     settings::OptionId,
@@ -211,7 +210,7 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
         .filter(|entry| matches!(entry.kind, Kind::File | Kind::Directory))
         .filter_map(|entry| Some((entry.location.local_path()?.to_owned(), entry.identity?)))
         .collect();
-    let multiple = !single && selection.len() > 1;
+    let multiple = !single && selected_entries.len() > 1;
     let target = entry
         .as_ref()
         .and_then(|entry| entry.location.local_path())
@@ -255,20 +254,24 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
                 },
             );
         }
-        if !multiple && entry.kind == Kind::File && !matches!(entry.location, Location::Archive(..))
-        {
-            add_associations(&mut menu, &open, state, entry);
-            if let Some(path) = target.clone() {
-                let mime = content_type(&entry.location);
-                if mime.starts_with("text/") || mime.starts_with("image/") {
-                    menu.with_state(
-                        &open,
-                        crate::tr!("Быстрый просмотр"),
-                        Some("document-preview-symbolic"),
-                        state,
-                        move |state| preview(state, path.clone(), mime.starts_with("image/"), None),
-                    );
+        if !multiple && entry.kind == Kind::File {
+            if !matches!(entry.location, Location::Archive(..)) {
+                if let Some(file) = as_file(&entry.location) {
+                    add_associations(&mut menu, &open, state, entry, &file);
                 }
+            }
+            if entry.identity.is_some()
+                || matches!(entry.location, Location::Archive(..))
+                || entry.location.wfx().is_some_and(|at| at.capabilities.get)
+            {
+                let item = entry.clone();
+                menu.with_state(
+                    &open,
+                    crate::tr!("Быстрый просмотр"),
+                    Some("document-preview-symbolic"),
+                    state,
+                    move |state| super::viewer::open(state, item.clone()),
+                );
             }
         }
         add_section(&root, &open);
@@ -381,6 +384,50 @@ fn show(state: &Rc<Commander>, row: Option<u32>, anchor: gdk::Rectangle, single:
     add_section(&root, &manage);
 
     let tools = gio::Menu::new();
+    if let Some(at) = pane.location.borrow().as_ref().and_then(Location::wfx) {
+        if entry.is_none() && state.action_enabled(Action::NewFolder) {
+            menu.with_state(
+                &tools,
+                crate::tr!("Новая папка…"),
+                Some("folder-new-symbolic"),
+                state,
+                |state| state.action(Action::NewFolder),
+            );
+        }
+        if entry.is_some() && !multiple && at.capabilities.rename && !state.file_operations_busy() {
+            add_command(
+                &mut menu,
+                &tools,
+                state,
+                crate::tr!("Переименовать…"),
+                if single {
+                    file_menu::Command::RenameOne
+                } else {
+                    file_menu::Command::Rename
+                },
+            );
+        }
+        if entry.is_some() && (!single || pane.selected_rows().size() == 1) {
+            if state.action_enabled(Action::Move) {
+                menu.with_state(
+                    &tools,
+                    crate::tr!("Переместить в соседнюю панель…"),
+                    None,
+                    state,
+                    |state| state.action(Action::Move),
+                );
+            }
+            if state.action_enabled(Action::Trash) {
+                menu.with_state(
+                    &tools,
+                    crate::tr!("Удалить без корзины…"),
+                    None,
+                    state,
+                    |state| state.action(Action::Trash),
+                );
+            }
+        }
+    }
     if !state.file_operations_busy()
         && pane
             .location
@@ -656,22 +703,27 @@ fn add_command(
     });
 }
 
-fn as_file(location: &Location) -> gio::File {
-    match location {
-        Location::Local(path) => gio::File::for_path(path),
-        _ => location.file(),
-    }
+fn as_file(location: &Location) -> Option<gio::File> {
+    location.file()
 }
 
-fn content_type(location: &Location) -> glib::GString {
-    let name = as_file(location).basename();
-    gio::content_type_guess(name.as_deref(), None::<&[u8]>).0
+fn content_type(location: &Location) -> Option<glib::GString> {
+    let name = as_file(location)?.basename();
+    Some(gio::content_type_guess(name.as_deref(), None::<&[u8]>).0)
 }
 
-fn add_associations(menu: &mut Menu, section: &gio::Menu, state: &Rc<Commander>, entry: &Entry) {
+fn add_associations(
+    menu: &mut Menu,
+    section: &gio::Menu,
+    state: &Rc<Commander>,
+    entry: &Entry,
+    file: &gio::File,
+) {
     let apps = gio::Menu::new();
-    let file = as_file(&entry.location);
-    for app in gio::AppInfo::recommended_for_type(&content_type(&entry.location))
+    let Some(mime) = content_type(&entry.location) else {
+        return;
+    };
+    for app in gio::AppInfo::recommended_for_type(&mime)
         .into_iter()
         .filter(AppInfoExt::should_show)
         .take(8)
@@ -1033,18 +1085,7 @@ fn properties(state: &Rc<Commander>, path: PathBuf) {
     });
 }
 
-pub(super) fn document(
-    state: &Rc<Commander>,
-    path: PathBuf,
-    identity: files::FileIdentity,
-    edit: bool,
-) {
-    if !edit {
-        let mime = content_type(&Location::Local(path.clone()));
-        preview(state, path, mime.starts_with("image/"), Some(identity));
-        return;
-    }
-
+pub(super) fn edit(state: &Rc<Commander>, path: PathBuf, identity: files::FileIdentity) {
     let weak = Rc::downgrade(state);
     glib::spawn_future_local(async move {
         let query = path.clone();
@@ -1081,105 +1122,6 @@ pub(super) fn document(
             state.show_error(crate::tr!("Правка"), &error.to_string(), true);
         }
     });
-}
-
-fn preview(
-    state: &Rc<Commander>,
-    path: PathBuf,
-    image: bool,
-    identity: Option<files::FileIdentity>,
-) {
-    let weak = Rc::downgrade(state);
-    glib::spawn_future_local(async move {
-        let limit = preview_limit(image);
-        let title = path_label(&path);
-        let result = gio::spawn_blocking(move || {
-            let mut data = Vec::new();
-            if let Some(identity) = identity {
-                identity.verify(&path)?;
-            }
-            file_commands::regular(&path)?
-                .take(limit + 1)
-                .read_to_end(&mut data)?;
-            Ok::<_, std::io::Error>(data)
-        })
-        .await;
-        let Some(state) = weak.upgrade() else {
-            return;
-        };
-        match result {
-            Ok(Ok(data)) => preview_data(&state, &title, image, data),
-            Ok(Err(error)) => {
-                state.show_error(crate::tr!("Быстрый просмотр"), &error.to_string(), true)
-            }
-            Err(_) => state.show_error(
-                crate::tr!("Быстрый просмотр"),
-                crate::tr!("Не удалось прочитать файл."),
-                true,
-            ),
-        }
-    });
-}
-
-pub(super) fn preview_limit(image: bool) -> u64 {
-    if image { 16 * 1024 * 1024 } else { 128 * 1024 }
-}
-
-pub(super) fn preview_data(state: &Commander, title: &str, image: bool, mut data: Vec<u8>) {
-    let limit = preview_limit(image) as usize;
-    if image {
-        if data.len() <= limit {
-            preview_image(state, title, &data);
-        } else {
-            state.show_error(
-                crate::tr!("Быстрый просмотр"),
-                crate::tr!("Для встроенного просмотра выберите изображение до 16 МиБ."),
-                true,
-            );
-        }
-    } else {
-        let truncated = data.len() > limit;
-        data.truncate(limit);
-        let mut text = String::from_utf8_lossy(&data).replace('\0', "�");
-        if truncated {
-            text.push_str(crate::tr!("\n… Показаны первые 128 КиБ.\n"));
-        }
-        file_menu::show_report(state, title, &text);
-    }
-}
-
-fn preview_image(state: &Commander, title: &str, data: &[u8]) {
-    let loader = gdk_pixbuf::PixbufLoader::new();
-    loader.connect_size_prepared(|loader, width, height| {
-        if width.max(height) > 1600 {
-            let ratio = 1600.0 / f64::from(width.max(height));
-            loader.set_size(
-                (f64::from(width) * ratio).max(1.0) as i32,
-                (f64::from(height) * ratio).max(1.0) as i32,
-            );
-        }
-    });
-    let loaded = loader.write(data).and_then(|()| loader.close());
-    if let Err(error) = loaded {
-        let _ = loader.close();
-        state.show_error(crate::tr!("Быстрый просмотр"), &error.to_string(), true);
-        return;
-    }
-    let (Some(pixbuf), Some(window)) = (loader.pixbuf(), state.window.upgrade()) else {
-        return;
-    };
-    let picture = gtk::Picture::for_paintable(&gdk::Texture::for_pixbuf(&pixbuf));
-    picture.set_vexpand(true);
-    let dialog = gtk::Dialog::builder()
-        .title(title)
-        .transient_for(&window)
-        .default_width(760)
-        .default_height(540)
-        .build();
-    dialog.content_area().append(&picture);
-    dialog.add_button(crate::tr!("Закрыть"), gtk::ResponseType::Close);
-    dialog.connect_response(|dialog, _| dialog.close());
-    dialog.present();
 }
 
 #[cfg(test)]

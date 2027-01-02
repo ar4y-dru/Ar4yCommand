@@ -1,5 +1,5 @@
 use super::*;
-use crate::archive::{self, Index};
+use crate::archive;
 use crate::files::{CopyChoice, CopyConflict, DirectoryIdentity, FileIdentity};
 
 pub(super) fn open(state: &Rc<Commander>, i: usize, path: PathBuf, identity: FileIdentity) {
@@ -49,31 +49,6 @@ pub(super) fn open(state: &Rc<Commander>, i: usize, path: PathBuf, identity: Fil
         }
     });
     *pane.pending.borrow_mut() = Some(task);
-}
-
-pub(super) fn preview(state: &Rc<Commander>, index: Arc<Index>, member: PathBuf) {
-    let (mime, _) = gio::content_type_guess(Some(&member), None);
-    let image = mime.starts_with("image/");
-    let limit = context_menu::preview_limit(image);
-    let title = files::display(member.as_os_str());
-    let weak = Rc::downgrade(state);
-    glib::spawn_future_local(async move {
-        let result = gio::spawn_blocking(move || index.preview(&member, limit)).await;
-        let Some(state) = weak.upgrade() else { return };
-        match result {
-            Ok(Ok(data)) => context_menu::preview_data(&state, &title, image, data),
-            Ok(Err(error)) => state.show_error(
-                crate::tr!("Просмотр файла из архива"),
-                &error.to_string(),
-                true,
-            ),
-            Err(_) => state.show_error(
-                crate::tr!("Просмотр файла из архива"),
-                crate::tr!("Не удалось прочитать файл."),
-                true,
-            ),
-        }
-    });
 }
 
 pub(super) fn confirm_copy(state: &Rc<Commander>, i: usize, current: &Location) {

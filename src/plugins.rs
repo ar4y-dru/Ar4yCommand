@@ -1641,19 +1641,48 @@ pub fn sync_managed_wdx(settings: &crate::settings::Settings, root: &Path) {
     settings.set_wdx_plugins(&paths);
 }
 
-pub fn enabled_plugin_paths(plugin_type: PluginType) -> Vec<PathBuf> {
-    let Ok(root) = plugins_dir() else {
-        return Vec::new();
-    };
-    let Ok(registry) = load_registry(&root) else {
-        return Vec::new();
-    };
-    registry
+pub fn enabled_plugins(plugin_type: PluginType) -> Result<Vec<(InstalledPlugin, PathBuf)>, String> {
+    let root = plugins_dir()?;
+    Ok(load_registry(&root)?
         .plugins
         .into_iter()
         .filter(|plugin| plugin.enabled && plugin.plugin_type == plugin_type)
-        .filter_map(|plugin| installed_plugin_path_in(&root, &plugin).ok())
+        .filter_map(|plugin| {
+            let path = installed_plugin_path_in(&root, &plugin).ok()?;
+            Some((plugin, path))
+        })
+        .collect())
+}
+
+pub fn enabled_plugin_paths(plugin_type: PluginType) -> Vec<PathBuf> {
+    enabled_plugins(plugin_type)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, path)| path)
         .collect()
+}
+
+/// Give each module a private, persistent configuration directory outside the
+/// package tree. Some WFX modules use a fixed filename next to the host INI.
+pub fn plugin_ini(plugin_type: PluginType, id: &str) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    if !valid_id(id) {
+        return Err(crate::tr!("Недопустимый идентификатор плагина.").into());
+    }
+    let dir = glib::user_config_dir()
+        .join("ar4ycommander/plugins")
+        .join(plugin_type.as_str())
+        .join(id);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&dir)
+        .map_err(|error| error.to_string())?;
+    let path = dir.join("ar4ycommander.ini");
+    if path.as_os_str().len() >= 260 {
+        return Err(crate::tr!("Слишком длинный путь к файлу настроек плагина.").into());
+    }
+    Ok(path)
 }
 
 pub fn install_plan(

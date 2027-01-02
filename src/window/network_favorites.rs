@@ -245,7 +245,9 @@ pub(super) fn open(state: &Rc<Commander>) {
         .as_ref()
         .filter(|location| location.is_bookmarkable_remote())
     {
-        address.set_text(&location.file().uri());
+        if let Some(file) = location.file() {
+            address.set_text(&file.uri());
+        }
     }
 
     let settings = &state.preferences.settings;

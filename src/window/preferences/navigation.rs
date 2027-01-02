@@ -119,6 +119,15 @@ pub(super) fn open_mount(state: &Rc<Commander>, i: usize, root: Location) {
     state.focus_pane(i);
 }
 
+pub(in crate::window) fn wfx_return(state: &Commander, i: usize) -> Option<Location> {
+    let nav = &state.preferences.pane[i];
+    nav.wfx_returns
+        .borrow()
+        .get(nav.tab.get())
+        .cloned()
+        .flatten()
+}
+
 pub(in crate::window) fn location_changed(state: &Rc<Commander>, i: usize) {
     let pane = &state.panes[i];
     let Some(location) = pane.location.borrow().clone() else {
@@ -138,8 +147,15 @@ pub(in crate::window) fn location_changed(state: &Rc<Commander>, i: usize) {
     let mut tabs = nav.paths.borrow_mut();
     if tabs.is_empty() {
         tabs.push(location);
+        nav.wfx_returns.borrow_mut().push(None);
     } else {
-        tabs[nav.tab.get()] = location;
+        let tab = nav.tab.get();
+        if location.wfx().is_none() {
+            nav.wfx_returns.borrow_mut()[tab] = None;
+        } else if tabs[tab].wfx().is_none() {
+            nav.wfx_returns.borrow_mut()[tab] = Some(tabs[tab].clone());
+        }
+        tabs[tab] = location;
     }
     drop(tabs);
     sync_navigation(state, i);
@@ -316,6 +332,7 @@ pub(in crate::window) fn select_loaded_tab(
     let index = if close_previous {
         let old = nav.tab.get();
         nav.paths.borrow_mut().remove(old);
+        nav.wfx_returns.borrow_mut().remove(old);
         index - usize::from(old < index)
     } else {
         index
@@ -330,6 +347,7 @@ pub(in crate::window) fn capture_tabs(state: &Commander, i: usize) -> Option<Sav
 
 pub(in crate::window) fn restore_tabs(state: &Commander, i: usize, pane: SavedPane) {
     let nav = &state.preferences.pane[i];
+    nav.wfx_returns.replace(vec![None; pane.tabs.len()]);
     nav.paths
         .replace(pane.tabs.iter().map(|folder| folder.location()).collect());
     nav.tab.set(pane.selected);
@@ -349,6 +367,8 @@ pub(in crate::window) fn open_in_tab(state: &Rc<Commander>, i: usize, location: 
         return false;
     }
     let tab = tabs.len();
+    let origin = wfx_return(state, i);
+    p.pane[i].wfx_returns.borrow_mut().push(origin);
     tabs.push(location);
     drop(tabs);
     p.settings.set(Tabs, true);
@@ -371,6 +391,8 @@ pub(super) fn change_tabs(state: &Rc<Commander>, i: usize, add: bool) {
             return;
         };
         let index = tabs.len();
+        let origin = wfx_return(state, i);
+        nav.wfx_returns.borrow_mut().push(origin);
         tabs.push(location);
         index
     } else {

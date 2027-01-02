@@ -86,11 +86,12 @@ cmp fixture.txt "$stage/destination/fixture.txt"
 sleep 0.3
 timeout 5s xdotool windowfocus --sync "$window"
 "$stage/send-keys" F3
-preview=$(timeout 5s xdotool search --sync --onlyvisible --name '/source/fixture\.txt$' | head -1)
-test -n "$preview"
-timeout 5s xdotool windowfocus --sync "$preview"
+# F3 stays in the main window. File actions must be inactive in the viewer.
+test "$(xdotool getwindowfocus)" = "$window"
+"$stage/send-keys" F4
+sleep 0.3
+test ! -e "$stage/edited"
 "$stage/send-keys" Escape
-timeout 5s xdotool windowfocus --sync "$window"
 "$stage/send-keys" F4
 for _attempt in $(seq 1 50); do
     [ ! -s "$stage/edited" ] || break

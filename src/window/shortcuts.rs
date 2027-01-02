@@ -132,6 +132,33 @@ pub(super) fn activate(state: &Rc<Commander>, binding: Binding) -> bool {
     true
 }
 
+pub(super) fn update_delete_button(state: &Commander, button: &gtk::Button, permanent: bool) {
+    let caption = if permanent {
+        crate::tr!("Удалить")
+    } else {
+        crate::tr!("В корзину")
+    };
+    if let Some(label) = button
+        .child()
+        .and_then(|row| row.last_child())
+        .and_downcast::<gtk::Label>()
+    {
+        if label.text() != caption {
+            label.set_text(caption);
+        }
+    }
+    let title = if permanent {
+        crate::tr!("Удалить без корзины")
+    } else {
+        caption
+    };
+    let tooltip = format!("{title} ({})", label(state, Action::Trash));
+    if button.tooltip_text().as_deref() != Some(tooltip.as_str()) {
+        button.set_tooltip_text(Some(&tooltip));
+        button.update_property(&[gtk::accessible::Property::Label(&tooltip)]);
+    }
+}
+
 pub(super) fn refresh(state: &Commander) {
     let bindings = load(&state.preferences.settings);
     state.bindings.replace(bindings);
@@ -146,6 +173,17 @@ pub(super) fn refresh(state: &Commander) {
             .and_downcast::<gtk::Label>()
         {
             keycap.set_text(&label);
+        }
+        if *action == Action::Trash {
+            update_delete_button(
+                state,
+                button,
+                matches!(
+                    *state.panes[state.active.get()].location.borrow(),
+                    Some(Location::Wfx(_))
+                ),
+            );
+            continue;
         }
         let tooltip = format!("{caption} ({label})");
         button.set_tooltip_text(Some(&tooltip));
